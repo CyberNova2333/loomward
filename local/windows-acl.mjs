@@ -29,7 +29,7 @@ while($cursor) {
     $exists=$false; $item=$null
   }
   if($item) {
-    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Reparse path'}
+    if($item.LinkType -in @('SymbolicLink','Junction')){throw 'Reparse path'}
     if($first -and $item.PSIsContainer){throw 'Not a regular file'}
     if(-not $first -and -not $item.PSIsContainer){throw 'Not a directory'}
   }

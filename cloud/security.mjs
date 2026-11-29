@@ -23,10 +23,10 @@ export function pageHeaders() {
   return new Headers({
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'",
     'x-frame-options': 'DENY',
     'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
+    'referrer-policy': 'same-origin',
     'permissions-policy': 'camera=(), microphone=(), geolocation=()',
   });
 }
@@ -119,7 +119,7 @@ export function publicOrigin(env) {
 }
 
 export function allowedOrigin(value, origin) {
-  return !value || [origin, 'https://chatgpt.com', 'https://chat.openai.com'].includes(value);
+  return !value || [origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://gemini.google.com'].includes(value);
 }
 
 export function validateRpc(body) {

@@ -360,7 +360,7 @@ async function authorize(request, env) {
     }
     if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { allow: 'GET, POST' });
     const origin = request.headers.get('origin');
-    if (origin && origin !== publicOrigin(env)) throw new HttpError(403, 'Cross-origin authorization form rejected.');
+    if (origin && origin !== publicOrigin(env) && origin !== 'null') throw new HttpError(403, 'Cross-origin authorization form rejected.');
     if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/x-www-form-urlencoded')) throw new HttpError(415, 'A URL-encoded authorization form is required.');
     const form = new URLSearchParams(await readLimited(request, 8192));
     const handle = form.get('handle') || '';
@@ -467,7 +467,9 @@ async function route(request, env, context) {
     if (url.protocol !== originUrl.protocol) return json({ error: 'HTTPS is required.' }, 400);
   }
   if (url.href.length > 12000) return json({ error: 'URL is too long.' }, 414);
-  if (!allowedOrigin(request.headers.get('origin'), origin)) return json({ error: 'Origin is not allowed.' }, 403);
+  const requestOriginHeader = request.headers.get('origin');
+  const isAuthorizeNullOrigin = url.pathname === '/authorize' && request.method === 'POST' && requestOriginHeader === 'null';
+  if (!isAuthorizeNullOrigin && !allowedOrigin(requestOriginHeader, origin)) return json({ error: 'Origin is not allowed.' }, 403);
   const path = url.pathname;
   if (path === '/bridge') {
     if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'A WebSocket connection is required.' }, 426);
@@ -518,7 +520,7 @@ async function route(request, env, context) {
       await rate(request, env, 'authorize', 30, 600);
     } else if (request.method === 'POST') {
       const requestOrigin = request.headers.get('origin');
-      if (requestOrigin && requestOrigin !== origin) throw new HttpError(403, 'Cross-origin authorization form rejected.');
+      if (requestOrigin && requestOrigin !== origin && requestOrigin !== 'null') throw new HttpError(403, 'Cross-origin authorization form rejected.');
       if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/x-www-form-urlencoded')) throw new HttpError(415, 'A URL-encoded authorization form is required.');
       await rate(request, env, 'password', 8, 600);
     } else {

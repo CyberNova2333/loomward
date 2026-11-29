@@ -44,7 +44,7 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   const policies = consent.headers.get('content-security-policy').split(',').map(value => value.trim());
   const pagePolicy = policies.find(value => value.includes("default-src 'none'"));
   assert.ok(pagePolicy, 'Provider consent headers must not replace the page CSP');
-  for (const directive of ["form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'", "style-src 'unsafe-inline'"]) {
+  for (const directive of ["form-action 'self' https: http://127.0.0.1:* http://localhost:*", "base-uri 'none'", "frame-ancestors 'none'", "style-src 'unsafe-inline'"]) {
     assert.ok(pagePolicy.split(';').map(value => value.trim()).includes(directive), directive);
   }
   assert.ok(policies.includes("frame-ancestors 'none'"), 'The provider CSP remains enforced alongside the page policy');

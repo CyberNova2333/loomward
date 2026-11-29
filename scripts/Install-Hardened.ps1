@@ -12,7 +12,7 @@ $ErrorActionPreference='Stop'
 . ([IO.Path]::Combine($PSScriptRoot, 'State-Safety.ps1'))
 $source=Split-Path -Parent $PSScriptRoot
 $workspaceItem=Get-Item -LiteralPath $Workspace -Force
-if(-not $workspaceItem.PSIsContainer -or ($workspaceItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Workspace must be an ordinary non-reparse directory.'}
+if(-not $workspaceItem.PSIsContainer -or ($workspaceItem.LinkType -in @('SymbolicLink','Junction'))){throw 'Workspace must be an ordinary non-reparse directory.'}
 $workspacePath=(Resolve-Path -LiteralPath $Workspace).Path.TrimEnd('\')
 $statePath=Assert-PrivateState $StateDir
 if($statePath -ieq $workspacePath -or $statePath.StartsWith($workspacePath+'\',[StringComparison]::OrdinalIgnoreCase) -or $workspacePath.StartsWith($statePath+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Private runtime must not overlap the mounted workspace.'}
