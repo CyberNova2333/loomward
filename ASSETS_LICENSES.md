@@ -7,7 +7,7 @@
 **上游仓库地址：** `https://github.com/CyberNova2333/agentdock-worker-remote`  
 **所对应的仓库版本及发行物：** `main` 分支（更名为 LoomWard 并建立 Cordis 4 monorepo 骨架）  
 **记录覆盖范围及尚未核实部分：** 已核实本仓库全部受 Git 跟踪的 monorepo 工作区源码（`packages/*`、`plugins/*`）、既有 Cloudflare Worker / 本地桥接 / 容器运行器源码（`cloud/`、`local/`、`container/`、`scripts/`）与 `docs-site/` 自托管字体及脚本，以及 `package.json` 依赖树（含 `cordis` 等均为 MIT / Apache-2.0 / ISC / BSD 等宽松许可，无 copyleft 冲突）。未核实范围：用户运行环境自备的 Docker 引擎、Cloudflare Workers 运行时及 `docs-site` 开发期工具链。  
-**清单最后更新日期：** `2026-11-23`  
+**清单最后更新日期：** `2026-11-29`  
 **配套附加条款：** [中文完整文本](./LICENSE-ADDITIONAL_TERMS-zh-CN.md)；[英文参考译文](./LICENSE-ADDITIONAL_TERMS-en.md)；[工程实施指南](./IMPLEMENTATION-GUIDE.zh-en.md)
 
 > **填写状态：本清单已依据本仓库实际文件、Git 提交历史与各上游/字体原始许可文本核实填写。** 四个分区的排列与配套附加条款 v1.6.7-r4 第 3.2、7.1 款一致；本清单如实记录已核实范围与未覆盖范围，不扩大或缩减任何上游有效许可证授予的权利，也不以列名方式向第三方材料追加限制。
@@ -37,6 +37,7 @@
 | 记录编号 | 姓名、笔名或组织名称及真实角色 | Git 或平台账户关联 | 实际贡献及材料范围 | 提交、PR 或其他事实依据 | 附加条款意见状态及授权记录编号 |
 | --- | --- | --- | --- | --- | --- |
 | `P-01` | CyberNova（项目维护者、原作者、版权持有人、许可人；Git 角色：Committer, Author） | `https://github.com/CyberNova2333` / `295488275+CyberNova2333@users.noreply.github.com` | 本仓库由 CyberNova 原创编写的全部代码、脚本、测试与文档（全部已跟踪提交至当前版本） | 本仓库 Git 完整提交历史（至 `6d63386`）及根目录 `meta.json` | `[附加条款：已明确同意]`（见 `AUTH-01`） |
+| `P-02` | Ling-san（贡献者、本 PR 原创改动版权持有人与许可人；Git 角色：Author, Committer） | `https://github.com/Ling-san` / `37058674+Ling-san@users.noreply.github.com` | PR #1 中关于 Gemini 网页端 OAuth/CORS 适配、Windows OneDrive 目录校验修复、对应测试及 `docs-site/docs/gemini-web-deployment-feedback.md` 反馈文档 | PR #1（`Ling-san:fix/gemini-web-oauth-and-windows-feedback`）及根目录 `meta.json` | `[附加条款：已明确同意]`（见 `AUTH-02`） |
 
 ### 1.2 授权事实与范围索引
 
@@ -45,6 +46,7 @@
 | 授权记录编号及关联主体 | 实际声明主体与代表权限依据 | 材料、提交及版本范围 | 附加要求的覆盖范围 | 第 9.5—9.6 款附加许可的覆盖范围 | 声明、有效许可或证明依据 |
 | --- | --- | --- | --- | --- | --- |
 | `AUTH-01`；`P-01` | CyberNova（本人，对其原创受版权保护材料享有完整版权与许可权限） | 本仓库由 CyberNova 原创编写的全部代码、脚本、测试与文档（全部已跟踪提交至当前版本）（至当前提交 `6d63386` 及后续由本人提交并标明适用的版本） | 已明确同意适用 `LICENSE-ADDITIONAL_TERMS-zh-CN.md` **v1.6.7-r4** 全部附加要求（第 7(b)/(c)/(d) 条） | 已明确授权适用 `LICENSE-ADDITIONAL_TERMS-zh-CN.md` **v1.6.7-r4** 第 9.5—9.6 款有条件的附加许可豁免（仅限于本人享有权利的原创部分，不代第三人授予） | 仓库根目录 `meta.json`（`additionalTermsConsent.CyberNova = true`）及仓库公开发布记录 |
+| `AUTH-02`；`P-02` | Ling-san（本人，对其在 PR #1 中提交的原创受版权保护材料享有合法版权与许可权限） | PR #1（`Ling-san:fix/gemini-web-oauth-and-windows-feedback`）中由 Ling-san 提交的全部第一方原创改动、测试与文档 | 已明确同意适用 `LICENSE-ADDITIONAL_TERMS-zh-CN.md` **v1.6.7-r4** 全部附加要求（第 7(b)/(c)/(d) 条） | 已明确授权适用 `LICENSE-ADDITIONAL_TERMS-zh-CN.md` **v1.6.7-r4** 第 9.5—9.6 款有条件的附加许可豁免（仅限于本人享有权利的原创贡献部分，不代第三人授予） | PR #1 公开明确授权声明及仓库根目录 `meta.json`（`additionalTermsConsent["Ling-san"] = true`） |
 
 ### 1.3 应保留的项目材料声明
 
@@ -59,6 +61,7 @@
 | 工具记录编号及工具类别或名称 | 技术账户、机器人或环境标识 | 经核实的使用、控制或提交上下文 | 辅助范围及相关提交或材料 | 实际主体或组件记录关联 | 核实情况与必要说明 |
 | --- | --- | --- | --- | --- | --- |
 | `T-01`；gemini-code-assist（AI 编程辅助工具） | `200291788+gemini-code-assist@users.noreply.github.com`（https://github.com/apps/gemini-code-assist） | 在人类维护者（`P-01` CyberNova）指令、审阅与提交操作下参与工程辅助（Git 字段角色：Co-authored-by） | 代码草拟、重构、文档整理、测试编写与代码审查辅助（以 Git 历史 `Co-authored-by` / 工具记录为准） | `P-01`（工具本身非版权许可授权主体） | 已核实 Git 历史中存在该工具签名记录；工具及技术账户本身不标注附加条款同意状态，权属与许可依附加条款第 1.4、1.8 款按实际人类权利人及有效许可判断 |
+| `T-02`；Antigravity / Gemini（AI 编程辅助工具） | 本地 IDE 辅助环境（以人类贡献者 `P-02` 账户 `Ling-san` 执行推送与提交） | 在人类贡献者（`P-02` Ling-san）指令、审阅与明确授权指示下参与排错、补丁起草与文档整理 | PR #1 的排错分析、代码修改起草、单测验证与反馈文档整理 | `P-02`（工具本身非版权许可授权主体） | 依附加条款第 1.4、1.8 款仅作工具记录，不赋予工具本身附加条款同意状态；所有授权声明均以人类贡献者 `P-02` 的明确指示与公开记录为准 |
 
 ## 三、上游基线、依赖与第三方代码组件（含原始作者与贡献者） (Upstream Baselines, Dependencies & Third-Party Code Components)
 
