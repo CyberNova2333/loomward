@@ -19,11 +19,28 @@ export function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 }
 
-export function pageHeaders() {
+export function safeFormActionOrigin(value) {
+  if (typeof value !== 'string') return null;
+  let parsed;
+  try { parsed = new URL(value); } catch { return null; }
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback)) return null;
+  if (parsed.username || parsed.password) return null;
+  const origin = parsed.origin;
+  if (!origin || origin === 'null' || /[\s;,'"]/.test(origin)) return null;
+  return origin;
+}
+
+export function pageHeaders({ formActionOrigins = [] } = {}) {
+  const formAction = ["'self'"];
+  for (const candidate of formActionOrigins) {
+    const safe = safeFormActionOrigin(candidate);
+    if (safe && !formAction.includes(safe)) formAction.push(safe);
+  }
   return new Headers({
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'none'",
+    'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction.join(' ')}; frame-ancestors 'none'; base-uri 'none'`,
     'x-frame-options': 'DENY',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'same-origin',

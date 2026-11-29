@@ -37,7 +37,7 @@
 | 记录编号 | 姓名、笔名或组织名称及真实角色 | Git 或平台账户关联 | 实际贡献及材料范围 | 提交、PR 或其他事实依据 | 附加条款意见状态及授权记录编号 |
 | --- | --- | --- | --- | --- | --- |
 | `P-01` | CyberNova（项目维护者、原作者、版权持有人、许可人；Git 角色：Committer, Author） | `https://github.com/CyberNova2333` / `295488275+CyberNova2333@users.noreply.github.com` | 本仓库由 CyberNova 原创编写的全部代码、脚本、测试与文档（全部已跟踪提交至当前版本） | 本仓库 Git 完整提交历史（至 `6d63386`）及根目录 `meta.json` | `[附加条款：已明确同意]`（见 `AUTH-01`） |
-| `P-02` | Ling-san（贡献者、本 PR 原创改动版权持有人与许可人；Git 角色：Author, Committer） | `https://github.com/Ling-san` / `37058674+Ling-san@users.noreply.github.com` | PR #1 中关于 Gemini 网页端 OAuth/CORS 适配、Windows OneDrive 目录校验修复、对应测试及 `docs-site/docs/gemini-web-deployment-feedback.md` 反馈文档 | PR #1（`Ling-san:fix/gemini-web-oauth-and-windows-feedback`）及根目录 `meta.json` | `[附加条款：已明确同意]`（见 `AUTH-02`） |
+| `P-02` | Ling-san（贡献者、本 PR 原创改动版权持有人与许可人；Git 角色：Author, Committer） | `https://github.com/Ling-san` / `37058674+Ling-san@users.noreply.github.com` | PR #1 中关于 Gemini 网页端 OAuth/CORS 与精准 `form-action` 适配、IPv6 回环测试、安全文档同步及 `docs-site/docs/gemini-web-deployment-feedback.md` 反馈文档 | PR #1（`Ling-san:fix/gemini-web-oauth-and-windows-feedback`）及根目录 `meta.json` | `[附加条款：已明确同意]`（见 `AUTH-02`） |
 
 ### 1.2 授权事实与范围索引
 

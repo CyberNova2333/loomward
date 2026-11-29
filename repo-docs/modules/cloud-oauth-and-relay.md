@@ -8,7 +8,7 @@
 
 [云端主入口](../../cloud/index.mjs)的 `route` 函数按路径和请求方法分发流量，并在进入任何状态锁之前完成主机名、Origin 与请求体上限检查：
 
-1. **主机名与 CORS 检查**：生产环境要求请求匹配配置的 `PUBLIC_ORIGIN`（仅对 `127.0.0.1`、`localhost` 与 `[::1]` 放行回环测试请求）；URL 超过 `12000` 字节返回 414。[安全与输入校验](../../cloud/security.mjs)的 `allowedOrigin` 仅允许 `chatgpt.com`、`chat.openai.com` 及其受控预览域名，以及 `PUBLIC_ORIGIN` 自身。
+1. **主机名与 CORS 检查**：生产环境要求请求匹配配置的 `PUBLIC_ORIGIN`（仅对 `127.0.0.1`、`localhost` 与 `[::1]` 放行回环测试请求）；URL 超过 `12000` 字节返回 414。[安全与输入校验](../../cloud/security.mjs)的 `allowedOrigin` 仅允许 `https://chatgpt.com`、`https://chat.openai.com`、`https://gemini.google.com` 以及 `PUBLIC_ORIGIN` 自身；常规 HTML 页面保持 `form-action 'self'`，同意书页仅对当前经校验的 OAuth 回调来源放行 `form-action`（含 IPv6 回环 `http://[::1]:<port>`，不放开任意 `https:`）。
 2. **基础探针与入口页**：`GET /` 返回零脚本（`script-src` 被禁止，`default-src 'none'`）的网关说明页；`GET` 或 `HEAD /healthz` 转发至 `BridgeRelay` 的内部 `/status`，连接器在线时返回 HTTP 200（`{ "ok": true, "connectorOnline": true }`），离线或心跳超时返回 HTTP 503。
 3. **设备长连接接入**：`GET /bridge` 必须携带 `Upgrade: websocket` 且通过 `BRIDGE_TOKEN` 恒定时间摘要校验（`equalSecret` 要求密钥长度不少于 32 字符），校验通过后转交 `BridgeRelay` 建立唯一活跃连接。
 4. **流式限流与协议版本**：`/mcp` 检查 `MCP-Protocol-Version`（支持 `2025-03-26`、`2025-06-18` 与 `2025-11-25`）；`/register`、`/oauth/token`、`/mcp` 与 `/.well-known/*` 均支持 `OPTIONS` 预检并统一由出口注入 CORS（限非 HTML 响应，保留 `Retry-After` 并去重 `Vary: Origin`）；对 `/register`（20 次 / 3600 秒）、`/oauth/token`（120 次 / 60 秒）、`/bridge`、`/healthz` 与 `/mcp` 实施基于 `CF-Connecting-IP`（IPv6 按 `/64` 前缀归一化）与 `BRIDGE_TOKEN` 哈希指纹的限流。
