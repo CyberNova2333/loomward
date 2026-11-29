@@ -11,7 +11,7 @@
     export MIRROR_BRANCH="${CNB_BRANCH:-main}"
     export MIRROR_REF_TYPE="${CNB_REF_TYPE:-}"
     export MIRROR_COMMITTER_NAME="cnb"
-    export MIRROR_COMMITTER_EMAIL="noreply""@cnb.""local"
+    export MIRROR_COMMITTER_EMAIL="noreply@cnb.local"
     export MIRROR_NOREPLY_DOMAIN="cnb."
     python3 .github/scripts/sync_assets_licenses.py mirror
 
