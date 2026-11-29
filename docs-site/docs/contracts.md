@@ -44,7 +44,7 @@ description: 详述 AgentDock Bridge 的安全假设、云端 HTTP 与 OAuth 2.1
 
 - **作用域清单**：`computer:read`（基础方法与只读工具）、`computer:write`（写/改/删文件，必同时具备 `computer:read`）、`computer:execute`（执行与控制命令，必同时具备 `computer:read`）、`offline_access`（允许保留 30 天刷新令牌；未获批准则令牌端点响应删除 `refresh_token`）。访问令牌默认有效期 `3600` 秒。
 - **密码代次隔离**：`AuthCoordinator` 实例名为 `owner-v2-${sha256(OWNER_PASSWORD_HASH)}`；一旦密码改变即切到全新 SQLite Durable Object，旧令牌立即失效。
-- **CORS 策略**：仅向受检的 `PUBLIC_ORIGIN`、`https://chatgpt.com`、`https://chat.openai.com` 及其受控子域返回非 HTML CORS 响应头（保留 `Retry-After`、去重 `Vary: Origin`），支持 `/register`、`/oauth/token`、`/mcp` 与 `/.well-known/*` 的 `OPTIONS` 预检，并显式暴露 `WWW-Authenticate`、`MCP-Session-Id`、`MCP-Protocol-Version`。
+- **CORS 与表单安全策略**：仅向受检的 `PUBLIC_ORIGIN`、`https://chatgpt.com`、`https://chat.openai.com`、`https://gemini.google.com` 返回非 HTML CORS 响应头（保留 `Retry-After`、去重 `Vary: Origin`），支持 `/register`、`/oauth/token`、`/mcp` 与 `/.well-known/*` 的 `OPTIONS` 预检，并显式暴露 `WWW-Authenticate`、`MCP-Session-Id`、`MCP-Protocol-Version`。常规静态页面保持 `form-action 'self'` 与 `referrer-policy: same-origin`；`/authorize` 同意书页面按当前经校验的 OAuth `redirect_uri` 精确收敛 `form-action`（含 IPv6 回环 `http://[::1]:<port>` 及 Gemini 回调跳转链），禁止通配任意 `https:` 目标。
 - **并发与活性窗口**：`BridgeRelay` 等待首包心跳宽限 `10,000 ms`（`FIRST_HEARTBEAT_GRACE`），收到响应后在线上限 `65,000 ms`（`HEARTBEAT_MAX_AGE`）。普通 `/mcp` 通道共享 `16` 个并发槽，`stop_command` 独占 `4` 个并发槽（单客户端上限 `2` 个）。
 
 ---

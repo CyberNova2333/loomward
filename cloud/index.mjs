@@ -4,7 +4,7 @@ import OAuthProvider, { AuthorizationError, CimdFetchError, insufficientScope } 
 import { BridgeRelay } from './relay.mjs';
 import { AuthStore } from './auth-store.mjs';
 import { AuthTransactions } from './auth-transactions.mjs';
-import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpError, allowedOrigin, equalSecret, escapeHtml, fromBase64url, json, pageHeaders, publicOrigin, readLimited, sha256, validateRpc, verifyOwnerPassword } from './security.mjs';
+import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpError, allowedOrigin, equalSecret, escapeHtml, fromBase64url, json, pageHeaders, publicOrigin, readLimited, safeFormActionOrigin, sha256, validateRpc, verifyOwnerPassword } from './security.mjs';
 
 export { BridgeRelay };
 const providers = new Map();
@@ -334,7 +334,13 @@ function consentPage(details, handle, message = '') {
 async function showConsent(oauth, authRequest, status = 200, message = '', priorHeaders) {
   const details = await oauth.describeConsent(authRequest);
   const transaction = await oauth.beginConsent(authRequest);
-  const headers = pageHeaders();
+  const redirectOrigin = safeFormActionOrigin(authRequest?.redirectUri);
+  const formActionOrigins = redirectOrigin
+    ? (redirectOrigin === 'https://oauth-redirect.googleusercontent.com'
+      ? [redirectOrigin, 'https://gemini.google.com']
+      : [redirectOrigin])
+    : [];
+  const headers = pageHeaders({ formActionOrigins });
   if (priorHeaders) for (const cookie of priorHeaders.getSetCookie()) headers.append('set-cookie', cookie);
   for (const [name, value] of transaction.headers) {
     if (name === 'set-cookie') continue;

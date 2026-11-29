@@ -44,7 +44,7 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   const policies = consent.headers.get('content-security-policy').split(',').map(value => value.trim());
   const pagePolicy = policies.find(value => value.includes("default-src 'none'"));
   assert.ok(pagePolicy, 'Provider consent headers must not replace the page CSP');
-  for (const directive of ["form-action 'self'", "base-uri 'none'", "frame-ancestors 'none'", "style-src 'unsafe-inline'"]) {
+  for (const directive of ["form-action 'self' https://chatgpt.com", "base-uri 'none'", "frame-ancestors 'none'", "style-src 'unsafe-inline'"]) {
     assert.ok(pagePolicy.split(';').map(value => value.trim()).includes(directive), directive);
   }
   assert.ok(policies.includes("frame-ancestors 'none'"), 'The provider CSP remains enforced alongside the page policy');
@@ -220,11 +220,34 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal(new URL(plainPkce.headers.get('location')).searchParams.get('error'), 'invalid_request');
   assert.equal((await request(`/authorize?${new URLSearchParams({ client_id: client.client_id, redirect_uri: 'https://chatgpt.com/connector/oauth/test', response_type: 'code', code_challenge_method: 'S256', code_challenge: challenge, scope: 'computer:read bogus:scope', state: 'x' })}`)).status, 400);
   assert.equal((await request('/authorize', { method: 'POST', headers: { origin: 'https://chatgpt.com', 'content-type': 'application/x-www-form-urlencoded' }, body: 'handle=x&decision=approve&password=y' })).status, 403);
+  assert.equal((await request('/authorize', { method: 'POST', headers: { origin: 'null', 'content-type': 'application/x-www-form-urlencoded' }, body: 'handle=x&decision=approve&password=y' })).status, 403);
   assert.equal((await request('/authorize', { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{}' })).status, 415);
   assert.equal((await request('/mcp/extra', { method: 'POST', body: '{}' })).status, 404);
   const htmlCors = await request('/', { headers: { origin: 'https://chatgpt.com' } });
   assert.equal(htmlCors.headers.get('access-control-allow-origin'), null);
+  assert.ok(htmlCors.headers.get('content-security-policy').split(';').map(value => value.trim()).includes("form-action 'self'"));
   const apiCors = await request('/mcp', { method: 'POST', headers: { origin: 'https://chatgpt.com' }, body: '{}' });
   assert.equal(apiCors.headers.get('access-control-allow-origin'), 'https://chatgpt.com');
   assert.ok(apiCors.headers.get('access-control-expose-headers')?.includes('Retry-After'));
+  const geminiCors = await request('/mcp', { method: 'POST', headers: { origin: 'https://gemini.google.com' }, body: '{}' });
+  assert.equal(geminiCors.headers.get('access-control-allow-origin'), 'https://gemini.google.com');
+
+  // IPv6 loopback and Gemini OAuth callback form-action scoping:
+  const ipv6Reg = await request('/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'IPv6 Loopback Client', redirect_uris: ['http://[::1]:4321/callback', 'https://oauth-redirect.googleusercontent.com/r/test'], token_endpoint_auth_method: 'none', grant_types: ['authorization_code'], response_types: ['code'] }) });
+  assert.equal(ipv6Reg.status, 201);
+  const ipv6Client = await ipv6Reg.json();
+  const ipv6Consent = await request(`/authorize?${new URLSearchParams({ client_id: ipv6Client.client_id, redirect_uri: 'http://[::1]:4321/callback', response_type: 'code', code_challenge_method: 'S256', code_challenge: challenge, scope: 'computer:read', resource: `${origin}/mcp`, state: 'ipv6-state' })}`);
+  assert.equal(ipv6Consent.status, 200);
+  const ipv6PagePolicy = ipv6Consent.headers.get('content-security-policy').split(',').map(v => v.trim()).find(v => v.includes("default-src 'none'"));
+  assert.ok(ipv6PagePolicy.split(';').map(v => v.trim()).includes("form-action 'self' http://[::1]:4321"));
+  const ipv6Handle = (await ipv6Consent.text()).match(/name="handle" value="([^"]+)"/)?.[1];
+  const ipv6Cookie = ipv6Consent.headers.getSetCookie().map(v => v.split(';')[0]).join('; ');
+  const ipv6Auth = await request('/authorize', { method: 'POST', headers: { origin, cookie: ipv6Cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ handle: ipv6Handle, password, decision: 'approve' }).toString() });
+  assert.equal(ipv6Auth.status, 303);
+  assert.equal(new URL(ipv6Auth.headers.get('location')).origin, 'http://[::1]:4321');
+
+  const geminiConsent = await request(`/authorize?${new URLSearchParams({ client_id: ipv6Client.client_id, redirect_uri: 'https://oauth-redirect.googleusercontent.com/r/test', response_type: 'code', code_challenge_method: 'S256', code_challenge: challenge, scope: 'computer:read', resource: `${origin}/mcp`, state: 'gemini-state' })}`);
+  assert.equal(geminiConsent.status, 200);
+  const geminiPagePolicy = geminiConsent.headers.get('content-security-policy').split(',').map(v => v.trim()).find(v => v.includes("default-src 'none'"));
+  assert.ok(geminiPagePolicy.split(';').map(v => v.trim()).includes("form-action 'self' https://oauth-redirect.googleusercontent.com https://gemini.google.com"));
 });

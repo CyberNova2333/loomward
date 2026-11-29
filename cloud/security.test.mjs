@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pbkdf2Sync, randomBytes } from 'node:crypto';
-import { allowedOrigin, equalSecret, escapeHtml, publicOrigin, readLimited, validateRpc, verifyOwnerPassword } from './security.mjs';
+import { allowedOrigin, equalSecret, escapeHtml, pageHeaders, publicOrigin, readLimited, safeFormActionOrigin, validateRpc, verifyOwnerPassword } from './security.mjs';
 
 test('password verification accepts the exact password and rejects malformed hashes', async () => {
   const salt = randomBytes(16);
@@ -21,6 +21,16 @@ test('bridge credentials, HTML and request origins are checked explicitly', asyn
   assert.equal(escapeHtml('<script a="x">&\''), '&#60;script a=&#34;x&#34;&#62;&#38;&#39;');
   assert.equal(allowedOrigin('https://evil.example', 'https://bridge.example.test'), false);
   assert.equal(allowedOrigin('https://chatgpt.com', 'https://bridge.example.test'), true);
+  assert.equal(allowedOrigin('https://gemini.google.com', 'https://bridge.example.test'), true);
+  assert.equal(allowedOrigin('null', 'https://bridge.example.test'), false);
+  const defaultHeaders = pageHeaders();
+  assert.equal(defaultHeaders.get('referrer-policy'), 'same-origin');
+  assert.ok(defaultHeaders.get('content-security-policy').split(';').map(value => value.trim()).includes("form-action 'self'"));
+  assert.equal(safeFormActionOrigin('https://oauth-redirect.googleusercontent.com/r/demo'), 'https://oauth-redirect.googleusercontent.com');
+  assert.equal(safeFormActionOrigin('http://[::1]:4321/callback'), 'http://[::1]:4321');
+  assert.equal(safeFormActionOrigin('http://evil.example/callback'), null);
+  const scopedHeaders = pageHeaders({ formActionOrigins: ['https://oauth-redirect.googleusercontent.com/r/demo', 'http://[::1]:4321/callback', 'http://evil.example/x'] });
+  assert.ok(scopedHeaders.get('content-security-policy').split(';').map(value => value.trim()).includes("form-action 'self' https://oauth-redirect.googleusercontent.com http://[::1]:4321"));
   assert.throws(() => publicOrigin({ PUBLIC_ORIGIN: 'http://evil.example' }));
   assert.throws(() => publicOrigin({ PUBLIC_ORIGIN: 'https://bridge.example.test/' }));
   assert.equal(publicOrigin({ PUBLIC_ORIGIN: 'http://127.0.0.1:8797' }), 'http://127.0.0.1:8797');
