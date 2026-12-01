@@ -5,8 +5,8 @@ hero:
   image:
     src: /brand/icon-256.png
     alt: LoomWard · 织盾
-  name: AgentDock Bridge
-  text: 单人远程 MCP 桥接网关
+  name: LoomWard · 织盾
+  text: 单人远程 MCP 桥接与本地 Agent 安全管控平台
   tagline: 通过 Cloudflare Workers OAuth 2.1 + PKCE 鉴权与中继，在 Windows、macOS 或 Linux 受保护连接器执行人工精确批准，并把操作隔离在只读 Linux Docker 沙箱中。
   actions:
     - theme: brand
@@ -49,7 +49,7 @@ features:
 
 <DiagramFrame
   src="/diagrams/worker-architecture.html"
-  title="AgentDock Bridge 拓扑视图（支持平移、缩放与节点探查）"
+  title="LoomWard · 织盾 拓扑视图（支持平移、缩放与节点探查）"
   aspect="940 / 448"
   new-tab-label="在新窗口全屏打开 ↗"
 />

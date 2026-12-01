@@ -1,17 +1,17 @@
 ---
 title: 架构全景与安全决策
-description: 解析 AgentDock Bridge 的三段式分层拓扑、与源码契合的协议注释、安全演进决策（ADR）与版本迁移注意事项。
+description: 解析 LoomWard · 织盾（原 AgentDock Bridge）的三段式分层拓扑、与源码契合的协议注释、安全演进决策（ADR）与版本迁移注意事项。
 ---
 
 # 架构全景与安全决策
 
-AgentDock Bridge 的核心结构是**云端无持久文件落地、本地无直接宿主执行、容器无宿主机密与默认无外网**的三层隔离模型。
+LoomWard · 织盾（原 AgentDock Bridge）的核心结构是**云端无持久文件落地、本地无直接宿主执行、容器无宿主机密与默认无外网**的三层隔离模型。
 
 ## 交互式架构全景
 
 <DiagramFrame
   src="/diagrams/worker-architecture.html"
-  title="AgentDock Bridge 拓扑图（支持平移、缩放与节点探查）"
+  title="LoomWard · 织盾 拓扑图（支持平移、缩放与节点探查）"
   aspect="940 / 448"
   new-tab-label="在新窗口全屏打开 ↗"
 />
@@ -72,11 +72,11 @@ Linux Container (node:24-trixie-slim, --read-only, 非特权 UID, --network none
 
 ### ADR-05：Cordis 4 微内核守卫、单源统一回环控制台与低耦合进程外扩展契约
 
-- **背景问题**：随着平台整合防泄漏护栏、人机决策台账、第三方 MCP 聚合与多模态 LLM 内容审核插件，既需要避免扩展插件在服务端接触宿主核心凭据或前端 DOM，同时作为本机/服务器单源部署控制面也应统一鉴权入口并避免跨端口弹窗。
+- **背景问题**：随着平台整合防泄漏护栏、人机决策台账、第三方 MCP 聚合与独立项目适配（`CloudForge` / `ModelBridge`），既需要避免扩展插件在服务端接触宿主核心凭据或前端 DOM，同时作为本机/服务器单源部署控制面也应统一鉴权入口并避免跨端口弹窗。
 - **架构决策**：
   - `@loomward/kernel` 通过冻结根插件清单（`rpm.json`，由跨平台 `scripts/generate-rpm.mjs` 写入受保护发布目录）、`KernelGuard` 闭锁 `vault:backend@1`、机械分层守卫（`pnpm run layering`）及 `tool:invoke@1` / `tool:stream@1` 的 `allowReplace: false` 与单调 `blocked`/`forceApproval` 锁存，确保任何扩展插件都无法接触主进程凭据或绕过精确审批与 24h 账本。
-  - `@loomward/console` 收敛为**单源统一回环安全控制台（默认 `127.0.0.1:18797`）**，在同一严格同源 CSP / 标签页令牌隔离会话下提供 PassKey/强密码认证、精确逐参两步审批、能力开关、只写插件密钥、多模态审核策略、SSE 实时审计与私有 `0600` `control.sock`，并以零 JS 注入纯 JSON 声明式 `console:panel@1` 渲染扩展面板。
-  - 所有扩展插件（`plugins/*`）必须声明 `executionBoundary: "out-of-process"`；外部内容审核与集成模块仅依赖 `@loomward/shared` 的 `ContentInspect`、`plugin:secrets@1` 与 `console:panel@1` 即可零侵入接入与独立剥离交付。
+  - `@loomward/console` 收敛为**单源统一回环安全控制台（默认 `127.0.0.1:18797`）**，在同一严格同源 CSP / 标签页令牌隔离会话下提供 PassKey/强密码认证、精确逐参两步审批、能力开关、只写插件密钥、离线防泄漏围栏策略、SSE 实时审计与私有 `0600` `control.sock`，并以零 JS 注入纯 JSON 声明式 `console:panel@1` 渲染扩展面板。
+  - 所有扩展插件（`plugins/*`）必须声明 `executionBoundary: "out-of-process"`；外部内容检查器与集成模块仅依赖 `@loomward/shared` 的 `ContentInspect`、`plugin:secrets@1` 与 `console:panel@1` 即可零侵入接入与独立剥离交付。
 
 ### 升级与迁移操作清单
 

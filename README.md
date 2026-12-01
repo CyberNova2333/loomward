@@ -106,7 +106,7 @@ pnpm run deploy
 ~/.agentdock-bridge/start
 ```
 
-Linux 与 macOS 的受保护安装还提供回环 WebUI。首次使用时在本机交互终端运行 `~/.agentdock-bridge/webui-auth init` 取得一次性初始化码。若控制台尚未运行，用 `~/.agentdock-bridge/webui` 启动，打开 `http://localhost:18797/` 完成认证，在「实时审计」页复核待批请求。
+Linux 与 macOS 的受保护安装还提供回环 WebUI。首次使用时在本机交互终端运行 `~/.agentdock-bridge/webui-auth init` 取得一次性初始化码。若控制台尚未运行，用 `~/.agentdock-bridge/webui` 启动，打开 `http://localhost:18797/` 完成认证，在「审批队列」页复核待批请求。
 
 其他运行模式与平台差异入口：
 

@@ -5,8 +5,8 @@ hero:
   image:
     src: /brand/icon-256.png
     alt: LoomWard
-  name: AgentDock Bridge
-  text: Personal Remote MCP Bridge
+  name: LoomWard
+  text: Personal Remote MCP Bridge & Local Agent Control Plane
   tagline: Authenticates remote MCP clients via Cloudflare Workers OAuth 2.1 + PKCE, requires exact manual approval on a hardened Windows, macOS, or Linux host, and executes workspace tools in a read-only Linux Docker container.
   actions:
     - theme: brand
@@ -37,7 +37,7 @@ English documentation pages are translated/synchronized from the authoritative C
 
 ## Capabilities & Explicit Limits
 
-::: info What AgentDock Bridge Delivers
+::: info What LoomWard Delivers
 - **Authenticated Edge OAuth 2.1 & Outbound WSS**: Separates `AuthCoordinator` and `BridgeRelay` SQLite DOs and dials out over `WSS /bridge` without opening inbound ports on your router.
 - **Per-Parameter `Approve.cmd` / `approve` & Anti-Replay Ledger**: Every mutating/read/exec call outside `computer_context`, `command_status`, and `stop_command` hashes exact arguments for manual terminal confirmation, unlinking `.approved.json` before recording 24h `RequestReceipts`.
 - **10 Hardened MCP Tools inside Disposable Linux Containers**: Executes inside `--init`, `--read-only`, `--cap-drop ALL` (`SETUID`/`SETGID`), unprivileged UID/GID (`1000` on Win/macOS or non-root Linux host IDs), and `--network none` containers with `expected_sha256` CAS checks and Windows DACL guards.
@@ -53,7 +53,7 @@ English documentation pages are translated/synchronized from the authoritative C
 
 <DiagramFrame
   src="/diagrams/worker-architecture.html"
-  title="AgentDock Bridge Topology (pan / zoom / inspect supported)"
+  title="LoomWard Topology (pan / zoom / inspect supported)"
   aspect="940 / 448"
   new-tab-label="Open Fullscreen ↗"
 />

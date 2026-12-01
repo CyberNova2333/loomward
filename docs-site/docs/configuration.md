@@ -1,11 +1,11 @@
 ---
 title: 配置矩阵与运维脚本
-description: 完整列出 AgentDock Bridge 的 wrangler.jsonc、Worker Secrets、本地 config.json、环境变量以及 PowerShell 与测试脚本矩阵。
+description: 完整列出 LoomWard · 织盾（原 AgentDock Bridge）的 wrangler.jsonc、Worker Secrets、本地 config.json、环境变量以及 PowerShell 与测试脚本矩阵。
 ---
 
 # 配置矩阵与运维脚本
 
-AgentDock Bridge 将配置明确划分为**云端网关**与**本机受保护状态目录**（默认 `%USERPROFILE%\.agentdock-bridge`）两层。任何真实域名、加密凭据与历史部署记录都不应进入 Git 版本库。
+LoomWard · 织盾（原 AgentDock Bridge）将配置明确划分为**云端网关**与**本机受保护状态目录**（默认 `%USERPROFILE%\.agentdock-bridge`）两层。任何真实域名、加密凭据与历史部署记录都不应进入 Git 版本库。
 
 ## 1. Cloudflare Worker 配置（`wrangler.jsonc`）
 

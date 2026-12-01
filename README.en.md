@@ -92,7 +92,7 @@ pnpm run deploy
 ~/.agentdock-bridge/start
 ```
 
-The protected Linux and macOS installation also includes a loopback WebUI. For first-time setup, run `~/.agentdock-bridge/webui-auth init` in a local interactive terminal to obtain a single-use setup code. If the console is offline, start it with `~/.agentdock-bridge/webui`. Open `http://localhost:18797/` to authenticate and review pending requests in the audit tab.
+The protected Linux and macOS installation also includes a loopback WebUI. For first-time setup, run `~/.agentdock-bridge/webui-auth init` in a local interactive terminal to obtain a single-use setup code. If the console is offline, start it with `~/.agentdock-bridge/webui`. Open `http://localhost:18797/` to authenticate and review pending requests in the Approvals queue.
 
 Other deployment modes and platform guides:
 
