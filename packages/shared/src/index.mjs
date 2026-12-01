@@ -67,6 +67,7 @@ export {
   applyOutputRedaction,
 } from './content-guard.mjs';
 export {
+  RESERVED_FIRST_PARTY_SERVERS,
   classifyIpv4Octets,
   parseIpv6Hextets,
   isIpLiteralVersion,
@@ -75,6 +76,7 @@ export {
   canonicalOriginKey,
   assertValidHostname,
   normalizeOriginList,
+  isOriginBlocked,
   unsafeTargetUrlError,
   assertSafeIntegrationOrigin,
   assertSafeEndpointUrl,

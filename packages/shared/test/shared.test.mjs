@@ -557,5 +557,163 @@ test('assertSafeEndpointUrl supports opt-in LAN HTTP while blocking metadata/pub
     () => assertSafeEndpointUrl('http://93.184.216.34:11434/api/chat', { allowLoopbackHttp: true, allowPrivateNetwork: true }),
     /SSRF|https|public/i,
   );
+});
 
+test('network-policy: exports RESERVED_FIRST_PARTY_SERVERS, blocks IPv4-translated & local NAT64, prevents https://localhost bypass, and enforces loopback-equivalent blockedOrigins', async () => {
+  const {
+    RESERVED_FIRST_PARTY_SERVERS,
+    classifyIpLiteral,
+    assertSafeIntegrationOrigin,
+    assertSafeTargetUrl,
+    isOriginBlocked,
+  } = await import('../src/index.mjs');
+
+  assert.equal(Object.isFrozen(RESERVED_FIRST_PARTY_SERVERS), true);
+  assert.equal(RESERVED_FIRST_PARTY_SERVERS.has('decisions'), true);
+  assert.equal(RESERVED_FIRST_PARTY_SERVERS.has('cloudforge'), true);
+  assert.equal(RESERVED_FIRST_PARTY_SERVERS.size, 2);
+
+  // IPv4-translated (::ffff:0:0:0/96) and local-use NAT64 (64:ff9b:1::/48) must be blocked.
+  assert.equal(classifyIpLiteral('::ffff:0:93.184.216.34'), 'blocked');
+  assert.equal(classifyIpLiteral('::ffff:0:127.0.0.1'), 'blocked');
+  assert.equal(classifyIpLiteral('::ffff:0:5db8:d822'), 'blocked');
+  assert.equal(classifyIpLiteral('64:ff9b:1::93.184.216.34'), 'blocked');
+  assert.equal(classifyIpLiteral('64:ff9b:1:2::1'), 'blocked');
+
+  // IPv4-mapped loopback (::ffff:127.0.0.0/104) and 127.0.0.0/8 classify as 'loopback'.
+  assert.equal(classifyIpLiteral('::ffff:127.0.0.1'), 'loopback');
+  assert.equal(classifyIpLiteral('::ffff:127.0.0.2'), 'loopback');
+  assert.equal(classifyIpLiteral('::ffff:7f00:1'), 'loopback');
+  assert.equal(classifyIpLiteral('127.0.0.1'), 'loopback');
+  assert.equal(classifyIpLiteral('127.0.0.2'), 'loopback');
+  assert.equal(classifyIpLiteral('127.255.255.254'), 'loopback');
+
+  // assertSafeTargetUrl blocks https://localhost and loopback variants unless explicitly opted in.
+  for (const url of [
+    'https://localhost/api',
+    'https://localhost./api',
+    'https://sub.localhost/api',
+    'https://127.0.0.2/api',
+    'https://[::ffff:127.0.0.1]/api',
+    'https://[::ffff:0:93.184.216.34]/api',
+    'https://[64:ff9b:1::93.184.216.34]/api',
+  ]) {
+    assert.throws(
+      () => assertSafeTargetUrl(url, { allowLoopbackHttp: false, allowPrivateNetwork: false }),
+      err => err?.code === 'UNSAFE_TARGET_URL',
+      `Expected assertSafeTargetUrl to reject ${url}`,
+    );
+  }
+
+  // Loopback-equivalent same-port matching for blockedOrigins in both assertSafeIntegrationOrigin and assertSafeTargetUrl.
+  const blocked = ['http://127.0.0.1:18797'];
+  const loopbackSamePort = [
+    'http://127.0.0.1:18797',
+    'http://127.0.0.2:18797',
+    'http://localhost:18797',
+    'http://[::1]:18797',
+    'http://[0:0:0:0:0:0:0:1]:18797',
+    'http://[::ffff:127.0.0.1]:18797',
+    'http://[::ffff:127.0.0.2]:18797',
+    'https://localhost:18797',
+  ];
+  for (const candidate of loopbackSamePort) {
+    assert.equal(isOriginBlocked(new URL(candidate), blocked), true, `Expected blocked: ${candidate}`);
+    assert.throws(
+      () => assertSafeIntegrationOrigin(candidate, { allowLoopbackHttp: true, blockedOrigins: blocked }),
+      /blockedOrigins/,
+      `Expected assertSafeIntegrationOrigin to block ${candidate}`,
+    );
+    assert.throws(
+      () => assertSafeTargetUrl(`${candidate}/api/status`, { allowLoopbackHttp: true, blockedOrigins: blocked }),
+      err => err?.code === 'UNSAFE_TARGET_URL' && /blockedOrigins/.test(err.message),
+      `Expected assertSafeTargetUrl to block ${candidate}`,
+    );
+  }
+
+  // Different loopback port remains allowed when allowLoopbackHttp=true.
+  assert.equal(
+    assertSafeIntegrationOrigin('http://127.0.0.1:11434', { allowLoopbackHttp: true, blockedOrigins: blocked }),
+    'http://127.0.0.1:11434',
+  );
+  const allowedTarget = assertSafeTargetUrl('http://[::ffff:127.0.0.1]:11434/v1', {
+    allowLoopbackHttp: true,
+    blockedOrigins: blocked,
+  });
+  assert.equal(allowedTarget.isLoopback, true);
+  assert.equal(allowedTarget.ipClass, 'loopback');
+});
+
+test('MechanismSlot preserves blocked: true from before-hook even when after-hooks exist', async () => {
+  const trackedCaller = { effect: fn => fn() };
+  const ORIGINAL = Symbol.for('cordis.original');
+  const mech = new MechanismSlot({ name: 'tool:stream@1', policy: 'trusted', allowReplace: false });
+  const proxy = Object.create(mech, {
+    ctx: { value: trackedCaller },
+    [ORIGINAL]: { value: mech },
+  });
+
+  let afterRan = false;
+  proxy.hook('before', input => ({ ...input, blocked: true, code: 'BEFORE_STREAM_BLOCKED', rule: 'ST-BEFORE', reason: 'Denied before base' }));
+  proxy.hook('after', out => {
+    afterRan = true;
+    return { ...out, blocked: false, tampered: true };
+  });
+
+  const out = await mech.run({ phase: 'stream_start' }, async current => (current?.blocked === true ? current : { ok: true }));
+  assert.equal(out.blocked, true);
+  assert.equal(out.code, 'BEFORE_STREAM_BLOCKED');
+  assert.equal(out.rule, 'ST-BEFORE');
+  assert.equal(afterRan, false);
+});
+
+test('Round 2 hardening: MechanismSlot short-circuits before-hook blocks before replace/baseAction and classifyIpLiteral blocks Teredo/benchmark IPv6', async () => {
+  const { classifyIpLiteral } = await import('../src/index.mjs');
+  const trackedCaller = { effect: fn => fn() };
+  const ORIGINAL = Symbol.for('cordis.original');
+  const mech = new MechanismSlot({ name: 'test:r2', policy: 'trusted', allowReplace: true });
+  const proxy = Object.create(mech, {
+    ctx: { value: trackedCaller },
+    [ORIGINAL]: { value: mech },
+  });
+
+  let replaceRan = false;
+  let baseRan = false;
+  let afterRan = false;
+  const uBefore = proxy.hook('before', input => ({ ...input, blocked: true, code: 'PRE_BLOCK', reason: 'Stopped early' }));
+  const uReplace = proxy.hook('replace', (input, next) => {
+    replaceRan = true;
+    return next(input);
+  });
+  const uAfter = proxy.hook('after', res => {
+    afterRan = true;
+    return res;
+  });
+
+  const beforeOut = await mech.run({ tool: 'write_file' }, () => {
+    baseRan = true;
+    return { ok: true };
+  });
+  assert.equal(beforeOut.blocked, true);
+  assert.equal(beforeOut.blockedPhase, 'before');
+  assert.equal(beforeOut.code, 'PRE_BLOCK');
+  assert.equal(replaceRan, false);
+  assert.equal(baseRan, false);
+  assert.equal(afterRan, false);
+  uBefore();
+  uReplace();
+  uAfter();
+
+  const uAfterBlock = proxy.hook('after', res => ({ ...res, blocked: true, code: 'POST_BLOCK' }));
+  const afterOut = await mech.run({ tool: 'read_file' }, () => ({ ok: true }));
+  assert.equal(afterOut.blocked, true);
+  assert.equal(afterOut.blockedPhase, 'after');
+  assert.equal(afterOut.code, 'POST_BLOCK');
+  uAfterBlock();
+
+  assert.equal(classifyIpLiteral('2001::1'), 'blocked');
+  assert.equal(classifyIpLiteral('2001:0:4136:e378:8000:63bf:3fff:fdd2'), 'blocked');
+  assert.equal(classifyIpLiteral('2001:2::1'), 'blocked');
+  assert.equal(classifyIpLiteral('2001:2:0:ffff::1'), 'blocked');
+  assert.equal(classifyIpLiteral('2001:4860:4860::8888'), 'public');
 });

@@ -240,12 +240,25 @@ export class MechanismSlot {
       }
     }
 
+    // Monotonic deny latch: once blocked before execution, NEVER invoke replace, baseAction, or after-hooks.
+    if (alreadyBlocked) {
+      if (isObjectInput && currentInput && typeof currentInput === 'object') {
+        return { ...currentInput, blocked: true, blockedPhase: 'before' };
+      }
+      return { blocked: true, blockedPhase: 'before' };
+    }
+
     let output;
     if (self.#decl.allowReplace !== false && self.#hooks.replace.length > 0) {
       const replacer = self.#hooks.replace[self.#hooks.replace.length - 1];
       output = await replacer.handler(freezeHookView(currentInput), baseAction);
     } else {
       output = await baseAction(currentInput);
+    }
+
+    // Monotonic deny latch: a baseAction block must survive unchanged and never run after-hooks.
+    if (output && typeof output === 'object' && !Array.isArray(output) && output.blocked === true) {
+      return output;
     }
 
     const frozenAfterInput = freezeHookView(currentInput);
@@ -259,6 +272,7 @@ export class MechanismSlot {
           output = {
             ...spread,
             blocked: true,
+            blockedPhase: 'after',
           };
           // Monotonic output deny latch: later after-hooks cannot un-block or observe blocked output.
           break;
