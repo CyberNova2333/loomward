@@ -268,7 +268,7 @@ function normalizeErrorRpcId(raw) {
     if (!slots.toolStream || typeof slots.toolStream.run !== 'function') {
       return Promise.resolve(initialPayload);
     }
-    return slots.toolStream.run(meta, async () => initialPayload);
+    return slots.toolStream.run(meta, async current => (current?.blocked === true ? current : initialPayload));
   }
 
   async function executeDispatch(message, { signal: callerSignal, streaming = false, onChunk = null } = {}) {
@@ -296,6 +296,7 @@ function normalizeErrorRpcId(raw) {
     }
 
     const controller = new AbortController();
+    let streamBlockError = null;
     const onCallerAbort = () => controller.abort();
     if (callerSignal) {
       if (callerSignal.aborted) controller.abort();
@@ -490,6 +491,8 @@ function normalizeErrorRpcId(raw) {
 
           let inSeq = 0;
           let outSeq = 0;
+          let streamEnded = false;
+          let streamError = null;
           const emitChunkEnvelope = async chunkPayload => {
             await onChunk({
               seq: outSeq++,
@@ -519,11 +522,13 @@ function normalizeErrorRpcId(raw) {
               signal: controller.signal,
             }, rawChunk && typeof rawChunk === 'object' ? { ...rawChunk } : { type: 'text', text: String(rawChunk ?? '') });
             if (gated?.blocked === true) {
-              controller.abort();
-              throw new ToolBlockedError(gated.reason || 'Tool stream chunk blocked by local safety hook.', {
+              const blockErr = new ToolBlockedError(gated.reason || 'Tool stream chunk blocked by local safety hook.', {
                 code: gated.code || 'TOOL_OUTPUT_BLOCKED',
                 rule: gated.rule || null,
               });
+              if (!streamBlockError) streamBlockError = blockErr;
+              controller.abort();
+              throw blockErr;
             }
             if (Array.isArray(gated?.releaseChunks)) {
               for (const rel of gated.releaseChunks) {
@@ -536,64 +541,102 @@ function normalizeErrorRpcId(raw) {
             }
           };
 
-          let rpcErrorReply;
-          let rawFinalResult;
-          if (typeof ownerEntry.impl.callToolStream === 'function') {
-            rawFinalResult = await ownerEntry.impl.callToolStream(
-              calledName,
-              authorized.body.params?.arguments ?? {},
-              {
+          try {
+            let rpcErrorReply;
+            let rawFinalResult;
+            if (typeof ownerEntry.impl.callToolStream === 'function') {
+              rawFinalResult = await ownerEntry.impl.callToolStream(
+                calledName,
+                authorized.body.params?.arguments ?? {},
+                {
+                  signal: controller.signal,
+                  authorization: authorized.authorization,
+                  requestId: message.id,
+                  emit: handleRawChunk,
+                },
+              );
+            } else if (ownerEntry.name === 'sandbox-docker' && typeof ownerEntry.impl.handleRpc === 'function') {
+              const rpcReply = await ownerEntry.impl.handleRpc(authorized.body, {
                 signal: controller.signal,
                 authorization: authorized.authorization,
                 requestId: message.id,
-                emit: handleRawChunk,
-              },
-            );
-          } else if (ownerEntry.name === 'sandbox-docker' && typeof ownerEntry.impl.handleRpc === 'function') {
-            const rpcReply = await ownerEntry.impl.handleRpc(authorized.body, {
-              signal: controller.signal,
-              authorization: authorized.authorization,
-              requestId: message.id,
-            });
-            if (!isValidJsonRpcReply(rpcReply, authorized.body.id ?? null)) throw new Error('Invalid sandbox reply.');
-            if (rpcReply.error) rpcErrorReply = rpcReply;
-            else rawFinalResult = rpcReply.result;
-          } else {
-            rawFinalResult = await ownerEntry.impl.callTool(
-              calledName,
-              authorized.body.params?.arguments ?? {},
-              {
-                signal: controller.signal,
-                authorization: authorized.authorization,
-                requestId: message.id,
-              },
-            );
-          }
+              });
+              if (!isValidJsonRpcReply(rpcReply, authorized.body.id ?? null)) throw new Error('Invalid sandbox reply.');
+              if (rpcReply.error) rpcErrorReply = rpcReply;
+              else rawFinalResult = rpcReply.result;
+            } else {
+              rawFinalResult = await ownerEntry.impl.callTool(
+                calledName,
+                authorized.body.params?.arguments ?? {},
+                {
+                  signal: controller.signal,
+                  authorization: authorized.authorization,
+                  requestId: message.id,
+                },
+              );
+            }
 
-          const endGate = await runStreamSlot({
-            phase: 'stream_end',
-            clientRef,
-            requestId: message.id,
-            streamId: message.id,
-            toolName: calledName,
-            providerName: ownerEntry.name,
-            seq: inSeq,
-            signal: controller.signal,
-          }, rpcErrorReply ? { error: rpcErrorReply.error } : { result: rawFinalResult });
-          if (endGate?.blocked === true) {
-            throw new ToolBlockedError(endGate.reason || 'Tool stream tail blocked by local safety hook.', {
-              code: endGate.code || 'TOOL_OUTPUT_BLOCKED',
-              rule: endGate.rule || null,
-            });
-          }
-          if (Array.isArray(endGate?.releaseChunks)) {
-            for (const rel of endGate.releaseChunks) {
-              await emitChunkEnvelope(rel);
+            if (streamBlockError) {
+              throw streamBlockError;
+            }
+
+            streamEnded = true;
+            const endGate = await runStreamSlot({
+              phase: 'stream_end',
+              clientRef,
+              requestId: message.id,
+              streamId: message.id,
+              toolName: calledName,
+              providerName: ownerEntry.name,
+              seq: inSeq,
+              signal: controller.signal,
+            }, rpcErrorReply ? { error: rpcErrorReply.error } : { result: rawFinalResult });
+            if (endGate?.blocked === true) {
+              throw new ToolBlockedError(endGate.reason || 'Tool stream tail blocked by local safety hook.', {
+                code: endGate.code || 'TOOL_OUTPUT_BLOCKED',
+                rule: endGate.rule || null,
+              });
+            }
+            if (Array.isArray(endGate?.releaseChunks)) {
+              for (const rel of endGate.releaseChunks) {
+                await emitChunkEnvelope(rel);
+              }
+            }
+            if (rpcErrorReply) return rpcErrorReply;
+            const finalToolResult = endGate?.result !== undefined ? endGate.result : rawFinalResult;
+            return { jsonrpc: '2.0', id: authorized.body.id ?? null, result: finalToolResult };
+          } catch (err) {
+            streamError = err;
+            throw err;
+          } finally {
+            if (!streamEnded) {
+              streamEnded = true;
+              const abortedFlag = Boolean(controller.signal.aborted);
+              const blockedFlag = Boolean(streamBlockError || streamError instanceof ToolBlockedError);
+              const erroredFlag = Boolean(streamError || streamBlockError);
+              try {
+                await runStreamSlot({
+                  phase: 'stream_end',
+                  clientRef,
+                  requestId: message.id,
+                  streamId: message.id,
+                  toolName: calledName,
+                  providerName: ownerEntry.name,
+                  seq: inSeq,
+                  aborted: abortedFlag,
+                  errored: erroredFlag,
+                  streamBlocked: blockedFlag,
+                  signal: controller.signal,
+                }, {
+                  aborted: abortedFlag,
+                  errored: erroredFlag,
+                  streamBlocked: blockedFlag,
+                });
+              } catch {
+                // Stream cleanup notification must not mask the primary stream error or block verdict.
+              }
             }
           }
-          if (rpcErrorReply) return rpcErrorReply;
-          const finalToolResult = endGate?.result !== undefined ? endGate.result : rawFinalResult;
-          return { jsonrpc: '2.0', id: authorized.body.id ?? null, result: finalToolResult };
         }
 
         if (ownerEntry.name === 'sandbox-docker' && typeof ownerEntry.impl.handleRpc === 'function') {
@@ -618,10 +661,14 @@ function normalizeErrorRpcId(raw) {
       controller.signal.throwIfAborted();
 
       if (outcome?.blocked === true) {
-        throw new ToolBlockedError(outcome.reason || 'Tool output blocked by local safety hook.', {
-          code: outcome.code || 'TOOL_OUTPUT_BLOCKED',
-          rule: outcome.rule || null,
-        });
+        const isBeforeBlock = outcome.blockedPhase === 'before';
+        throw new ToolBlockedError(
+          outcome.reason || (isBeforeBlock ? 'Tool call blocked by local safety hook.' : 'Tool output blocked by local safety hook.'),
+          {
+            code: outcome.code || (isBeforeBlock ? 'TOOL_HOOK_BLOCKED' : 'TOOL_OUTPUT_BLOCKED'),
+            rule: outcome.rule || null,
+          },
+        );
       }
       if (!isValidJsonRpcReply(outcome, authorized.body.id ?? null)) {
         throw new Error('Invalid JSON-RPC response returned by tool invocation pipeline.');
@@ -629,18 +676,19 @@ function normalizeErrorRpcId(raw) {
 
       return outcome;
     } catch (error) {
-      if (error instanceof ControlReplySignal) {
-        return error.reply;
+      const effectiveError = streamBlockError || error;
+      if (effectiveError instanceof ControlReplySignal) {
+        return effectiveError.reply;
       }
-      if (error instanceof ToolBlockedError) {
+      if (effectiveError instanceof ToolBlockedError) {
         safeRecord('hook_blocked', {
           tool: authorized.body.params?.name || 'unknown',
-          code: error.code,
-          ...(error.rule ? { rule: error.rule } : {}),
+          code: effectiveError.code,
+          ...(effectiveError.rule ? { rule: effectiveError.rule } : {}),
         });
-        return makeRpcError(authorized.body.id, error.message, {
-          code: error.code,
-          ...(error.rule ? { rule: error.rule } : {}),
+        return makeRpcError(authorized.body.id, effectiveError.message, {
+          code: effectiveError.code,
+          ...(effectiveError.rule ? { rule: effectiveError.rule } : {}),
         });
       }
       let reason = 'runtime_error';

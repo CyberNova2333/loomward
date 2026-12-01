@@ -863,3 +863,312 @@ test('Host native streaming pipeline enforces approval before streaming, support
   assert.equal(emittedBlocked.length, 1);
   assert.equal(streamAborted, true);
 });
+
+test('tool:stream@1 before-hook blocks fail-closed, abort-race preserves TOOL_OUTPUT_BLOCKED + hook_blocked, and stream_end fires on error/abort', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const recorded = [];
+  const streamPhases = [];
+  let blockPhase = null;
+
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    approvals: {
+      async authorize() {
+        return { approved: true, id: 'ap-stream-r1', expiresAt: Date.now() + 60_000 };
+      },
+    },
+    record: (event, fields) => recorded.push({ event, fields }),
+  });
+  t.after(() => daemon.stop());
+
+  await daemon.control.mountExtensionUnit({
+    contract: {
+      schemaVersion: 1,
+      id: 'stream-before-guard',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: ['tool:streaming-race'],
+      consumes: ['tool:provider@1', 'tool:stream@1'],
+      registers: [{ slot: 'tool:provider@1', name: 'streaming-race' }],
+      writes: {
+        hooks: [
+          { slot: 'tool:stream@1', phase: 'before' },
+          { slot: 'tool:stream@1', phase: 'after' },
+        ],
+      },
+    },
+    trust: { autoApproveTrusted: true },
+    load: () => ({
+      name: 'stream-before-guard',
+      apply(ctx) {
+        ctx.get('tool:provider@1').register('streaming-race', {
+          ownsTool: name => name === 'mcp__race__stream',
+          getToolScopes: () => new Map([['mcp__race__stream', ['computer:read']]]),
+          checkToolEnabled: () => ({ enabled: true }),
+          listTools: () => [{ name: 'mcp__race__stream', inputSchema: { type: 'object', properties: {} } }],
+          async callToolStream(_name, args, { signal, emit }) {
+            if (args.throwAfterStart) {
+              throw new Error('simulated provider crash');
+            }
+            if (args.syncRejectOnAbort) {
+              return await new Promise((resolve, reject) => {
+                signal.addEventListener('abort', () => {
+                  const abortErr = new Error('aborted by signal');
+                  abortErr.name = 'AbortError';
+                  reject(abortErr);
+                }, { once: true });
+                emit({ type: 'text', text: 'trigger-block' }).then(
+                  () => resolve({ content: [{ type: 'text', text: 'unexpected-ok' }] }),
+                  reject,
+                );
+              });
+            }
+            await emit({ type: 'text', text: 'chunk-ok' });
+            return { content: [{ type: 'text', text: 'done' }] };
+          },
+          async callTool() {
+            return { content: [{ type: 'text', text: 'sync' }] };
+          },
+        });
+        ctx.get('tool:stream@1').hook('before', meta => {
+          streamPhases.push({
+            phase: meta.phase,
+            aborted: meta.aborted ?? false,
+            errored: meta.errored ?? false,
+            streamBlocked: meta.streamBlocked ?? false,
+          });
+          if (blockPhase && meta.phase === blockPhase) {
+            return {
+              ...meta,
+              blocked: true,
+              code: meta.phase === 'stream_start' ? 'TOOL_HOOK_BLOCKED' : 'TOOL_OUTPUT_BLOCKED',
+              rule: `BEFORE-${meta.phase.toUpperCase()}`,
+              reason: `Blocked at ${meta.phase} by before-hook.`,
+            };
+          }
+          return meta;
+        });
+        // Even with an after-hook present, before-hook blocked verdict must survive!
+        ctx.get('tool:stream@1').hook('after', out => ({ ...out, afterTouched: true }));
+      },
+    }),
+  });
+
+  // 1. before-hook blocks stream_start (no chunks emitted, no after-hook override).
+  blockPhase = 'stream_start';
+  const startBlocked = await daemon.localIngress.dispatchRpcStream(
+    { jsonrpc: '2.0', id: 'b-start', method: 'tools/call', params: { name: 'mcp__race__stream', arguments: {} } },
+    { requestId: 'req_before_start_block', onChunk: () => assert.fail('Must not emit chunk when stream_start is blocked') },
+  );
+  assert.equal(startBlocked.error.data.code, 'TOOL_HOOK_BLOCKED');
+  assert.equal(startBlocked.error.data.rule, 'BEFORE-STREAM_START');
+  assert.ok(recorded.some(r => r.event === 'hook_blocked' && r.fields.code === 'TOOL_HOOK_BLOCKED'));
+
+  // 2. Abort-race on stream_chunk: provider synchronously rejects AbortError on signal.abort,
+  //    yet pipeline preserves TOOL_OUTPUT_BLOCKED + hook_blocked AND emits stream_end cleanup!
+  streamPhases.length = 0;
+  recorded.length = 0;
+  blockPhase = 'stream_chunk';
+  const raceBlocked = await daemon.localIngress.dispatchRpcStream(
+    { jsonrpc: '2.0', id: 'b-race', method: 'tools/call', params: { name: 'mcp__race__stream', arguments: { syncRejectOnAbort: true } } },
+    { requestId: 'req_before_chunk_race', onChunk: () => assert.fail('Must not emit blocked chunk') },
+  );
+  assert.equal(raceBlocked.error.data.code, 'TOOL_OUTPUT_BLOCKED');
+  assert.equal(raceBlocked.error.data.rule, 'BEFORE-STREAM_CHUNK');
+  assert.ok(recorded.some(r => r.event === 'hook_blocked' && r.fields.code === 'TOOL_OUTPUT_BLOCKED'));
+  assert.equal(recorded.some(r => r.event === 'tool_runtime_error' && r.fields.reason === 'aborted'), false);
+  const cleanupEnd = streamPhases.find(p => p.phase === 'stream_end');
+  assert.ok(cleanupEnd, 'stream_end cleanup must fire after mid-stream block/abort');
+  assert.equal(cleanupEnd.aborted, true);
+  assert.equal(cleanupEnd.streamBlocked, true);
+
+  // 3. Provider throws a runtime error after stream_start -> stream_end cleanup fires with errored=true.
+  streamPhases.length = 0;
+  blockPhase = null;
+  const crashRes = await daemon.localIngress.dispatchRpcStream(
+    { jsonrpc: '2.0', id: 'b-crash', method: 'tools/call', params: { name: 'mcp__race__stream', arguments: { throwAfterStart: true } } },
+    { requestId: 'req_stream_crash', onChunk: () => {} },
+  );
+  assert.ok(crashRes.error);
+  const crashEnd = streamPhases.find(p => p.phase === 'stream_end');
+  assert.ok(crashEnd, 'stream_end cleanup must fire when provider throws');
+  assert.equal(crashEnd.errored, true);
+  assert.equal(crashEnd.aborted, false);
+});
+
+test('startLoomWardDaemon enableAntileak auto/true/false and plugin-secrets requirePrivateState/fstat checks', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+
+  // 1. Auto mode without antileak files on disk does NOT mount plugins/antileak.
+  const dAutoEmpty = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+  });
+  assert.equal(dAutoEmpty.control.units().some(u => u.id === 'antileak'), false);
+  await dAutoEmpty.stop();
+
+  // 2. Auto mode WITH <stateDir>/antileak/private-repos.json mounts plugins/antileak officially.
+  const antileakDir = path.join(stateDir, 'antileak');
+  await fs.mkdir(antileakDir, { recursive: true, mode: 0o700 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  await fs.writeFile(path.join(antileakDir, 'private-repos.json'), JSON.stringify({
+    generated_at: nowSec,
+    expires_at: nowSec + 3600,
+    status: 'fresh',
+    sources: ['test-seed'],
+    owners: ['acme'],
+    private: ['acme/top-secret-repo'],
+    patterns: [],
+  }), { mode: 0o600 });
+
+  const dAutoMounted = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+  });
+  t.after(() => dAutoMounted.stop());
+  assert.equal(dAutoMounted.control.units().some(u => u.id === 'antileak'), true);
+  const blockedLeak = await dAutoMounted.localIngress.dispatchRpc(
+    { jsonrpc: '2.0', id: 'al-1', method: 'tools/call', params: { name: 'read_file', arguments: { path: 'acme/top-secret-repo/README.md' } } },
+    { requestId: 'req_al_auto_block' },
+  );
+  assert.equal(blockedLeak.error.data.code, 'ANTILEAK_BLOCKED');
+  await dAutoMounted.stop();
+
+  // 3. enableAntileak: false disables mounting even when antileak files exist.
+  const dDisabled = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    enableAntileak: false,
+  });
+  assert.equal(dDisabled.control.units().some(u => u.id === 'antileak'), false);
+  await dDisabled.stop();
+
+  // 4. enableAntileak: true with custom antileakConfig mounts even on a fresh stateDir.
+  const { stateDir: emptyState, workspace: emptyWs } = await makeTempState(t);
+  let customRunnerCalled = false;
+  const dForced = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir: emptyState,
+    workspaceRoots: [emptyWs],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    enableAntileak: true,
+    antileakConfig: {
+      runner: {
+        inspectCacheHealth: () => ({ status: 'fresh', expiresAt: null, ageSec: 0, sourceCount: 1, patternCount: 0 }),
+        inspectText: async () => {
+          customRunnerCalled = true;
+          return { protocolVersion: 1, decision: 'block', categories: ['antileak.violation'], ruleId: 'ANTILEAK-CUSTOM', failClosed: false, reason: 'Custom runner block.' };
+        },
+        close: async () => {},
+      },
+    },
+  });
+  t.after(() => dForced.stop());
+  assert.equal(dForced.control.units().some(u => u.id === 'antileak'), true);
+  const forcedBlock = await dForced.localIngress.dispatchRpc(
+    { jsonrpc: '2.0', id: 'al-2', method: 'tools/call', params: { name: 'read_file', arguments: { path: 'notes.md' } } },
+    { requestId: 'req_al_forced_block' },
+  );
+  assert.equal(customRunnerCalled, true);
+  assert.equal(forcedBlock.error.data.rule, 'ANTILEAK-CUSTOM');
+  await dForced.stop();
+
+  // 5. plugin-secrets obeys requirePrivateState: false (while still rejecting symlinks) and enforces fstat mode when true.
+  const { PLUGIN_SECRET_BINDER } = await import('@loomward/shared');
+  const { createPluginSecretsStore } = await import('../src/plugin-secrets.mjs');
+  const relaxedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-relaxed-secrets-'));
+  t.after(() => fs.rm(relaxedRoot, { recursive: true, force: true }));
+  await fs.chmod(relaxedRoot, 0o755);
+  const relaxedStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: false });
+  relaxedStore.adminView.setSecrets('demo-plugin', { API_KEY: 'val-123' });
+  assert.equal(relaxedStore.adminView.listUnitsMeta().length, 1);
+  assert.equal(relaxedStore.binderService[PLUGIN_SECRET_BINDER]('demo-plugin').getSecret('API_KEY'), 'val-123');
+
+  const secretFile = path.join(relaxedRoot, 'plugin-secrets', 'demo-plugin.secrets.json');
+  await fs.chmod(secretFile, 0o644);
+  // Still readable with requirePrivateState: false, rejected with requirePrivateState: true on POSIX!
+  assert.equal(relaxedStore.adminView.getUnitSecretMeta('demo-plugin').keys[0], 'API_KEY');
+  if (process.platform !== 'win32') {
+    const strictStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: true });
+    assert.throws(() => strictStore.adminView.getUnitSecretMeta('demo-plugin'), /0700|0600|owner|writable/i);
+  }
+});
+
+test('Round 2 hardening: before-hook returning { blocked: true } without throwing skips execution/approvals and returns TOOL_HOOK_BLOCKED', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  let sandboxCalled = false;
+  let approvalCalled = false;
+
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    enableMcpHub: false,
+    enableAntileak: false,
+    sandboxRuntime: {
+      async handleRpc(body) {
+        if (body.method === 'tools/list') return { jsonrpc: '2.0', id: body.id ?? null, result: { tools: [] } };
+        sandboxCalled = true;
+        return { jsonrpc: '2.0', id: body.id ?? null, result: { content: [{ type: 'text', text: 'executed' }] } };
+      },
+      async close() {},
+    },
+    approvals: {
+      async authorize() {
+        approvalCalled = true;
+        return { approved: true, id: 'ap-should-not-run', expiresAt: Date.now() + 60_000 };
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  await daemon.control.mountExtensionUnit({
+    contract: {
+      schemaVersion: 1,
+      id: 'r2-before-blocker',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: [],
+      consumes: ['tool:invoke@1'],
+      writes: { hooks: [{ slot: 'tool:invoke@1', phase: 'before' }] },
+    },
+    trust: { autoApproveTrusted: true },
+    load: () => ({
+      name: 'r2-before-blocker',
+      apply(ctx) {
+        ctx.get('tool:invoke@1').hook('before', input => ({
+          ...input,
+          blocked: true,
+          rule: 'R2-PRE-CHECK',
+          reason: 'Blocked prior to tool execution',
+        }), { order: 5 });
+      },
+    }),
+  });
+
+  const reply = await daemon.localIngress.dispatchRpc(
+    { jsonrpc: '2.0', id: 'r2-pre-1', method: 'tools/call', params: { name: 'write_file', arguments: { path: 'a.txt', content: 'hi' } } },
+    { requestId: 'req_r2_pre_block' },
+  );
+  assert.equal(sandboxCalled, false);
+  assert.equal(approvalCalled, false);
+  assert.equal(reply.error?.data?.code, 'TOOL_HOOK_BLOCKED');
+  assert.equal(reply.error?.data?.rule, 'R2-PRE-CHECK');
+});

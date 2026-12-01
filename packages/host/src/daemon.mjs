@@ -16,6 +16,23 @@ import {
 
 const MAX_RPM_FILE_BYTES = 2 * 1024 * 1024;
 
+async function hasAntileakStateFiles(stateDir) {
+  if (typeof stateDir !== 'string' || !stateDir.trim()) return false;
+  const dir = path.join(path.resolve(stateDir), 'antileak');
+  for (const name of ['policy.json', 'private-repos.json']) {
+    try {
+      await fs.lstat(path.join(dir, name));
+      return true;
+    } catch (err) {
+      if (err?.code && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+        // Non-ENOENT errors (e.g. permission/loop) still trigger mounting so anti-leak fails closed.
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function loadOrBuildFrozenRpm(resolvedRoot, explicitRpm, requireFrozenRpm) {
   if (explicitRpm) return explicitRpm;
   const frozenFile = path.join(resolvedRoot, 'rpm.json');
@@ -69,9 +86,14 @@ export async function startLoomWardDaemon({
   enableMcpHub = true,
   mcpHub = null,
   mcpHubBlockedOrigins = [],
+  enableAntileak = 'auto',
+  antileakConfig = null,
   consoleConfig = null,
   timeoutMs,
 } = {}) {
+  if (enableAntileak !== 'auto' && typeof enableAntileak !== 'boolean') {
+    throw new TypeError('enableAntileak must be true, false, or "auto".');
+  }
   const resolvedRoot = path.resolve(rootDir);
   const frozenRpm = await loadOrBuildFrozenRpm(resolvedRoot, rpm, requireFrozenRpm);
 
@@ -153,6 +175,28 @@ export async function startLoomWardDaemon({
           stateDir,
           workspaceRoots,
           blockedOrigins: effectiveBlockedOrigins,
+        },
+        trust: {
+          signed: true,
+          trustLevel: 'official',
+          autoApproveTrusted: true,
+        },
+      });
+    }
+
+    const shouldMountAntileak = enableAntileak === true
+      || (enableAntileak === 'auto' && Boolean(stateDir) && await hasAntileakStateFiles(stateDir));
+    if (shouldMountAntileak) {
+      const contractPath = path.join(resolvedRoot, 'plugins/antileak/src/contract.mjs');
+      const entryPath = path.join(resolvedRoot, 'plugins/antileak/src/index.mjs');
+      const { contract } = await import(pathToFileURL(contractPath).href);
+      const userConfig = antileakConfig && typeof antileakConfig === 'object' ? antileakConfig : {};
+      await control.mountExtensionUnit({
+        contract,
+        load: () => import(pathToFileURL(entryPath).href),
+        config: {
+          stateDir,
+          ...userConfig,
         },
         trust: {
           signed: true,

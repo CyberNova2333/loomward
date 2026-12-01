@@ -18,10 +18,21 @@ import { assertPrivateFile, assertPrivateState } from '../../../local/host-safet
 const MAX_PLUGIN_SECRET_FILE_BYTES = 256 * 1024;
 const PLUGIN_SECRETS_DIR = 'plugin-secrets';
 
+function assertSecretsDir(dir, requirePrivateState) {
+  if (requirePrivateState) {
+    assertPrivateState(dir);
+    return;
+  }
+  const st = fs.lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error('Plugin secrets directory must be an ordinary non-linked directory.');
+  }
+}
+
 function readBoundedPrivateJsonSync(filePath, { requirePrivateState = true } = {}) {
   const dir = path.dirname(filePath);
   if (fs.existsSync(dir)) {
-    assertPrivateState(dir);
+    assertSecretsDir(dir, requirePrivateState);
   }
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   let fd;
@@ -36,7 +47,18 @@ function readBoundedPrivateJsonSync(filePath, { requirePrivateState = true } = {
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_PLUGIN_SECRET_FILE_BYTES) {
       throw new Error('Plugin secrets file must be a regular single-link file within size limit.');
     }
-    assertPrivateFile(filePath);
+    if (requirePrivateState) {
+      if (process.platform === 'win32') {
+        assertPrivateFile(filePath);
+      } else {
+        if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+          throw new Error('Plugin secrets file has an untrusted owner.');
+        }
+        if ((stat.mode & 0o077) !== 0) {
+          throw new Error('Plugin secrets file permissions must restrict access to the owner (0600).');
+        }
+      }
+    }
     const raw = fs.readFileSync(fd, 'utf8');
     if (!raw.trim()) return null;
     const parsed = JSON.parse(raw);
@@ -53,8 +75,8 @@ function atomicWritePrivateJsonSync(targetPath, data, { workspaceRoots = [], req
   assertConfigOutsideWorkspace(targetPath, workspaceRoots);
   const dir = path.dirname(targetPath);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  assertPrivateState(dir);
-  if (process.platform !== 'win32') {
+  assertSecretsDir(dir, requirePrivateState);
+  if (requirePrivateState && process.platform !== 'win32') {
     fs.chmodSync(dir, 0o700);
   }
   const tmpPath = path.join(dir, `.tmp-plugin-secret-${crypto.randomUUID()}.json`);
@@ -155,7 +177,7 @@ export function createPluginSecretsStore({
         return Object.freeze(units.sort((a, b) => a.unitId.localeCompare(b.unitId)));
       }
       if (!fs.existsSync(secretsRoot)) return Object.freeze([]);
-      assertPrivateState(secretsRoot);
+      assertSecretsDir(secretsRoot, requirePrivateState);
       for (const entry of fs.readdirSync(secretsRoot, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.secrets.json')) continue;
         const unitId = entry.name.slice(0, -'.secrets.json'.length);

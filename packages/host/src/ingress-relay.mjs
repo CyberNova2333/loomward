@@ -167,7 +167,13 @@ export function createCloudflareRelayIngress({
                 }
                 sentChunks += 1;
                 sentBytes += bytes;
-                socket.send(frameStr);
+                try {
+                  socket.send(frameStr);
+                } catch {
+                  streamAborted = true;
+                  reqController.abort();
+                  return;
+                }
               },
             });
             if (socket.readyState !== WebSocket.OPEN) return;
@@ -196,7 +202,9 @@ export function createCloudflareRelayIngress({
                 },
               });
             }
-            socket.send(encodedEnd);
+            try {
+              socket.send(encodedEnd);
+            } catch {}
             return;
           }
           const body = await pipeline.handleRequest(message, { signal: reqController.signal });
@@ -228,7 +236,9 @@ export function createCloudflareRelayIngress({
               },
             });
           }
-          socket.send(encoded);
+          try {
+            socket.send(encoded);
+          } catch {}
         } catch {
           safeRecord('relay_dispatch_error', { ingress: 'cloudflare-wss' });
         } finally {
