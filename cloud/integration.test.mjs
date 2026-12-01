@@ -227,4 +227,8 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   const apiCors = await request('/mcp', { method: 'POST', headers: { origin: 'https://chatgpt.com' }, body: '{}' });
   assert.equal(apiCors.headers.get('access-control-allow-origin'), 'https://chatgpt.com');
   assert.ok(apiCors.headers.get('access-control-expose-headers')?.includes('Retry-After'));
+  const preflight = await request('/mcp', { method: 'OPTIONS', headers: { origin: 'https://chatgpt.com' } });
+  assert.equal(preflight.status, 204);
+  const allowHeaders = preflight.headers.get('access-control-allow-headers') || '';
+  assert.ok(allowHeaders.includes('X-LoomWard-Stream'), `Expected X-LoomWard-Stream in ${allowHeaders}`);
 });

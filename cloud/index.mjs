@@ -504,7 +504,7 @@ async function route(request, env, context) {
   if (path === '/mcp') {
     const version = request.headers.get('mcp-protocol-version');
     if (version && !PROTOCOL_VERSIONS.has(version)) return json({ error: 'Unsupported MCP protocol version.' }, 400);
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id', 'access-control-max-age': '600', 'cache-control': 'no-store' } });
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-methods': 'POST, OPTIONS', 'access-control-allow-headers': 'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, X-LoomWard-Stream', 'access-control-max-age': '600', 'cache-control': 'no-store' } });
     await rate(request, env, 'mcp', 300, 60);
   }
   if (request.method === 'OPTIONS' && ['/register', '/oauth/token', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource/mcp'].includes(path)) {
