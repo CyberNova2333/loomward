@@ -37,6 +37,10 @@ jobs:
     # This token can write only to the current source repository.
     permissions:
       contents: write
-    uses: CyberNova2333/cybernova-docs/.github/workflows/build-snapshot.yml@main
+    uses: CyberNova2333/cybernova-docs/.github/workflows/build-snapshot.yml@debd3f02819e9a6d86cfa2c71da8c5b5c88dc21a
     with:
       skip_publish: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_deploy }}
+    secrets:
+      DOCS_DISPATCH_APP_CLIENT_ID: ${{ secrets.DOCS_DISPATCH_APP_CLIENT_ID }}
+      DOCS_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.DOCS_DISPATCH_APP_PRIVATE_KEY }}
+      DOCS_DISPATCH_TOKEN: ${{ secrets.DOCS_DISPATCH_TOKEN }}
