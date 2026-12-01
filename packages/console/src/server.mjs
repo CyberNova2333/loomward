@@ -52,6 +52,7 @@ export async function startUnifiedConsole({
   dockerProbe,
   systemdProbe,
   mcpProber,
+  fencingRunners = null,
   serviceController = async () => {
     const err = new Error('No service controller configured.');
     err.status = 400;
@@ -67,6 +68,24 @@ export async function startUnifiedConsole({
     throw new Error('LoomWard Console must bind strictly to a loopback interface (127.0.0.1, localhost, or ::1).');
   }
   const previewModeEnabled = previewAutoSession === true;
+  const effectiveGatewayProbe = gatewayProbe ?? (previewModeEnabled
+    ? async () => ({ reachable: false, status: null, latencyMs: null })
+    : undefined);
+  const effectiveDockerProbe = dockerProbe ?? (previewModeEnabled
+    ? async () => ({ dockerOk: false, runningContainers: [] })
+    : undefined);
+  const effectiveSystemdProbe = systemdProbe ?? (previewModeEnabled
+    ? async () => ({
+        supported: false,
+        installed: false,
+        enabled: false,
+        active: false,
+        bridgeEnabled: false,
+        bridgeActive: false,
+        webuiEnabled: false,
+        linger: false,
+      })
+    : undefined);
   const listenPort = consolePort !== undefined ? consolePort : (port !== undefined ? port : DEFAULT_CONSOLE_PORT);
 
   const resolvedState = validateStateDir(stateDir, requirePrivateState);
@@ -118,7 +137,7 @@ export async function startUnifiedConsole({
 
   function loadCurrentAuthRecord() {
     const roots = loadCurrentWorkspaceRoots();
-    return readWebUiAuthSync(resolvedState, { workspaceRoots: roots, passkeyDetector });
+    return readWebUiAuthSync(resolvedState, { workspaceRoots: roots, passkeyDetector, requirePrivateState });
   }
 
   function getBlockedOrigins() {
@@ -159,9 +178,9 @@ export async function startUnifiedConsole({
         runtimeRoot: resolvedRuntime,
         requirePrivateState,
         passkeyDetector,
-        ...(gatewayProbe ? { gatewayProbe } : {}),
-        ...(dockerProbe ? { dockerProbe } : {}),
-        ...(systemdProbe ? { systemdProbe } : {}),
+        ...(effectiveGatewayProbe ? { gatewayProbe: effectiveGatewayProbe } : {}),
+        ...(effectiveDockerProbe ? { dockerProbe: effectiveDockerProbe } : {}),
+        ...(effectiveSystemdProbe ? { systemdProbe: effectiveSystemdProbe } : {}),
         blockedOrigins: getBlockedOrigins(),
       }),
       collectPanels
@@ -234,6 +253,7 @@ export async function startUnifiedConsole({
       getBlockedOrigins,
       passkeyDetector,
       mcpProber,
+      fencingRunners,
       serviceController,
       getKernelSummary,
       getRecentChannelEvents: () => controlChannel.recent(),

@@ -38,6 +38,7 @@ const state = {
   fencingData: null,
   fencingDraft: null,
   fencingLoading: false,
+  fencingError: '',
   fencingDryText: '',
   fencingDryResult: null,
   fencingDoctorResult: null,
@@ -70,6 +71,7 @@ const state = {
   expandedKernelKeys: {},
   sseStatus: 'idle',
   liveKernelEvents: [],
+  pendingBackgroundRender: false,
   error: '',
   notice: '',
   busy: false,
@@ -77,6 +79,139 @@ const state = {
   stopSse: null,
   countdownTimer: null,
 };
+
+let pointerInteractionActive = false;
+let deferredRenderTimer = null;
+
+function clearDeferredRenderTimer() {
+  if (deferredRenderTimer !== null) {
+    clearTimeout(deferredRenderTimer);
+    deferredRenderTimer = null;
+  }
+}
+
+function isEditableControlFocused() {
+  const active = document.activeElement;
+  if (!active || !root || !root.contains(active)) return false;
+  const tag = active.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
+}
+
+function scheduleDeferredBackgroundRender() {
+  if (!state.pendingBackgroundRender || pointerInteractionActive) return;
+  clearDeferredRenderTimer();
+  deferredRenderTimer = setTimeout(() => {
+    deferredRenderTimer = null;
+    if (state.pendingBackgroundRender && !pointerInteractionActive && !isEditableControlFocused()) {
+      state.pendingBackgroundRender = false;
+      render();
+    }
+  }, 0);
+}
+
+function requestBackgroundRender() {
+  if (isEditableControlFocused() || pointerInteractionActive) {
+    state.pendingBackgroundRender = true;
+    return;
+  }
+  state.pendingBackgroundRender = false;
+  render();
+}
+
+function beginPointerInteraction() {
+  pointerInteractionActive = true;
+  clearDeferredRenderTimer();
+}
+
+function endPointerInteraction() {
+  if (!pointerInteractionActive) return;
+  pointerInteractionActive = false;
+  if (state.pendingBackgroundRender) {
+    scheduleDeferredBackgroundRender();
+  }
+}
+
+root?.addEventListener('pointerdown', beginPointerInteraction, true);
+root?.addEventListener('mousedown', beginPointerInteraction, true);
+window.addEventListener('pointerup', endPointerInteraction, true);
+window.addEventListener('pointercancel', endPointerInteraction, true);
+window.addEventListener('mouseup', endPointerInteraction, true);
+window.addEventListener('blur', endPointerInteraction);
+
+root?.addEventListener('focusout', () => {
+  if (!state.pendingBackgroundRender) return;
+  scheduleDeferredBackgroundRender();
+});
+
+function kernelEventKey(ev, fallbackIdx = 0) {
+  if (Number.isInteger(ev?.seq) && ev.seq > 0) return `seq:${ev.seq}`;
+  if (ev?.id) return `id:${ev.id}`;
+  return `evt:${ev?.time || ''}:${ev?.type || ''}:${fallbackIdx}`;
+}
+
+function mergeChannelEvents(incomingList) {
+  if (!Array.isArray(incomingList) || !incomingList.length) return;
+  const byKey = new Map();
+  for (const ev of state.liveKernelEvents) {
+    if (!ev || typeof ev !== 'object') continue;
+    byKey.set(kernelEventKey(ev), ev);
+  }
+  for (const ev of incomingList) {
+    if (!ev || typeof ev !== 'object') continue;
+    byKey.set(kernelEventKey(ev), ev);
+  }
+  const merged = [...byKey.values()].sort((a, b) => {
+    const sa = Number.isInteger(a?.seq) ? a.seq : -1;
+    const sb = Number.isInteger(b?.seq) ? b.seq : -1;
+    if (sa !== sb) return sb - sa;
+    return String(b?.time || '').localeCompare(String(a?.time || ''));
+  });
+  state.liveKernelEvents = merged.slice(0, 80);
+  const aliveKeys = new Set(state.liveKernelEvents.map((ev, i) => kernelEventKey(ev, i)));
+  for (const key of Object.keys(state.expandedKernelKeys)) {
+    if (!aliveKeys.has(key)) delete state.expandedKernelKeys[key];
+  }
+}
+
+function buildFencingTextDraft(cfg = {}) {
+  return {
+    forbiddenPatternsText: (cfg.forbiddenPatterns || []).join('\n'),
+    secretRegexesText: (cfg.secretRegexes || []).join('\n'),
+    agentBranchPrefixesText: (cfg.agentBranchPrefixes || []).join('\n'),
+    expectedOwnersText: (cfg.expectedOwners || []).join(', '),
+    agentProviderEmailsText: (cfg.agentProviderEmails || []).join(', '),
+    agentSigningFingerprint: cfg.agentSigningFingerprint || '',
+    signingInstructions: cfg.signingInstructions || '',
+    exemptToolsText: (cfg.exemptTools || []).join(', '),
+    privateCacheTtlText: String(cfg.privateCacheTtl ?? 28800),
+    resolveBudgetText: String(cfg.resolveBudget ?? 30),
+    resignExempt: Boolean(cfg.resignExempt),
+    cnbApi: cfg.cnbApi || 'https://api.cnb.cool',
+  };
+}
+
+function fencingDraftToPayload(rawDraft, baseConfig = {}) {
+  const src = rawDraft || buildFencingTextDraft(baseConfig);
+  const ttlRaw = String(src.privateCacheTtlText ?? '').trim();
+  const ttlNum = ttlRaw !== '' ? Number(ttlRaw) : NaN;
+  const budgetRaw = String(src.resolveBudgetText ?? '').trim();
+  const budgetNum = budgetRaw !== '' ? Number(budgetRaw) : NaN;
+  return {
+    ...baseConfig,
+    forbiddenPatterns: splitLinesList(src.forbiddenPatternsText),
+    secretRegexes: splitLinesList(src.secretRegexesText),
+    agentBranchPrefixes: splitLinesList(src.agentBranchPrefixesText),
+    expectedOwners: splitCommaOrLineList(src.expectedOwnersText),
+    agentProviderEmails: splitCommaOrLineList(src.agentProviderEmailsText),
+    agentSigningFingerprint: String(src.agentSigningFingerprint || '').trim(),
+    signingInstructions: String(src.signingInstructions || '').trim(),
+    exemptTools: splitCommaOrLineList(src.exemptToolsText),
+    privateCacheTtl: Number.isFinite(ttlNum) ? ttlNum : (baseConfig.privateCacheTtl ?? 28800),
+    resolveBudget: Number.isFinite(budgetNum) ? budgetNum : (baseConfig.resolveBudget ?? 30),
+    resignExempt: Boolean(src.resignExempt),
+    cnbApi: src.cnbApi || baseConfig.cnbApi || 'https://api.cnb.cool',
+  };
+}
 
 function setNotice(msg) {
   state.notice = msg || '';
@@ -127,6 +262,15 @@ function updateLiveCountdowns() {
     node.textContent = `剩余 ${leftSec}s`;
     node.className = `lw-pill ${leftSec <= threshold ? 'lw-pill-err' : 'lw-pill-warn'}`;
   }
+  const progressNodes = root.querySelectorAll('progress[data-countdown-progress-expires]');
+  for (const bar of progressNodes) {
+    const exp = Date.parse(bar.getAttribute('data-countdown-progress-expires') || '');
+    if (!Number.isFinite(exp)) continue;
+    const maxSec = Number(bar.getAttribute('data-countdown-progress-max') || '300') || 300;
+    const leftSec = Math.max(0, Math.min(maxSec, Math.ceil((exp - Date.now()) / 1000)));
+    bar.value = leftSec;
+    bar.classList.toggle('is-urgent', leftSec <= 30);
+  }
   const btns = root.querySelectorAll('[data-countdown-disable-expires]');
   for (const btn of btns) {
     const exp = Date.parse(btn.getAttribute('data-countdown-disable-expires') || '');
@@ -140,6 +284,7 @@ function startLiveStream() {
   stopLiveResources();
   state.stopSse = client.connectSse('/api/events', {
     onStatus(status) {
+      const prevStatus = state.sseStatus;
       state.sseStatus = status;
       if (status === 'unauthorized') {
         stopLiveResources();
@@ -148,18 +293,20 @@ function startLiveStream() {
         state.liveKernelEvents = [];
         state.reviewModal = null;
         void refreshAuthState().catch(() => {});
-      } else {
-        render();
+      } else if (status !== prevStatus) {
+        requestBackgroundRender();
       }
     },
     onEvent(name, payload) {
       if (name === 'status') {
         state.snapshot = payload;
-        render();
+        if (Array.isArray(payload?.channelEvents)) {
+          mergeChannelEvents(payload.channelEvents);
+        }
+        requestBackgroundRender();
       } else if (name === 'kernel') {
-        state.liveKernelEvents.unshift(payload);
-        if (state.liveKernelEvents.length > 40) state.liveKernelEvents.length = 40;
-        render();
+        mergeChannelEvents([payload]);
+        requestBackgroundRender();
       }
     },
   });
@@ -195,21 +342,26 @@ async function runMutation(fn) {
 
 async function loadFencingConfig({ silent = false } = {}) {
   if (!state.auth?.authenticated) return null;
-  if (!silent) state.fencingLoading = true;
+  if (state.fencingLoading) return null;
+  state.fencingLoading = true;
+  state.fencingError = '';
   if (!silent) render();
   try {
     const res = await client.api('/api/fencing/config');
     state.fencingData = res;
     if (res?.config && !state.fencingDraft) {
-      state.fencingDraft = structuredClone(res.config);
+      state.fencingDraft = buildFencingTextDraft(res.config);
     }
     return res;
   } catch (err) {
-    if (!silent) setError(err?.message || '读取 Agent 防泄漏围栏配置失败');
+    const msg = err?.message || '读取 Agent 防泄漏围栏配置失败';
+    state.fencingError = msg;
+    if (!silent) setError(msg);
     return null;
   } finally {
     state.fencingLoading = false;
-    render();
+    if (silent) requestBackgroundRender();
+    else render();
   }
 }
 
@@ -220,14 +372,20 @@ async function refreshAuthState() {
     const [snap, secRes, fenceRes] = await Promise.all([
       client.api('/api/status'),
       client.api('/api/plugin-secrets/meta').catch(() => null),
-      client.api('/api/fencing/config').catch(() => null),
+      client.api('/api/fencing/config').catch(err => ({ _loadError: err?.message || '读取 Agent 防泄漏围栏配置失败' })),
     ]);
     state.snapshot = snap;
-    state.liveKernelEvents = Array.isArray(snap?.channelEvents) ? [...snap.channelEvents].reverse() : [];
+    state.liveKernelEvents = [];
+    if (Array.isArray(snap?.channelEvents)) {
+      mergeChannelEvents(snap.channelEvents);
+    }
     if (Array.isArray(secRes?.units)) state.pluginSecretUnits = secRes.units;
     if (fenceRes?.config) {
       state.fencingData = fenceRes;
-      if (!state.fencingDraft) state.fencingDraft = structuredClone(fenceRes.config);
+      state.fencingError = '';
+      if (!state.fencingDraft) state.fencingDraft = buildFencingTextDraft(fenceRes.config);
+    } else if (fenceRes?._loadError) {
+      state.fencingError = fenceRes._loadError;
     }
     startLiveStream();
   } else {
@@ -235,6 +393,7 @@ async function refreshAuthState() {
     state.snapshot = null;
     state.fencingData = null;
     state.fencingDraft = null;
+    state.fencingError = '';
     state.fencingDryResult = null;
     state.fencingDoctorResult = null;
     state.fencingRefreshResult = null;
@@ -1008,6 +1167,14 @@ function renderOverviewPage() {
     ]);
   });
 
+  const antileakCacheStatus = snap?.antileak?.status || state.fencingData?.cache?.status || null;
+  const antileakMounted = snap?.antileak?.mounted;
+  const cacheLabelMap = { fresh: '缓存就绪', stale: '缓存过期', corrupt: '缓存损坏', error: '缓存异常', missing: '未初始化' };
+  const antileakFlowValue = antileakCacheStatus
+    ? `${antileakMounted === true ? '已挂载' : antileakMounted === false ? '未挂载' : '围栏'} · ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}`
+    : '查看策略';
+  const standaloneWebui = kernel?.connected === false && (!Array.isArray(roots) || roots.length === 0) && (!Array.isArray(units) || units.length === 0);
+
   const topology = el('section', { class: 'lw-board-panel lw-map-panel' }, [
     el('div', { class: 'lw-board-heading' }, [
       el('h2', { text: '运行拓扑' }),
@@ -1030,8 +1197,8 @@ function renderOverviewPage() {
       el('div', { class: 'lw-flow-hub' }, [makeIcon('shield'), el('strong', { text: 'LoomWard 宿主' })]),
       el('div', { class: 'lw-flow-branches' }, [
         flowNode('sandbox', 'Docker 沙箱', mount, 'terminal', 'capabilities'),
-        flowNode('fencing', '安全围栏', snap?.antileak?.status || '查看策略', 'shieldCheck', 'fencing'),
-        flowNode('extensions', '进程外扩展', units ? units.length + ' 个单元' : unknown, 'layers', 'panels'),
+        flowNode('fencing', '安全围栏', antileakFlowValue, 'shieldCheck', 'fencing'),
+        flowNode('extensions', '进程外扩展', standaloneWebui ? '独立 WebUI' : (units ? units.length + ' 个单元' : unknown), 'layers', 'panels'),
       ]),
     ]),
   ]);
@@ -1067,11 +1234,14 @@ function renderOverviewPage() {
       el('section', { class: 'lw-board-panel' }, [
         sectionBar('扩展与凭据', '管理密钥', 'secrets'),
         el('dl', { class: 'lw-board-facts' }, [
-          fact('根插件', unitNames(roots)),
-          fact('进程外单元', unitNames(units)),
+          fact('根插件', standaloneWebui ? '未接入内核 IPC' : unitNames(roots)),
+          fact('进程外单元', standaloneWebui ? '独立 webui 模式' : unitNames(units)),
           fact('声明式面板', snap.panels?.length ?? unknown),
           fact('只写密钥', state.pluginSecretUnits == null ? unknown : state.pluginSecretUnits.reduce((n, unit) => n + (unit.keys?.length || 0), 0)),
         ]),
+        standaloneWebui
+          ? el('div', { class: 'lw-doc-callout is-info lw-mt-8', text: '当前为独立 webui 模式（未连接宿主内核 IPC），仅读取状态目录快照；审批、能力开关与防泄漏策略可正常操作，实时内核单元与扩展面板需由集成守护进程提供。' })
+          : null,
       ]),
     ]),
   ]);
@@ -1121,7 +1291,7 @@ function renderApprovalsPage() {
   const queueContent = items.length
     ? el('div', { class: 'lw-setting-list' }, items.map(item => {
         const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
-        const pct = Math.max(0, Math.min(100, Math.round((leftSec / 300) * 100)));
+        const clampedSec = Math.max(0, Math.min(300, leftSec));
         const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith('mcp__'));
         return el('div', { class: 'lw-approval-row' }, [
           el('div', { class: 'lw-approval-main' }, [
@@ -1137,9 +1307,14 @@ function renderApprovalsPage() {
               }),
             ]),
             el('div', { class: 'lw-muted lw-mono', text: `client=${item.clientId || 'unknown'} · ${item.alreadyApproved ? '已签发单次许可（等待连接器消费）' : '等待点击复核完整未脱敏参数'}` }),
-            el('div', { class: 'lw-progress-track', style: 'max-width:320px' }, [
-              el('div', { class: 'lw-progress-bar', style: `width:${pct}%` }),
-            ]),
+            el('progress', {
+              class: `lw-approval-progress ${leftSec <= 30 ? 'is-urgent' : ''}`,
+              max: '300',
+              value: String(clampedSec),
+              'data-countdown-progress-expires': item.expiresAt,
+              'data-countdown-progress-max': '300',
+              'aria-label': `请求 #${item.idShort} 剩余有效时间`,
+            }),
           ]),
           el('div', { class: 'lw-btn-group' }, [
             item.approvable
@@ -1242,7 +1417,7 @@ function renderCapabilitiesPage() {
     text: label,
     iconName,
     className: `lw-btn lw-btn-sm ${danger ? 'lw-btn-danger' : ''}`,
-    disabled: state.busy,
+    disabled: state.busy || Boolean(state.auth?.previewMode),
     onClick: () => runMutation(async () => {
       const res = await client.api('/api/service', { method: 'POST', body: { action } });
       if (res.snapshot) state.snapshot = res.snapshot;
@@ -1385,7 +1560,7 @@ function renderCapabilitiesPage() {
         ]),
         el('div', { class: 'lw-tool-chip-block' }, [
           el('div', { class: 'lw-tool-chip-head' }, [
-            el('div', { class: 'lw-stack-md', style: 'gap:2px' }, [
+            el('div', { class: 'lw-stack-2xs' }, [
               el('strong', { text: '单工具独立开关矩阵（内置沙箱 + 第三方 MCP）' }),
               el('span', { class: 'lw-muted', text: '点击左侧工具名直达 API 接口工作台查看契约；右侧拨片可逐项单独停用或恢复单个 MCP 工具。' }),
             ]),
@@ -1440,7 +1615,7 @@ function renderCapabilitiesPage() {
         ]),
         makeField('会话持久化策略', makeSegmentedChoice({
           value: persistence,
-          disabled: state.busy,
+          disabled: state.busy || Boolean(state.auth?.previewMode),
           options: [
             { value: 'tab', label: '标签页隔离（推荐）', icon: 'shieldCheck' },
             { value: 'browser', label: '同浏览器复用会话', icon: 'globe' },
@@ -1450,9 +1625,18 @@ function renderCapabilitiesPage() {
             if (res.authState) state.auth = res.authState;
             if (res.snapshot) state.snapshot = res.snapshot;
             if (nextMode === 'tab') startLiveStream();
-            setNotice(nextMode === 'tab' ? '已启用标签页隔离认证并轮换令牌。' : '已切换为浏览器会话模式。');
+            setNotice(nextMode === 'tab' ? '已启用标签页隔离认证并轮换令牌。' : '已切换为浏览器会话模式（注意：同浏览器回环端口共享 Cookie）。');
           }),
         })),
+        persistence === 'browser'
+          ? el('div', {
+              class: 'lw-doc-callout is-warn',
+              text: '安全提示：浏览器 Cookie 不区分回环端口（127.0.0.1 的其他本地服务与同浏览器多标签页共享已解锁 Cookie，且停用 X-LoomWard-Tab-Auth 隔离）；若本机运行其他开发服务，请使用「标签页隔离」。',
+            })
+          : null,
+        state.auth?.previewMode
+          ? el('div', { class: 'lw-doc-callout is-info', text: '本地预览模式已禁用宿主守护进程启停控制（/api/service 返回 403 PREVIEW_DISABLED）。' })
+          : null,
         el('div', { class: 'lw-btn-group' }, [
           serviceBtn('启动连接器', 'start', 'play'),
           serviceBtn('重启连接器', 'restart', 'refresh'),
@@ -1555,7 +1739,27 @@ function renderSecretsPage() {
       ]),
     ]),
     el('div', { class: 'lw-row' }, (u.keys && u.keys.length)
-      ? u.keys.map(k => el('span', { class: 'lw-pill lw-pill-ok lw-mono', text: k }))
+      ? u.keys.map(k => el('span', { class: 'lw-secret-key-chip' }, [
+          el('span', { class: 'lw-mono', text: k }),
+          el('button', {
+            type: 'button',
+            class: 'lw-secret-del-btn',
+            disabled: state.busy,
+            title: `删除密钥 ${u.unitId}#${k}`,
+            'aria-label': `删除密钥 ${u.unitId}#${k}`,
+            'data-delete-secret': `${u.unitId}:${k}`,
+            text: '删除',
+            onClick: () => runMutation(async () => {
+              await client.api('/api/plugin-secrets/delete', {
+                method: 'POST',
+                body: { unitId: u.unitId, key: k },
+              });
+              const metaRes = await client.api('/api/plugin-secrets/meta').catch(() => null);
+              if (Array.isArray(metaRes?.units)) state.pluginSecretUnits = metaRes.units;
+              setNotice(`已删除插件密钥 ${u.unitId}#${k}。`);
+            }),
+          }),
+        ]))
       : [el('span', { class: 'lw-muted', text: '无已配置密钥' })]),
   ]));
 
@@ -1625,6 +1829,9 @@ function renderSecretsPage() {
               const unitId = state.draftSecret.unitId.trim();
               const key = state.draftSecret.key.trim();
               const val = state.draftSecret.value;
+              if (!unitId) throw new Error('请先填写扩展单元 ID。');
+              if (!key) throw new Error('请先填写环境变量 / 密钥键名。');
+              if (!val || !val.trim()) throw new Error('密钥值不能为空；如需移除已有键，请点击下方对应键的「删除」按钮。');
               state.draftSecret.value = '';
               const res = await savePluginSecretsAndRefresh(unitId, { [key]: val });
               state.draftSecret.key = '';
@@ -1643,7 +1850,7 @@ function renderSecretsPage() {
         ]),
         unitRows.length
           ? el('div', { class: 'lw-setting-list' }, unitRows)
-          : el('div', { class: 'lw-doc-callout', text: '尚未写入任何扩展单元密钥。可使用上方模板快速填入。' }),
+          : el('div', { class: 'lw-doc-callout', text: '尚未写入任何扩展单元密钥。请在上方填写扩展单元 ID、键名与只写密钥值后保存。' }),
       ]),
     ]),
     el('aside', { class: 'lw-doc-aside' }, [
@@ -1751,6 +1958,7 @@ function renderPanelCard(panel) {
 
 function renderPanelsPage() {
   const panels = state.snapshot?.panels || [];
+  const standaloneWebui = state.snapshot?.kernel?.connected === false;
   return el('div', { class: 'lw-stack-md' }, [
     makePageHeader('扩展面板', '查看已安装插件提供的面板和操作。'),
     makeStatStrip([
@@ -1761,7 +1969,12 @@ function renderPanelsPage() {
     ]),
     panels.length
       ? el('div', { class: 'lw-stack-md' }, panels.map(renderPanelCard))
-      : el('div', { class: 'lw-doc-callout', text: '当前未挂载注册扩展面板的插件。任何实现 console:panel@1 契约的进程外插件均会在此自动只读呈现。' }),
+      : el('div', {
+          class: `lw-doc-callout ${standaloneWebui ? 'is-info' : ''}`,
+          text: standaloneWebui
+            ? '当前以独立 webui 进程运行且未连接宿主内核 IPC，暂无法读取运行中插件注册的声明式面板；请通过主守护进程启动控制台以查看扩展面板。'
+            : '当前未挂载注册扩展面板的插件。任何实现 console:panel@1 契约的进程外插件均会在此自动只读呈现。',
+        }),
   ]);
 }
 
@@ -1834,7 +2047,7 @@ function renderAuditTraceDetail(ev) {
       el('span', { class: 'lw-trace-v', text: v }),
     ]))),
     el('div', { class: 'lw-row lw-between' }, [
-      el('strong', { style: 'font-size:12px', text: '脱敏 Transport / 审计 JSON 信封' }),
+      el('strong', { class: 'lw-detail-heading', text: '脱敏 Transport / 审计 JSON 信封' }),
       makeIconButton({
         text: '复制 Transport JSON',
         iconName: 'copy',
@@ -1884,7 +2097,7 @@ function renderAuditPage() {
       'data-audit-row': evKey,
       onClick: () => toggleExpandAudit(evKey),
     }, [
-      el('td', { style: 'width:32px;padding-right:4px' }, [
+      el('td', { class: 'lw-audit-expand-cell' }, [
         el('button', {
           type: 'button',
           class: `lw-chevron-btn ${isOpen ? 'is-open' : ''}`,
@@ -1907,15 +2120,14 @@ function renderAuditPage() {
 
   const channelRows = [];
   visibleKernel.forEach((ev, idx) => {
-    const kKey = ev.id || `${ev.seq ?? idx}:${ev.time || ''}:${ev.type || ''}`;
+    const kKey = kernelEventKey(ev, idx);
     const isOpen = Boolean(state.expandedKernelKeys[kKey]);
-    const kernelJsonText = JSON.stringify(ev, null, 2);
     channelRows.push(el('tr', {
       class: `lw-audit-row ${isOpen ? 'is-open' : ''}`,
       'data-kernel-row': String(kKey),
       onClick: () => toggleExpandKernel(String(kKey)),
     }, [
-      el('td', { style: 'width:32px;padding-right:4px' }, [
+      el('td', { class: 'lw-audit-expand-cell' }, [
         el('button', {
           type: 'button',
           class: `lw-chevron-btn ${isOpen ? 'is-open' : ''}`,
@@ -1929,11 +2141,12 @@ function renderAuditPage() {
       el('td', {}, [el('div', { class: 'lw-meta-chips' }, formatMetaChips(ev.meta))]),
     ]));
     if (isOpen) {
+      const kernelJsonText = JSON.stringify(ev, null, 2);
       channelRows.push(el('tr', { class: 'lw-audit-detail-row' }, [
         el('td', { colSpan: '4' }, [
           el('div', { class: 'lw-audit-detail-box' }, [
             el('div', { class: 'lw-row lw-between' }, [
-              el('strong', { style: 'font-size:12px', text: 'control.sock 事件原始脱敏 JSON' }),
+              el('strong', { class: 'lw-detail-heading', text: 'control.sock 事件原始脱敏 JSON' }),
               makeIconButton({
                 text: '复制 JSON',
                 iconName: 'copy',
@@ -2000,7 +2213,7 @@ function renderAuditPage() {
             ? el('div', { class: 'lw-table-wrap' }, [
                 el('table', { class: 'lw-table' }, [
                   el('thead', {}, [el('tr', {}, [
-                    el('th', { style: 'width:32px', 'aria-label': '展开' }),
+                    el('th', { class: 'lw-audit-expand-col', 'aria-label': '展开' }),
                     el('th', { text: '时间' }),
                     el('th', { text: '状态' }),
                     el('th', { text: '工具 / 事件' }),
@@ -2027,7 +2240,7 @@ function renderAuditPage() {
                 disabled: visibleKernel.length === 0,
                 onClick: () => {
                   visibleKernel.forEach((ev, idx) => {
-                    state.expandedKernelKeys[String(ev.id || `${ev.seq ?? idx}:${ev.time || ''}:${ev.type || ''}`)] = true;
+                    state.expandedKernelKeys[kernelEventKey(ev, idx)] = true;
                   });
                   render();
                 },
@@ -2046,7 +2259,7 @@ function renderAuditPage() {
             ? el('div', { class: 'lw-table-wrap' }, [
                 el('table', { class: 'lw-table' }, [
                   el('thead', {}, [el('tr', {}, [
-                    el('th', { style: 'width:32px', 'aria-label': '展开' }),
+                    el('th', { class: 'lw-audit-expand-col', 'aria-label': '展开' }),
                     el('th', { text: '时间' }),
                     el('th', { text: '事件类型' }),
                     el('th', { text: '结构化元数据字段' }),
@@ -2221,8 +2434,7 @@ async function copyTextToClipboard(text, targetKey) {
       const area = document.createElement('textarea');
       area.value = text;
       area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.left = '-9999px';
+      area.className = 'lw-sr-clipboard';
       document.body.append(area);
       area.select();
       document.execCommand('copy');
@@ -2233,7 +2445,7 @@ async function copyTextToClipboard(text, targetKey) {
     setTimeout(() => {
       if (state.copiedTarget === targetKey) {
         state.copiedTarget = '';
-        render();
+        requestBackgroundRender();
       }
     }, 1800);
   } catch {
@@ -2289,50 +2501,15 @@ function getFilteredToolsList(allTools) {
   ));
 }
 
-function renderToolsPage() {
-  const allTools = state.snapshot?.capabilities?.effectiveTools || [];
-  const externalCount = allTools.filter(t => t.external).length;
-  const sandboxCount = allTools.length - externalCount;
-  const enabledCount = allTools.filter(t => t.enabled).length;
-  const mode = state.toolCatalogMode === 'http' ? 'http' : 'mcp';
+const HTTP_CONTRACT_GROUPS = ['all', '总览与状态', '安全策略', 'Agent 围栏', '第三方 MCP', '本机审批'];
 
-  const searchInput = el('input', {
-    type: 'search',
-    class: 'lw-input',
-    value: state.toolSearch || '',
-    placeholder: mode === 'mcp' ? '检索工具名 / 标题 / 参数...' : '检索 HTTP 路径 / 能力 / 说明...',
-    onInput: e => { state.toolSearch = e.target.value; render(); },
-  });
-
-  let leftItemsNode;
-  let rightDetailNode;
-  let groupChipsNode;
-
+function buildToolsCatalogListNodes(mode, allTools) {
   if (mode === 'mcp') {
     const visibleTools = getFilteredToolsList(allTools);
     const activeTool = visibleTools.find(t => t.name === state.selectedToolName)
       || visibleTools[0]
       || allTools.find(t => t.name === state.selectedToolName)
       || allTools[0];
-    if (activeTool && state.selectedToolName !== activeTool.name) {
-      state.selectedToolName = activeTool.name;
-    }
-
-    const chipDefs = [
-      ['all', '全部'],
-      ['context', '上下文'],
-      ['fileRead', '文件读'],
-      ['fileWrite', '文件写'],
-      ['exec', '命令'],
-      ['mcp', '外部 MCP'],
-    ];
-    groupChipsNode = el('div', { class: 'lw-apifox-chip-row' }, chipDefs.map(([val, label]) => el('button', {
-      type: 'button',
-      class: `lw-apifox-chip ${state.toolFilter === val ? 'is-active' : ''}`,
-      text: label,
-      onClick: () => { state.toolFilter = val; render(); },
-    })));
-
     const groupTitles = {
       context: '工作区与运行上下文',
       fileRead: '只读文件系统 (Docker :ro)',
@@ -2347,7 +2524,6 @@ function renderToolsPage() {
       if (!buckets.has(g)) buckets.set(g, []);
       buckets.get(g).push(tool);
     }
-
     const catalogRows = [];
     for (const [grp, tools] of buckets.entries()) {
       catalogRows.push(el('div', { class: 'lw-apifox-group-label', text: `${groupTitles[grp] || grp} (${tools.length})` }));
@@ -2368,9 +2544,95 @@ function renderToolsPage() {
         ]));
       }
     }
-    leftItemsNode = catalogRows.length
+    return catalogRows.length
       ? catalogRows
-      : [el('div', { class: 'lw-muted', style: 'padding:14px', text: '当前筛选条件下无匹配工具接口。' })];
+      : [el('div', { class: 'lw-muted lw-pad-14', text: '当前筛选条件下无匹配工具接口。' })];
+  }
+
+  const q = (state.toolSearch || '').trim().toLowerCase();
+  const visibleHttp = CONSOLE_HTTP_CONTRACTS.filter(ep => {
+    if (state.toolFilter !== 'all' && HTTP_CONTRACT_GROUPS.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
+    if (!q) return true;
+    return ep.path.toLowerCase().includes(q) || ep.title.toLowerCase().includes(q) || ep.summary.toLowerCase().includes(q);
+  });
+  const activeEp = visibleHttp.find(ep => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
+  const grouped = new Map();
+  for (const ep of visibleHttp) {
+    if (!grouped.has(ep.group)) grouped.set(ep.group, []);
+    grouped.get(ep.group).push(ep);
+  }
+  const list = [];
+  for (const [grp, eps] of grouped.entries()) {
+    list.push(el('div', { class: 'lw-apifox-group-label', text: grp }));
+    for (const ep of eps) {
+      list.push(el('button', {
+        type: 'button',
+        class: `lw-apifox-item ${activeEp && activeEp.id === ep.id ? 'is-active' : ''}`,
+        'data-apifox-item': ep.id,
+        onClick: () => { state.selectedHttpId = ep.id; state.toolHttpTryResult = null; render(); },
+      }, [
+        el('span', { class: `lw-method-pill ${methodBadgeClass(ep.method)}`, text: ep.method }),
+        el('span', { class: 'lw-apifox-item-text' }, [
+          el('span', { class: 'lw-apifox-item-name', text: ep.path }),
+          el('span', { class: 'lw-apifox-item-sub', text: ep.title }),
+        ]),
+      ]));
+    }
+  }
+  return list.length ? list : [el('div', { class: 'lw-muted lw-pad-14', text: '无匹配控制面端点。' })];
+}
+
+function renderToolsPage() {
+  const allTools = state.snapshot?.capabilities?.effectiveTools || [];
+  const externalCount = allTools.filter(t => t.external).length;
+  const sandboxCount = allTools.length - externalCount;
+  const enabledCount = allTools.filter(t => t.enabled).length;
+  const mode = state.toolCatalogMode === 'http' ? 'http' : 'mcp';
+
+  const searchInput = el('input', {
+    type: 'search',
+    class: 'lw-input',
+    value: state.toolSearch || '',
+    placeholder: mode === 'mcp' ? '检索工具名 / 标题 / 参数...' : '检索 HTTP 路径 / 能力 / 说明...',
+    onInput: e => {
+      state.toolSearch = e.target.value;
+      const listContainer = root.querySelector('[data-apifox-list]');
+      if (listContainer) {
+        clearNode(listContainer);
+        listContainer.append(...buildToolsCatalogListNodes(mode, allTools));
+      }
+    },
+  });
+
+  let leftItemsNode = buildToolsCatalogListNodes(mode, allTools);
+  let rightDetailNode;
+  let groupChipsNode;
+
+  if (mode === 'mcp') {
+    const visibleTools = getFilteredToolsList(allTools);
+    const activeTool = visibleTools.find(t => t.name === state.selectedToolName)
+      || visibleTools[0]
+      || allTools.find(t => t.name === state.selectedToolName)
+      || allTools[0];
+    if (activeTool && state.selectedToolName !== activeTool.name) {
+      state.selectedToolName = activeTool.name;
+    }
+
+    const chipDefs = [
+      ['all', '全部'],
+      ['context', '上下文'],
+      ['fileRead', '文件读'],
+      ['fileWrite', '文件写'],
+      ['exec', '命令'],
+      ['execControl', '命令控制'],
+      ['mcp', '外部 MCP'],
+    ];
+    groupChipsNode = el('div', { class: 'lw-apifox-chip-row' }, chipDefs.map(([val, label]) => el('button', {
+      type: 'button',
+      class: `lw-apifox-chip ${state.toolFilter === val ? 'is-active' : ''}`,
+      text: label,
+      onClick: () => { state.toolFilter = val; render(); },
+    })));
 
     if (!activeTool) {
       rightDetailNode = el('div', { class: 'lw-doc-callout', text: '暂未发现可用工具契约；请在「能力开关与服务」确认容器就绪，或在「Agent 安全围栏 -> 第三方 MCP」接入新服务。' });
@@ -2395,13 +2657,15 @@ function renderToolsPage() {
       const parentOn = isToolParentEnabled(state.snapshot, activeTool);
       const stats = activeTool.stats || {};
       const totalCalls = stats.totalCalls || 0;
+      const successCalls = stats.successCount || 0;
       const blockedCalls = stats.blockedCount || 0;
-      const blockPct = totalCalls > 0 ? Math.min(100, Math.round((blockedCalls / totalCalls) * 100)) : 0;
+      const totalAttempts = totalCalls + blockedCalls;
+      const blockPct = totalAttempts > 0 ? Math.min(100, Math.round((blockedCalls / totalAttempts) * 100)) : 0;
 
       const paramEditorNodes = (activeTool.parameters || []).length
         ? activeTool.parameters.map(p => {
             const val = argsDraft[p.name] ?? '';
-            const labelNode = el('span', { class: 'lw-row lw-between', style: 'width:100%' }, [
+            const labelNode = el('span', { class: 'lw-row lw-between lw-w-full' }, [
               el('span', {}, [
                 el('code', { class: 'lw-tag-inline', text: p.name }),
                 el('span', { text: ' ' }),
@@ -2460,7 +2724,7 @@ function renderToolsPage() {
               className: 'lw-btn lw-btn-sm',
               onClick: () => void copyTextToClipboard(activeTool.name, activeTool.name),
             }),
-            el('label', { class: 'lw-row', style: 'cursor:pointer' }, [
+            el('label', { class: 'lw-row lw-clickable' }, [
               el('span', {
                 class: `lw-pill ${activeTool.enabled ? 'lw-pill-ok' : 'lw-pill-err'}`,
                 text: getSingleToolStatusLabel(state.snapshot, activeTool),
@@ -2482,7 +2746,7 @@ function renderToolsPage() {
             ]),
           ]),
         ]),
-        el('div', { class: 'lw-stack-md', style: 'gap:8px' }, [
+        el('div', { class: 'lw-stack-md lw-gap-8' }, [
           el('h3', { text: `${activeTool.title || activeTool.name}` }),
           el('p', { class: 'lw-muted', text: activeTool.description || '无附加描述' }),
           !activeTool.enabled && activeTool.disabledReason
@@ -2507,7 +2771,7 @@ function renderToolsPage() {
           el('div', { class: 'lw-section-head' }, [
             el('div', {}, [
               el('h3', { text: '在线参数构建与 JSON-RPC 2.0 负载调试' }),
-              el('p', { text: '实时修改参数自动组装 tools/call 请求体；所有真实执行须经由 OAuth 中继 → R1–R7/LLM 护栏 → 本机逐参批准。' }),
+              el('p', { text: '实时修改参数自动组装 tools/call 请求体；所有真实执行须经由 OAuth 中继 → R1–R7 防泄漏护栏与外置扩展钩子 → 本机逐参批准。' }),
             ]),
             makeIconButton({
               text: state.copiedTarget === `rpc-${activeTool.name}` ? '已复制 JSON' : '复制 JSON-RPC',
@@ -2568,8 +2832,8 @@ function renderToolsPage() {
           ]),
         ]),
         makeStatStrip([
-          { icon: 'activity', label: '累计调用', value: `${totalCalls} 次` },
-          { icon: 'check', label: '已批准执行', value: `${stats.approvedCount || 0} 次`, tone: 'ok' },
+          { icon: 'activity', label: '累计调用', value: `${totalAttempts} 次` },
+          { icon: 'check', label: '成功执行', value: `${successCalls} 次`, tone: 'ok' },
           { icon: 'alert', label: '护栏拦截', value: `${blockedCalls} 次 (${blockPct}%)`, tone: blockedCalls > 0 ? 'warn' : '' },
           { icon: 'clock', label: '待审排队', value: `${stats.pendingApprovalCount || 0} 次` },
         ]),
@@ -2577,60 +2841,32 @@ function renderToolsPage() {
     }
   } else {
     const q = (state.toolSearch || '').trim().toLowerCase();
-    const groups = ['all', '总览与状态', '安全策略', 'Agent 围栏', '第三方 MCP', 'LLM 审查', '本机审批'];
-    groupChipsNode = el('div', { class: 'lw-apifox-chip-row' }, groups.map(g => el('button', {
+    groupChipsNode = el('div', { class: 'lw-apifox-chip-row' }, HTTP_CONTRACT_GROUPS.map(g => el('button', {
       type: 'button',
       class: `lw-apifox-chip ${(state.toolFilter === g || (state.toolFilter === 'all' && g === 'all')) ? 'is-active' : ''}`,
       text: g === 'all' ? '全部' : g,
       onClick: () => { state.toolFilter = g; render(); },
     })));
     const visibleHttp = CONSOLE_HTTP_CONTRACTS.filter(ep => {
-      if (state.toolFilter !== 'all' && groups.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
+      if (state.toolFilter !== 'all' && HTTP_CONTRACT_GROUPS.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
       if (!q) return true;
       return ep.path.toLowerCase().includes(q) || ep.title.toLowerCase().includes(q) || ep.summary.toLowerCase().includes(q);
     });
     const activeEp = visibleHttp.find(ep => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
     if (activeEp && state.selectedHttpId !== activeEp.id) state.selectedHttpId = activeEp.id;
 
-    {
-      const grouped = new Map();
-      for (const ep of visibleHttp) {
-        if (!grouped.has(ep.group)) grouped.set(ep.group, []);
-        grouped.get(ep.group).push(ep);
-      }
-      const list = [];
-      for (const [grp, eps] of grouped.entries()) {
-        list.push(el('div', { class: 'lw-apifox-group-label', text: grp }));
-        for (const ep of eps) {
-          list.push(el('button', {
-            type: 'button',
-            class: `lw-apifox-item ${activeEp.id === ep.id ? 'is-active' : ''}`,
-            'data-apifox-item': ep.id,
-            onClick: () => { state.selectedHttpId = ep.id; state.toolHttpTryResult = null; render(); },
-          }, [
-            el('span', { class: `lw-method-pill ${methodBadgeClass(ep.method)}`, text: ep.method }),
-            el('span', { class: 'lw-apifox-item-text' }, [
-              el('span', { class: 'lw-apifox-item-name', text: ep.path }),
-              el('span', { class: 'lw-apifox-item-sub', text: ep.title }),
-            ]),
-          ]));
-        }
-      }
-      leftItemsNode = list.length ? list : [el('div', { class: 'lw-muted', style: 'padding:14px', text: '无匹配控制面端点。' })];
-    }
-
     const originUrl = window.location.origin;
     const sampleBodyStr = activeEp.method === 'POST' ? JSON.stringify(activeEp.bodyExample || {}, null, 2) : '';
     const curlSnippet = activeEp.method === 'GET'
-      ? `curl -sS -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"`
-      : `curl -sS -X POST -H "Content-Type: application/json" -H "X-LoomWard-CSRF: <csrf>" -H "X-LoomWard-Tab-Auth: <tabToken>" -d '${JSON.stringify(activeEp.bodyExample || {})}' "${originUrl}${activeEp.path}"`;
+      ? `curl -sS -b "loomward_console_sid=<sid>" -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"`
+      : `curl -sS -X POST -b "loomward_console_sid=<sid>" -H "Origin: ${originUrl}" -H "Content-Type: application/json" -H "X-LoomWard-CSRF: <csrf>" -H "X-LoomWard-Tab-Auth: <tabToken>" -d '${JSON.stringify(activeEp.bodyExample || {})}' "${originUrl}${activeEp.path}"`;
 
     rightDetailNode = [
       el('div', { class: 'lw-apifox-sigbar' }, [
         el('div', { class: 'lw-row' }, [
           el('span', { class: `lw-method-pill ${methodBadgeClass(activeEp.method)}`, text: activeEp.method }),
           el('code', { class: 'lw-apifox-sigcode', text: activeEp.path }),
-          el('span', { class: 'lw-pill lw-pill-info', text: 'Loopback + Tab Auth' }),
+          el('span', { class: 'lw-pill lw-pill-info', text: 'Loopback + Cookie + Tab Auth' }),
         ]),
         el('div', { class: 'lw-row' }, [
           makeIconButton({
@@ -2655,7 +2891,7 @@ function renderToolsPage() {
             : null,
         ]),
       ]),
-      el('div', { class: 'lw-stack-md', style: 'gap:8px' }, [
+      el('div', { class: 'lw-stack-md lw-gap-8' }, [
         el('h3', { text: activeEp.title }),
         el('p', { class: 'lw-muted', text: activeEp.summary }),
       ]),
@@ -2687,7 +2923,7 @@ function renderToolsPage() {
               ]),
             ])
           : el('div', { class: 'lw-muted', text: '无附加输入参数。' }),
-        el('ul', { class: 'lw-bounds-list', style: 'margin-top:10px' }, (activeEp.bounds || []).map(b => el('li', { text: b }))),
+        el('ul', { class: 'lw-bounds-list lw-mt-10' }, (activeEp.bounds || []).map(b => el('li', { text: b }))),
       ]),
     ];
   }
@@ -2729,7 +2965,7 @@ function renderToolsPage() {
           ]),
           groupChipsNode,
         ]),
-        el('div', { class: 'lw-apifox-list' }, leftItemsNode),
+        el('div', { class: 'lw-apifox-list', 'data-apifox-list': '1' }, leftItemsNode),
       ]),
       el('div', { class: 'lw-apifox-detail' }, Array.isArray(rightDetailNode) ? rightDetailNode : [rightDetailNode]),
     ]),
@@ -2772,33 +3008,106 @@ function parseKeyValueHeaderLines(text) {
   return out;
 }
 
-function renderFencingAntileakTab() {
-  const data = state.fencingData || {};
-  const saved = data.config || {};
-  if (!state.fencingDraft && saved) state.fencingDraft = structuredClone(saved);
-  const draft = state.fencingDraft || saved || {};
-  const cache = data.cache || { status: 'missing', privateCount: 0, patternCount: 0, ownerCount: 0, expiresInSeconds: 0, sources: [] };
-  const rules = Array.isArray(data.rules) ? data.rules : [];
-
+function computeFencingDirtyFields(parsedDraft, saved) {
   const listEq = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
   const dirtyFields = new Set();
-  if (!listEq(draft.forbiddenPatterns, saved.forbiddenPatterns)) dirtyFields.add('forbiddenPatterns');
-  if (!listEq(draft.secretRegexes, saved.secretRegexes)) dirtyFields.add('secretRegexes');
-  if (!listEq(draft.agentBranchPrefixes, saved.agentBranchPrefixes)) dirtyFields.add('agentBranchPrefixes');
-  if (!listEq(draft.agentProviderEmails, saved.agentProviderEmails)) dirtyFields.add('agentProviderEmails');
-  if (!listEq(draft.expectedOwners, saved.expectedOwners)) dirtyFields.add('expectedOwners');
-  if (!listEq(draft.resolveIgnore, saved.resolveIgnore)) dirtyFields.add('resolveIgnore');
-  if (!listEq(draft.exemptTools, saved.exemptTools)) dirtyFields.add('exemptTools');
-  if (String(draft.agentSigningFingerprint || '') !== String(saved.agentSigningFingerprint || '')) dirtyFields.add('agentSigningFingerprint');
-  if (String(draft.signingInstructions || '') !== String(saved.signingInstructions || '')) dirtyFields.add('signingInstructions');
-  if (Number(draft.privateCacheTtl) !== Number(saved.privateCacheTtl)) dirtyFields.add('privateCacheTtl');
-  if (Number(draft.resolveBudget) !== Number(saved.resolveBudget)) dirtyFields.add('resolveBudget');
-  if (Boolean(draft.resignExempt) !== Boolean(saved.resignExempt)) dirtyFields.add('resignExempt');
-  if (String(draft.cnbApi || '') !== String(saved.cnbApi || '')) dirtyFields.add('cnbApi');
+  if (!listEq(parsedDraft.forbiddenPatterns, saved.forbiddenPatterns)) dirtyFields.add('forbiddenPatterns');
+  if (!listEq(parsedDraft.secretRegexes, saved.secretRegexes)) dirtyFields.add('secretRegexes');
+  if (!listEq(parsedDraft.agentBranchPrefixes, saved.agentBranchPrefixes)) dirtyFields.add('agentBranchPrefixes');
+  if (!listEq(parsedDraft.agentProviderEmails, saved.agentProviderEmails)) dirtyFields.add('agentProviderEmails');
+  if (!listEq(parsedDraft.expectedOwners, saved.expectedOwners)) dirtyFields.add('expectedOwners');
+  if (!listEq(parsedDraft.resolveIgnore, saved.resolveIgnore)) dirtyFields.add('resolveIgnore');
+  if (!listEq(parsedDraft.exemptTools, saved.exemptTools)) dirtyFields.add('exemptTools');
+  if (String(parsedDraft.agentSigningFingerprint || '') !== String(saved.agentSigningFingerprint || '')) dirtyFields.add('agentSigningFingerprint');
+  if (String(parsedDraft.signingInstructions || '') !== String(saved.signingInstructions || '')) dirtyFields.add('signingInstructions');
+  if (Number(parsedDraft.privateCacheTtl) !== Number(saved.privateCacheTtl)) dirtyFields.add('privateCacheTtl');
+  if (Number(parsedDraft.resolveBudget) !== Number(saved.resolveBudget)) dirtyFields.add('resolveBudget');
+  if (Boolean(parsedDraft.resignExempt) !== Boolean(saved.resignExempt)) dirtyFields.add('resignExempt');
+  if (String(parsedDraft.cnbApi || '') !== String(saved.cnbApi || '')) dirtyFields.add('cnbApi');
+  return dirtyFields;
+}
+
+function renderFencingAntileakTab() {
+  const data = state.fencingData;
+  if (!data?.config) {
+    return el('section', { class: 'lw-card' }, [
+      el('div', { class: 'lw-card-head' }, [
+        el('div', {}, [
+          el('h2', { text: 'R1–R7 离线防泄漏围栏策略' }),
+          el('p', {
+            class: 'lw-muted lw-small',
+            text: state.fencingError
+              ? `加载配置失败：${state.fencingError}`
+              : '正在从本机状态目录读取 R1–R7 围栏策略与私有仓缓存状态…',
+          }),
+        ]),
+        el('span', {
+          class: `lw-pill ${state.fencingError ? 'lw-pill-err' : 'lw-pill-info'}`,
+          text: state.fencingError ? '读取失败' : '加载中',
+        }),
+      ]),
+      el('div', { class: 'lw-row lw-mt' }, [
+        el('button', {
+          type: 'button',
+          class: 'lw-btn lw-btn-primary',
+          disabled: state.fencingLoading || state.busy,
+          text: state.fencingLoading ? '正在加载…' : '重新加载围栏策略',
+          onClick: () => void loadFencingConfig({ silent: false }),
+        }),
+      ]),
+    ]);
+  }
+  const saved = data.config;
+  if (!state.fencingDraft) state.fencingDraft = buildFencingTextDraft(saved);
+  const rawDraft = state.fencingDraft;
+  const draft = fencingDraftToPayload(rawDraft, saved);
+  const cache = data.cache || state.snapshot?.antileak?.cache || { status: 'missing', privateCount: 0, patternCount: 0, ownerCount: 0, expiresInSeconds: 0, sources: [] };
+  const rules = Array.isArray(data.rules) ? data.rules : [];
+  const antileakMounted = state.snapshot?.antileak?.mounted;
+
+  const dirtyFields = computeFencingDirtyFields(draft, saved);
+
+  const syncFencingDirtyUi = (targetEl, fieldName) => {
+    const nextPayload = fencingDraftToPayload(rawDraft, saved);
+    const nextDirty = computeFencingDirtyFields(nextPayload, saved);
+    if (targetEl && fieldName) {
+      targetEl.classList.toggle('is-delta', nextDirty.has(fieldName));
+    }
+    const badgeEl = root.querySelector('[data-fencing-dirty-badge]');
+    if (badgeEl) {
+      if (nextDirty.size > 0) {
+        badgeEl.className = 'lw-delta-tag';
+        badgeEl.textContent = `${nextDirty.size} 项未保存更改`;
+      } else {
+        badgeEl.className = 'lw-pill lw-pill-ok';
+        badgeEl.textContent = data.exists ? '已持久化 0600' : '默认模板';
+      }
+    }
+    const saveBtn = root.querySelector('[data-fencing-save-btn]');
+    if (saveBtn) {
+      saveBtn.classList.toggle('lw-btn-primary', nextDirty.size > 0);
+      const labelSpan = saveBtn.querySelector('span');
+      if (labelSpan) {
+        labelSpan.textContent = nextDirty.size > 0 ? `保存 R1–R7 围栏策略 (${nextDirty.size} 项)` : '保存 R1–R7 围栏策略';
+      }
+    }
+    const resetBtn = root.querySelector('[data-fencing-reset-btn]');
+    if (resetBtn) {
+      resetBtn.disabled = state.busy || nextDirty.size === 0;
+    }
+    const asideRow = root.querySelector('[data-fencing-dirty-aside]');
+    if (asideRow) {
+      asideRow.classList.toggle('is-delta', nextDirty.size > 0);
+      const strong = asideRow.querySelector('strong');
+      if (strong) {
+        strong.textContent = nextDirty.size > 0 ? `${nextDirty.size} 项将在保存后生效` : '与磁盘一致';
+      }
+    }
+  };
 
   const cacheStatusLabel = cache.status === 'fresh'
     ? `有效 (余 ${Math.max(1, Math.round((cache.expiresInSeconds || 0) / 60))} 分钟)`
-    : cache.status === 'stale' ? '已过期 (fail-closed)' : cache.status === 'corrupt' ? '损坏 (fail-closed)' : '未初始化 (fail-closed)';
+    : cache.status === 'stale' ? '已过期 (fail-closed)' : cache.status === 'corrupt' ? '损坏 (fail-closed)' : cache.status === 'error' ? '异常 (fail-closed)' : '未初始化 (fail-closed)';
   const cacheTone = cache.status === 'fresh' ? 'ok' : cache.status === 'missing' ? 'warn' : 'err';
 
   const antileakSvg = svgEl('svg', {
@@ -2814,7 +3123,7 @@ function renderFencingAntileakTab() {
       x: 10, y: 10, w: 336, h: 56,
       title: '1. 调用入参 / Git 提交拦截入口',
       sub: `tool:invoke@1 (@before) · 豁免 ${(draft.exemptTools || []).length} 项控制工具`,
-      badge: 'order: 10 优先于 LLM 审查',
+      badge: 'order: 10 进程外只读规则检查',
       stateCls: 'is-active',
       badgeCls: 'is-muted',
       isDelta: dirtyFields.has('exemptTools'),
@@ -2897,54 +3206,56 @@ function renderFencingAntileakTab() {
             el('h3', { text: '2. 编辑防泄漏围栏策略（<stateDir>/antileak/policy.json）' }),
             el('p', { text: '保存前自动调用 Python re.compile 验证正则语法，并以 0600 权限保存在挂载工作区之外。' }),
           ]),
-          dirtyFields.size > 0
-            ? el('span', { class: 'lw-delta-tag', text: `${dirtyFields.size} 项未保存更改` })
-            : el('span', { class: 'lw-pill lw-pill-ok', text: data.exists ? '已持久化 0600' : '默认模板' }),
+          el('span', {
+            class: dirtyFields.size > 0 ? 'lw-delta-tag' : 'lw-pill lw-pill-ok',
+            'data-fencing-dirty-badge': '1',
+            text: dirtyFields.size > 0 ? `${dirtyFields.size} 项未保存更改` : (data.exists ? '已持久化 0600' : '默认模板'),
+          }),
         ]),
         el('div', { class: 'lw-form-grid' }, [
           makeField(
             'R2 敏感词与硬件/内部术语正则（forbiddenPatterns，每行 1 条）',
             el('textarea', {
               class: `lw-textarea-mono ${dirtyFields.has('forbiddenPatterns') ? 'is-delta' : ''}`,
-              value: (draft.forbiddenPatterns || []).join('\n'),
+              value: rawDraft.forbiddenPatternsText,
               placeholder: '例如：\n\\bINTERNAL_PROJ_[A-Z0-9]+\\b',
-              onInput: e => { draft.forbiddenPatterns = splitLinesList(e.target.value); render(); },
+              onInput: e => { rawDraft.forbiddenPatternsText = e.target.value; syncFencingDirtyUi(e.target, 'forbiddenPatterns'); },
             }),
           ),
           makeField(
             'R7 凭据与私钥硬拦截正则（secretRegexes，每行 1 条）',
             el('textarea', {
               class: `lw-textarea-mono ${dirtyFields.has('secretRegexes') ? 'is-delta' : ''}`,
-              value: (draft.secretRegexes || []).join('\n'),
+              value: rawDraft.secretRegexesText,
               placeholder: '-----BEGIN ... PRIVATE KEY-----',
-              onInput: e => { draft.secretRegexes = splitLinesList(e.target.value); render(); },
+              onInput: e => { rawDraft.secretRegexesText = e.target.value; syncFencingDirtyUi(e.target, 'secretRegexes'); },
             }),
           ),
           makeField(
             'R5 禁止推送的 Agent 分支前缀（agentBranchPrefixes，每行 1 个）',
             el('textarea', {
               class: `lw-textarea-mono ${dirtyFields.has('agentBranchPrefixes') ? 'is-delta' : ''}`,
-              value: (draft.agentBranchPrefixes || []).join('\n'),
+              value: rawDraft.agentBranchPrefixesText,
               placeholder: 'claude/\ncodex/\nchatgpt/',
-              onInput: e => { draft.agentBranchPrefixes = splitLinesList(e.target.value); render(); },
+              onInput: e => { rawDraft.agentBranchPrefixesText = e.target.value; syncFencingDirtyUi(e.target, 'agentBranchPrefixes'); },
             }),
           ),
           makeField(
             'R6 Agent 提供商邮箱特征（agentProviderEmails）与 R1 归属 Owners',
-            el('div', { class: 'lw-stack-md', style: 'gap:8px' }, [
+            el('div', { class: 'lw-stack-md lw-gap-8' }, [
               el('input', {
                 type: 'text',
                 class: `lw-input lw-mono ${dirtyFields.has('expectedOwners') ? 'is-delta' : ''}`,
-                value: (draft.expectedOwners || []).join(', '),
+                value: rawDraft.expectedOwnersText,
                 placeholder: 'expectedOwners 逗号分隔（如 cybernova, your-org）',
-                onInput: e => { draft.expectedOwners = splitCommaOrLineList(e.target.value); render(); },
+                onInput: e => { rawDraft.expectedOwnersText = e.target.value; syncFencingDirtyUi(e.target, 'expectedOwners'); },
               }),
               el('input', {
                 type: 'text',
                 class: `lw-input lw-mono ${dirtyFields.has('agentProviderEmails') ? 'is-delta' : ''}`,
-                value: (draft.agentProviderEmails || []).join(', '),
+                value: rawDraft.agentProviderEmailsText,
                 placeholder: 'agentProviderEmails（如 noreply@anthropic.com）',
-                onInput: e => { draft.agentProviderEmails = splitCommaOrLineList(e.target.value); render(); },
+                onInput: e => { rawDraft.agentProviderEmailsText = e.target.value; syncFencingDirtyUi(e.target, 'agentProviderEmails'); },
               }),
             ]),
           ),
@@ -2953,9 +3264,9 @@ function renderFencingAntileakTab() {
             el('input', {
               type: 'text',
               class: `lw-input lw-mono ${dirtyFields.has('agentSigningFingerprint') ? 'is-delta' : ''}`,
-              value: draft.agentSigningFingerprint || '',
+              value: rawDraft.agentSigningFingerprint || '',
               placeholder: 'SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
-              onInput: e => { draft.agentSigningFingerprint = e.target.value; render(); },
+              onInput: e => { rawDraft.agentSigningFingerprint = e.target.value; syncFencingDirtyUi(e.target, 'agentSigningFingerprint'); },
             }),
           ),
           makeField(
@@ -2963,9 +3274,9 @@ function renderFencingAntileakTab() {
             el('input', {
               type: 'text',
               class: `lw-input lw-mono ${dirtyFields.has('exemptTools') ? 'is-delta' : ''}`,
-              value: (draft.exemptTools || []).join(', '),
+              value: rawDraft.exemptToolsText,
               placeholder: 'computer_context, command_status, stop_command',
-              onInput: e => { draft.exemptTools = splitCommaOrLineList(e.target.value); render(); },
+              onInput: e => { rawDraft.exemptToolsText = e.target.value; syncFencingDirtyUi(e.target, 'exemptTools'); },
             }),
           ),
           makeField(
@@ -2975,8 +3286,8 @@ function renderFencingAntileakTab() {
               min: '300',
               max: '86400',
               class: `lw-input lw-mono ${dirtyFields.has('privateCacheTtl') ? 'is-delta' : ''}`,
-              value: String(draft.privateCacheTtl ?? 28800),
-              onInput: e => { draft.privateCacheTtl = Number(e.target.value) || 28800; render(); },
+              value: rawDraft.privateCacheTtlText,
+              onInput: e => { rawDraft.privateCacheTtlText = e.target.value; syncFencingDirtyUi(e.target, 'privateCacheTtl'); },
             }),
           ),
           makeField(
@@ -2986,31 +3297,33 @@ function renderFencingAntileakTab() {
               min: '0',
               max: '200',
               class: `lw-input lw-mono ${dirtyFields.has('resolveBudget') ? 'is-delta' : ''}`,
-              value: String(draft.resolveBudget ?? 30),
-              onInput: e => { draft.resolveBudget = Number(e.target.value) || 0; render(); },
+              value: rawDraft.resolveBudgetText,
+              onInput: e => { rawDraft.resolveBudgetText = e.target.value; syncFencingDirtyUi(e.target, 'resolveBudget'); },
             }),
           ),
         ]),
         makeSwitchCard({
-          checked: Boolean(draft.resignExempt),
+          checked: Boolean(rawDraft.resignExempt),
           isDelta: dirtyFields.has('resignExempt'),
           iconName: 'shieldCheck',
           title: '启用 R4 Push 同内容重签 patch-id 豁免（resignExempt）',
           subtitle: '待推提交的 patch-id 若逐字节等于远端已有提交（仅重签/rebase），跳过新增行重扫；消息、作者邮箱与 SSH 签名指纹仍照常检查。',
-          pillText: draft.resignExempt ? '已开启豁免' : '全量严格扫描',
-          pillTone: draft.resignExempt ? 'ok' : 'info',
-          onChange: v => { draft.resignExempt = v; render(); },
+          pillText: rawDraft.resignExempt ? '已开启豁免' : '全量严格扫描',
+          pillTone: rawDraft.resignExempt ? 'ok' : 'info',
+          onChange: v => { rawDraft.resignExempt = v; render(); },
         }),
-        el('div', { class: 'lw-btn-group', style: 'margin-top:12px' }, [
+        el('div', { class: 'lw-btn-group lw-mt-12' }, [
           makeIconButton({
             text: dirtyFields.size > 0 ? `保存 R1–R7 围栏策略 (${dirtyFields.size} 项)` : '保存 R1–R7 围栏策略',
             iconName: 'check',
             className: `lw-btn ${dirtyFields.size > 0 ? 'lw-btn-primary' : ''}`,
+            attrs: { 'data-fencing-save-btn': '1' },
             disabled: state.busy,
             onClick: () => runMutation(async () => {
-              const res = await client.api('/api/fencing/config', { method: 'POST', body: { config: draft } });
+              const payload = fencingDraftToPayload(rawDraft, saved);
+              const res = await client.api('/api/fencing/config', { method: 'POST', body: { config: payload } });
               state.fencingData = res;
-              state.fencingDraft = structuredClone(res.config);
+              state.fencingDraft = buildFencingTextDraft(res.config);
               setNotice('R1–R7 防泄漏围栏策略已原子写入 0600 policy.json。');
             }),
           }),
@@ -3018,8 +3331,9 @@ function renderFencingAntileakTab() {
             text: '还原已保存草稿',
             iconName: 'rotateCcw',
             className: 'lw-btn',
+            attrs: { 'data-fencing-reset-btn': '1' },
             disabled: state.busy || dirtyFields.size === 0,
-            onClick: () => { state.fencingDraft = structuredClone(saved); render(); },
+            onClick: () => { state.fencingDraft = buildFencingTextDraft(saved); render(); },
           }),
         ]),
       ]),
@@ -3057,10 +3371,10 @@ function renderFencingAntileakTab() {
             }),
           }),
           makeIconButton({
-            text: '刷新私有仓缓存 (refresh-private.py)',
+            text: state.auth?.previewMode ? '刷新私有仓缓存（预览禁用）' : '刷新私有仓缓存 (refresh-private.py)',
             iconName: 'refresh',
             className: 'lw-btn',
-            disabled: state.busy,
+            disabled: state.busy || Boolean(state.auth?.previewMode),
             onClick: () => runMutation(async () => {
               const res = await client.api('/api/fencing/refresh', { method: 'POST', body: {} });
               state.fencingRefreshResult = res.result;
@@ -3088,8 +3402,8 @@ function renderFencingAntileakTab() {
                 text: `裁决：${state.fencingDryResult.decision.toUpperCase()} (${state.fencingDryResult.durationMs} ms · ${state.fencingDryResult.bytesInspected} B)`,
               }),
               state.fencingDryResult.findings?.length
-                ? el('div', { class: 'lw-mono', style: 'margin-top:6px', text: state.fencingDryResult.findings.join('\n') })
-                : el('div', { class: 'lw-muted', style: 'margin-top:4px', text: '未触发任何 R1/R2/R4/R7 规则告警。' }),
+                ? el('div', { class: 'lw-mono lw-mt-6 lw-pre-wrap', text: state.fencingDryResult.findings.join('\n') })
+                : el('div', { class: 'lw-muted lw-mt-4', text: '未触发任何 R1/R2/R4/R7 规则告警。' }),
             ])
           : null,
         state.fencingRefreshResult
@@ -3099,9 +3413,9 @@ function renderFencingAntileakTab() {
             })
           : null,
         state.fencingDoctorResult
-          ? el('div', { class: 'lw-aside-list', style: 'margin-top:10px' }, (state.fencingDoctorResult.checks || []).map(chk => el('div', { class: 'lw-doctor-row' }, [
+          ? el('div', { class: 'lw-aside-list lw-mt-10' }, (state.fencingDoctorResult.checks || []).map(chk => el('div', { class: 'lw-doctor-row' }, [
               el('span', { class: `lw-pill ${chk.level === 'pass' ? 'lw-pill-ok' : chk.level === 'fail' ? 'lw-pill-err' : 'lw-pill-warn'}`, text: chk.level.toUpperCase() }),
-              el('span', { class: 'lw-mono', style: 'min-width:0;word-break:break-word', text: chk.message }),
+              el('span', { class: 'lw-mono lw-break-text', text: chk.message }),
             ])))
           : null,
       ]),
@@ -3117,6 +3431,10 @@ function renderFencingAntileakTab() {
       antileakSvg,
       el('div', { class: 'lw-aside-list' }, [
         el('div', { class: 'lw-aside-row' }, [
+          el('span', { class: 'lw-muted', text: '插件挂载状态' }),
+          el('strong', { text: antileakMounted === true ? '已挂载至守护内核' : antileakMounted === false ? '未挂载（仅离线配置）' : '未上报' }),
+        ]),
+        el('div', { class: 'lw-aside-row' }, [
           el('span', { class: 'lw-muted', text: '策略文件状态' }),
           el('strong', { text: data.exists ? '<stateDir>/antileak/policy.json (0600)' : '引擎内置默认模板' }),
         ]),
@@ -3124,7 +3442,7 @@ function renderFencingAntileakTab() {
           el('span', { class: 'lw-muted', text: '缓存来源标签' }),
           el('strong', { text: cache.sources?.length ? cache.sources.join(', ') : '尚无来源（需本机种子或令牌）' }),
         ]),
-        el('div', { class: `lw-aside-row ${dirtyFields.size > 0 ? 'is-delta' : ''}` }, [
+        el('div', { class: `lw-aside-row ${dirtyFields.size > 0 ? 'is-delta' : ''}`, 'data-fencing-dirty-aside': '1' }, [
           el('span', { class: 'lw-muted', text: '待保存草稿差异' }),
           el('strong', { text: dirtyFields.size > 0 ? `${dirtyFields.size} 项将在保存后生效` : '与磁盘一致' }),
         ]),
@@ -3186,7 +3504,7 @@ function renderFencingMcpTab() {
     }),
     svgNodeBox({
       x: 10, y: 92, w: 336, h: 60,
-      title: '2. 逐参审批 + R1–R7/LLM 双重护栏',
+      title: '2. 逐参审批 + R1–R7 防泄漏护栏',
       sub: 'tools/call 参数全量进入 policyDigest 复核',
       badge: '不支持免审直调 · 24h 单次防重放',
       stateCls: 'is-active',
@@ -3356,7 +3674,7 @@ function renderFencingMcpTab() {
             },
           })),
         ]),
-        el('div', { class: 'lw-setting-list', style: 'margin-top:10px' }, [
+        el('div', { class: 'lw-setting-list lw-mt-10' }, [
           makeSwitchCard({
             checked: Boolean(d.enabled),
             iconName: 'plug',
@@ -3387,7 +3705,7 @@ function renderFencingMcpTab() {
               })
             : null,
         ]),
-        el('div', { class: 'lw-btn-group', style: 'margin-top:12px' }, [
+        el('div', { class: 'lw-btn-group lw-mt-12' }, [
           makeIconButton({
             text: d.editingId ? '更新 MCP 服务配置' : '保存并接入 MCP 服务',
             iconName: 'check',
@@ -3410,8 +3728,8 @@ function renderFencingMcpTab() {
           placeholder: '{\n  "mcpServers": {\n    "filesystem": { "command": "npx", "args": ["-y", "@example/mcp"] }\n  }\n}',
           onInput: e => { state.mcpImportJson = e.target.value; },
         }),
-        el('div', { class: 'lw-row lw-between', style: 'margin-top:8px' }, [
-          el('label', { class: 'lw-row', style: 'cursor:pointer' }, [
+        el('div', { class: 'lw-row lw-between lw-mt-8' }, [
+          el('label', { class: 'lw-row lw-clickable' }, [
             (() => {
               const cb = el('input', {
                 type: 'checkbox',
@@ -3445,7 +3763,7 @@ function renderFencingMcpTab() {
               const deleting = state.mcpDeleteConfirmId === srv.id;
               return el('div', { class: 'lw-mcp-server-row', 'data-mcp-server-id': srv.id }, [
                 el('div', { class: 'lw-mcp-server-top' }, [
-                  el('div', { class: 'lw-stack-md', style: 'gap:4px' }, [
+                  el('div', { class: 'lw-stack-md lw-gap-4' }, [
                     el('div', { class: 'lw-row' }, [
                       el('span', { class: `lw-method-pill ${srv.transport === 'http' ? 'is-info' : 'is-mcp'}`, text: srv.transport.toUpperCase() }),
                       el('strong', { class: 'lw-mono', text: srv.id }),
@@ -3457,7 +3775,7 @@ function renderFencingMcpTab() {
                     ]),
                     el('div', { class: 'lw-muted lw-mono', text: srv.transport === 'stdio' ? `${srv.command} ${(srv.args || []).join(' ')}` : (srv.url || '-') }),
                     srv.lastProbeError
-                      ? el('div', { class: 'lw-muted', style: 'color:var(--err)', text: `探测摘要（已脱敏）：${srv.lastProbeError}` })
+                      ? el('div', { class: 'lw-muted lw-text-err', text: `探测摘要（已脱敏）：${srv.lastProbeError}` })
                       : null,
                     srv.hasSecrets
                       ? el('div', { class: 'lw-meta-chips' }, [
@@ -3481,7 +3799,8 @@ function renderFencingMcpTab() {
                       onClick: () => runMutation(async () => {
                         const res = await client.api('/api/mcp-servers/probe', { method: 'POST', body: { id: srv.id } });
                         if (res.snapshot) state.snapshot = res.snapshot;
-                        setNotice(res.probe?.ok ? `「${srv.id}」探测完成，共 ${res.probe.toolCount ?? 0} 个工具。` : `「${srv.id}」探测异常：${res.probe?.error || '未知错误'}`);
+                        const probedCount = res.probe?.toolCount ?? res.server?.toolCount ?? (Array.isArray(res.probe?.tools) ? res.probe.tools.length : 0);
+                        setNotice(res.probe?.ok ? `「${srv.id}」探测完成，共 ${probedCount} 个工具。` : `「${srv.id}」探测异常：${res.probe?.error || '未知错误'}`);
                       }),
                     }),
                     makeIconButton({
@@ -3555,7 +3874,7 @@ function renderFencingMcpTab() {
                 expanded
                   ? el('div', { class: 'lw-mcp-tools-drawer' }, srv.tools.length
                       ? srv.tools.map(t => el('div', { class: 'lw-aside-row' }, [
-                          el('div', { style: 'min-width:0;flex:1' }, [
+                          el('div', { class: 'lw-flex-1' }, [
                             el('div', { class: 'lw-mono lw-switch-label', text: t.fullName }),
                             el('div', { class: 'lw-switch-sub', text: t.description || t.name }),
                           ]),
@@ -3732,6 +4051,8 @@ function renderActivePage() {
 }
 
 function render() {
+  clearDeferredRenderTimer();
+  state.pendingBackgroundRender = false;
   const prevRequestId = root.querySelector('.lw-modal-backdrop')?.dataset.requestId;
   const reviewFocus = document.activeElement?.closest('.lw-modal [id]')?.id;
   const prevPre = root.querySelector('.lw-modal .lw-pre');

@@ -1,15 +1,35 @@
 (() => {
-  // packages/console/web/shared/client.mjs
+  // web/shared/client.mjs
   function readMeta(name) {
     return document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") || "";
   }
   function el(tag, attrs = {}, children = []) {
     const node = document.createElement(tag);
+    let deferredValue;
+    let hasDeferredValue = false;
+    let deferredChecked;
+    let hasDeferredChecked = false;
+    let deferredSelected;
+    let hasDeferredSelected = false;
     for (const [k, v] of Object.entries(attrs || {})) {
-      if (v === void 0 || v === null || v === false) continue;
+      if (v === void 0 || v === null) continue;
+      if (k === "checked") {
+        deferredChecked = Boolean(v);
+        hasDeferredChecked = true;
+        continue;
+      }
+      if (k === "selected") {
+        deferredSelected = Boolean(v);
+        hasDeferredSelected = true;
+        continue;
+      }
+      if (v === false) continue;
       if (k === "class") node.className = v;
       else if (k === "text") node.textContent = String(v);
-      else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === "value") {
+        deferredValue = v;
+        hasDeferredValue = true;
+      } else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
       else if (v === true) node.setAttribute(k, "");
       else node.setAttribute(k, String(v));
     }
@@ -18,6 +38,18 @@
       if (child === null || child === void 0 || child === false) continue;
       node.append(typeof child === "string" ? document.createTextNode(child) : child);
     }
+    if (hasDeferredValue) {
+      if (tag === "progress" || tag === "meter") {
+        node.setAttribute("value", String(deferredValue));
+        if (Number.isFinite(Number(deferredValue))) node.value = Number(deferredValue);
+      } else if ("value" in node) {
+        node.value = String(deferredValue);
+      } else {
+        node.setAttribute("value", String(deferredValue));
+      }
+    }
+    if (hasDeferredChecked) node.checked = deferredChecked;
+    if (hasDeferredSelected) node.selected = deferredSelected;
     return node;
   }
   var SVG_NS = "http://www.w3.org/2000/svg";
@@ -145,11 +177,24 @@
       let closed = false;
       let activeController = null;
       let retryTimer = null;
+      let attempt = 0;
+      let lastStatus = null;
+      function emitStatus(nextStatus) {
+        if (nextStatus === lastStatus) return;
+        lastStatus = nextStatus;
+        onStatus?.(nextStatus);
+      }
+      function nextBackoffMs() {
+        const base = Math.min(3e4, 2e3 * 2 ** Math.min(attempt, 4));
+        attempt += 1;
+        const jittered = Math.round(base * (0.75 + Math.random() * 0.5));
+        return Math.min(3e4, Math.max(2e3, jittered));
+      }
       async function run() {
         if (closed) return;
         activeController = new AbortController();
         try {
-          onStatus?.("connecting");
+          if (lastStatus === null) emitStatus("connecting");
           const res = await fetch(pathname, {
             method: "GET",
             credentials: "same-origin",
@@ -161,12 +206,13 @@
           });
           if (!res.ok || !res.body) {
             if (res.status === 401 || res.status === 403) {
-              onStatus?.("unauthorized");
+              emitStatus("unauthorized");
               return;
             }
-            onStatus?.("disconnected");
+            emitStatus("disconnected");
           } else {
-            onStatus?.("connected");
+            attempt = 0;
+            emitStatus("connected");
             const reader = res.body.getReader();
             const decoder = new TextDecoder();
             let buffer = "";
@@ -195,13 +241,13 @@
                 }
               }
             }
-            if (!closed) onStatus?.("disconnected");
+            if (!closed) emitStatus("disconnected");
           }
         } catch {
-          if (!closed) onStatus?.("disconnected");
+          if (!closed) emitStatus("disconnected");
         }
         if (!closed) {
-          retryTimer = setTimeout(run, 2500);
+          retryTimer = setTimeout(run, nextBackoffMs());
         }
       }
       void run();
@@ -221,7 +267,7 @@
     };
   }
 
-  // packages/console/web/console/main.mjs
+  // web/console/main.mjs
   var client = createOriginClient({ storageKey: "loomward_console_tab_token" });
   var theme = initThemeToggle();
   var root = document.getElementById("app");
@@ -246,6 +292,7 @@
     fencingData: null,
     fencingDraft: null,
     fencingLoading: false,
+    fencingError: "",
     fencingDryText: "",
     fencingDryResult: null,
     fencingDoctorResult: null,
@@ -278,6 +325,7 @@
     expandedKernelKeys: {},
     sseStatus: "idle",
     liveKernelEvents: [],
+    pendingBackgroundRender: false,
     error: "",
     notice: "",
     busy: false,
@@ -285,6 +333,126 @@
     stopSse: null,
     countdownTimer: null
   };
+  var pointerInteractionActive = false;
+  var deferredRenderTimer = null;
+  function clearDeferredRenderTimer() {
+    if (deferredRenderTimer !== null) {
+      clearTimeout(deferredRenderTimer);
+      deferredRenderTimer = null;
+    }
+  }
+  function isEditableControlFocused() {
+    const active = document.activeElement;
+    if (!active || !root || !root.contains(active)) return false;
+    const tag = active.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
+  }
+  function scheduleDeferredBackgroundRender() {
+    if (!state.pendingBackgroundRender || pointerInteractionActive) return;
+    clearDeferredRenderTimer();
+    deferredRenderTimer = setTimeout(() => {
+      deferredRenderTimer = null;
+      if (state.pendingBackgroundRender && !pointerInteractionActive && !isEditableControlFocused()) {
+        state.pendingBackgroundRender = false;
+        render();
+      }
+    }, 0);
+  }
+  function requestBackgroundRender() {
+    if (isEditableControlFocused() || pointerInteractionActive) {
+      state.pendingBackgroundRender = true;
+      return;
+    }
+    state.pendingBackgroundRender = false;
+    render();
+  }
+  function beginPointerInteraction() {
+    pointerInteractionActive = true;
+    clearDeferredRenderTimer();
+  }
+  function endPointerInteraction() {
+    if (!pointerInteractionActive) return;
+    pointerInteractionActive = false;
+    if (state.pendingBackgroundRender) {
+      scheduleDeferredBackgroundRender();
+    }
+  }
+  root?.addEventListener("pointerdown", beginPointerInteraction, true);
+  root?.addEventListener("mousedown", beginPointerInteraction, true);
+  window.addEventListener("pointerup", endPointerInteraction, true);
+  window.addEventListener("pointercancel", endPointerInteraction, true);
+  window.addEventListener("mouseup", endPointerInteraction, true);
+  window.addEventListener("blur", endPointerInteraction);
+  root?.addEventListener("focusout", () => {
+    if (!state.pendingBackgroundRender) return;
+    scheduleDeferredBackgroundRender();
+  });
+  function kernelEventKey(ev, fallbackIdx = 0) {
+    if (Number.isInteger(ev?.seq) && ev.seq > 0) return `seq:${ev.seq}`;
+    if (ev?.id) return `id:${ev.id}`;
+    return `evt:${ev?.time || ""}:${ev?.type || ""}:${fallbackIdx}`;
+  }
+  function mergeChannelEvents(incomingList) {
+    if (!Array.isArray(incomingList) || !incomingList.length) return;
+    const byKey = /* @__PURE__ */ new Map();
+    for (const ev of state.liveKernelEvents) {
+      if (!ev || typeof ev !== "object") continue;
+      byKey.set(kernelEventKey(ev), ev);
+    }
+    for (const ev of incomingList) {
+      if (!ev || typeof ev !== "object") continue;
+      byKey.set(kernelEventKey(ev), ev);
+    }
+    const merged = [...byKey.values()].sort((a, b) => {
+      const sa = Number.isInteger(a?.seq) ? a.seq : -1;
+      const sb = Number.isInteger(b?.seq) ? b.seq : -1;
+      if (sa !== sb) return sb - sa;
+      return String(b?.time || "").localeCompare(String(a?.time || ""));
+    });
+    state.liveKernelEvents = merged.slice(0, 80);
+    const aliveKeys = new Set(state.liveKernelEvents.map((ev, i) => kernelEventKey(ev, i)));
+    for (const key of Object.keys(state.expandedKernelKeys)) {
+      if (!aliveKeys.has(key)) delete state.expandedKernelKeys[key];
+    }
+  }
+  function buildFencingTextDraft(cfg = {}) {
+    return {
+      forbiddenPatternsText: (cfg.forbiddenPatterns || []).join("\n"),
+      secretRegexesText: (cfg.secretRegexes || []).join("\n"),
+      agentBranchPrefixesText: (cfg.agentBranchPrefixes || []).join("\n"),
+      expectedOwnersText: (cfg.expectedOwners || []).join(", "),
+      agentProviderEmailsText: (cfg.agentProviderEmails || []).join(", "),
+      agentSigningFingerprint: cfg.agentSigningFingerprint || "",
+      signingInstructions: cfg.signingInstructions || "",
+      exemptToolsText: (cfg.exemptTools || []).join(", "),
+      privateCacheTtlText: String(cfg.privateCacheTtl ?? 28800),
+      resolveBudgetText: String(cfg.resolveBudget ?? 30),
+      resignExempt: Boolean(cfg.resignExempt),
+      cnbApi: cfg.cnbApi || "https://api.cnb.cool"
+    };
+  }
+  function fencingDraftToPayload(rawDraft, baseConfig = {}) {
+    const src = rawDraft || buildFencingTextDraft(baseConfig);
+    const ttlRaw = String(src.privateCacheTtlText ?? "").trim();
+    const ttlNum = ttlRaw !== "" ? Number(ttlRaw) : NaN;
+    const budgetRaw = String(src.resolveBudgetText ?? "").trim();
+    const budgetNum = budgetRaw !== "" ? Number(budgetRaw) : NaN;
+    return {
+      ...baseConfig,
+      forbiddenPatterns: splitLinesList(src.forbiddenPatternsText),
+      secretRegexes: splitLinesList(src.secretRegexesText),
+      agentBranchPrefixes: splitLinesList(src.agentBranchPrefixesText),
+      expectedOwners: splitCommaOrLineList(src.expectedOwnersText),
+      agentProviderEmails: splitCommaOrLineList(src.agentProviderEmailsText),
+      agentSigningFingerprint: String(src.agentSigningFingerprint || "").trim(),
+      signingInstructions: String(src.signingInstructions || "").trim(),
+      exemptTools: splitCommaOrLineList(src.exemptToolsText),
+      privateCacheTtl: Number.isFinite(ttlNum) ? ttlNum : baseConfig.privateCacheTtl ?? 28800,
+      resolveBudget: Number.isFinite(budgetNum) ? budgetNum : baseConfig.resolveBudget ?? 30,
+      resignExempt: Boolean(src.resignExempt),
+      cnbApi: src.cnbApi || baseConfig.cnbApi || "https://api.cnb.cool"
+    };
+  }
   function setNotice(msg) {
     state.notice = msg || "";
     if (msg) state.error = "";
@@ -330,6 +498,15 @@
       node.textContent = `\u5269\u4F59 ${leftSec}s`;
       node.className = `lw-pill ${leftSec <= threshold ? "lw-pill-err" : "lw-pill-warn"}`;
     }
+    const progressNodes = root.querySelectorAll("progress[data-countdown-progress-expires]");
+    for (const bar of progressNodes) {
+      const exp = Date.parse(bar.getAttribute("data-countdown-progress-expires") || "");
+      if (!Number.isFinite(exp)) continue;
+      const maxSec = Number(bar.getAttribute("data-countdown-progress-max") || "300") || 300;
+      const leftSec = Math.max(0, Math.min(maxSec, Math.ceil((exp - Date.now()) / 1e3)));
+      bar.value = leftSec;
+      bar.classList.toggle("is-urgent", leftSec <= 30);
+    }
     const btns = root.querySelectorAll("[data-countdown-disable-expires]");
     for (const btn of btns) {
       const exp = Date.parse(btn.getAttribute("data-countdown-disable-expires") || "");
@@ -342,6 +519,7 @@
     stopLiveResources();
     state.stopSse = client.connectSse("/api/events", {
       onStatus(status) {
+        const prevStatus = state.sseStatus;
         state.sseStatus = status;
         if (status === "unauthorized") {
           stopLiveResources();
@@ -351,18 +529,20 @@
           state.reviewModal = null;
           void refreshAuthState().catch(() => {
           });
-        } else {
-          render();
+        } else if (status !== prevStatus) {
+          requestBackgroundRender();
         }
       },
       onEvent(name, payload) {
         if (name === "status") {
           state.snapshot = payload;
-          render();
+          if (Array.isArray(payload?.channelEvents)) {
+            mergeChannelEvents(payload.channelEvents);
+          }
+          requestBackgroundRender();
         } else if (name === "kernel") {
-          state.liveKernelEvents.unshift(payload);
-          if (state.liveKernelEvents.length > 40) state.liveKernelEvents.length = 40;
-          render();
+          mergeChannelEvents([payload]);
+          requestBackgroundRender();
         }
       }
     });
@@ -397,21 +577,26 @@
   }
   async function loadFencingConfig({ silent = false } = {}) {
     if (!state.auth?.authenticated) return null;
-    if (!silent) state.fencingLoading = true;
+    if (state.fencingLoading) return null;
+    state.fencingLoading = true;
+    state.fencingError = "";
     if (!silent) render();
     try {
       const res = await client.api("/api/fencing/config");
       state.fencingData = res;
       if (res?.config && !state.fencingDraft) {
-        state.fencingDraft = structuredClone(res.config);
+        state.fencingDraft = buildFencingTextDraft(res.config);
       }
       return res;
     } catch (err) {
-      if (!silent) setError(err?.message || "\u8BFB\u53D6 Agent \u9632\u6CC4\u6F0F\u56F4\u680F\u914D\u7F6E\u5931\u8D25");
+      const msg = err?.message || "\u8BFB\u53D6 Agent \u9632\u6CC4\u6F0F\u56F4\u680F\u914D\u7F6E\u5931\u8D25";
+      state.fencingError = msg;
+      if (!silent) setError(msg);
       return null;
     } finally {
       state.fencingLoading = false;
-      render();
+      if (silent) requestBackgroundRender();
+      else render();
     }
   }
   async function refreshAuthState() {
@@ -421,14 +606,20 @@
       const [snap, secRes, fenceRes] = await Promise.all([
         client.api("/api/status"),
         client.api("/api/plugin-secrets/meta").catch(() => null),
-        client.api("/api/fencing/config").catch(() => null)
+        client.api("/api/fencing/config").catch((err) => ({ _loadError: err?.message || "\u8BFB\u53D6 Agent \u9632\u6CC4\u6F0F\u56F4\u680F\u914D\u7F6E\u5931\u8D25" }))
       ]);
       state.snapshot = snap;
-      state.liveKernelEvents = Array.isArray(snap?.channelEvents) ? [...snap.channelEvents].reverse() : [];
+      state.liveKernelEvents = [];
+      if (Array.isArray(snap?.channelEvents)) {
+        mergeChannelEvents(snap.channelEvents);
+      }
       if (Array.isArray(secRes?.units)) state.pluginSecretUnits = secRes.units;
       if (fenceRes?.config) {
         state.fencingData = fenceRes;
-        if (!state.fencingDraft) state.fencingDraft = structuredClone(fenceRes.config);
+        state.fencingError = "";
+        if (!state.fencingDraft) state.fencingDraft = buildFencingTextDraft(fenceRes.config);
+      } else if (fenceRes?._loadError) {
+        state.fencingError = fenceRes._loadError;
       }
       startLiveStream();
     } else {
@@ -436,6 +627,7 @@
       state.snapshot = null;
       state.fencingData = null;
       state.fencingDraft = null;
+      state.fencingError = "";
       state.fencingDryResult = null;
       state.fencingDoctorResult = null;
       state.fencingRefreshResult = null;
@@ -1200,6 +1392,11 @@
         time ? el("time", { datetime: event.time, title: date.toLocaleString(), text: date.toLocaleTimeString("zh-CN", { hour12: false }) }) : null
       ]);
     });
+    const antileakCacheStatus = snap?.antileak?.status || state.fencingData?.cache?.status || null;
+    const antileakMounted = snap?.antileak?.mounted;
+    const cacheLabelMap = { fresh: "\u7F13\u5B58\u5C31\u7EEA", stale: "\u7F13\u5B58\u8FC7\u671F", corrupt: "\u7F13\u5B58\u635F\u574F", error: "\u7F13\u5B58\u5F02\u5E38", missing: "\u672A\u521D\u59CB\u5316" };
+    const antileakFlowValue = antileakCacheStatus ? `${antileakMounted === true ? "\u5DF2\u6302\u8F7D" : antileakMounted === false ? "\u672A\u6302\u8F7D" : "\u56F4\u680F"} \xB7 ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}` : "\u67E5\u770B\u7B56\u7565";
+    const standaloneWebui = kernel?.connected === false && (!Array.isArray(roots) || roots.length === 0) && (!Array.isArray(units) || units.length === 0);
     const topology = el("section", { class: "lw-board-panel lw-map-panel" }, [
       el("div", { class: "lw-board-heading" }, [
         el("h2", { text: "\u8FD0\u884C\u62D3\u6251" }),
@@ -1226,8 +1423,8 @@
         el("div", { class: "lw-flow-hub" }, [makeIcon("shield"), el("strong", { text: "LoomWard \u5BBF\u4E3B" })]),
         el("div", { class: "lw-flow-branches" }, [
           flowNode("sandbox", "Docker \u6C99\u7BB1", mount, "terminal", "capabilities"),
-          flowNode("fencing", "\u5B89\u5168\u56F4\u680F", snap?.antileak?.status || "\u67E5\u770B\u7B56\u7565", "shieldCheck", "fencing"),
-          flowNode("extensions", "\u8FDB\u7A0B\u5916\u6269\u5C55", units ? units.length + " \u4E2A\u5355\u5143" : unknown, "layers", "panels")
+          flowNode("fencing", "\u5B89\u5168\u56F4\u680F", antileakFlowValue, "shieldCheck", "fencing"),
+          flowNode("extensions", "\u8FDB\u7A0B\u5916\u6269\u5C55", standaloneWebui ? "\u72EC\u7ACB WebUI" : units ? units.length + " \u4E2A\u5355\u5143" : unknown, "layers", "panels")
         ])
       ])
     ]);
@@ -1264,11 +1461,12 @@
         el("section", { class: "lw-board-panel" }, [
           sectionBar("\u6269\u5C55\u4E0E\u51ED\u636E", "\u7BA1\u7406\u5BC6\u94A5", "secrets"),
           el("dl", { class: "lw-board-facts" }, [
-            fact("\u6839\u63D2\u4EF6", unitNames(roots)),
-            fact("\u8FDB\u7A0B\u5916\u5355\u5143", unitNames(units)),
+            fact("\u6839\u63D2\u4EF6", standaloneWebui ? "\u672A\u63A5\u5165\u5185\u6838 IPC" : unitNames(roots)),
+            fact("\u8FDB\u7A0B\u5916\u5355\u5143", standaloneWebui ? "\u72EC\u7ACB webui \u6A21\u5F0F" : unitNames(units)),
             fact("\u58F0\u660E\u5F0F\u9762\u677F", snap.panels?.length ?? unknown),
             fact("\u53EA\u5199\u5BC6\u94A5", state.pluginSecretUnits == null ? unknown : state.pluginSecretUnits.reduce((n, unit) => n + (unit.keys?.length || 0), 0))
-          ])
+          ]),
+          standaloneWebui ? el("div", { class: "lw-doc-callout is-info lw-mt-8", text: "\u5F53\u524D\u4E3A\u72EC\u7ACB webui \u6A21\u5F0F\uFF08\u672A\u8FDE\u63A5\u5BBF\u4E3B\u5185\u6838 IPC\uFF09\uFF0C\u4EC5\u8BFB\u53D6\u72B6\u6001\u76EE\u5F55\u5FEB\u7167\uFF1B\u5BA1\u6279\u3001\u80FD\u529B\u5F00\u5173\u4E0E\u9632\u6CC4\u6F0F\u7B56\u7565\u53EF\u6B63\u5E38\u64CD\u4F5C\uFF0C\u5B9E\u65F6\u5185\u6838\u5355\u5143\u4E0E\u6269\u5C55\u9762\u677F\u9700\u7531\u96C6\u6210\u5B88\u62A4\u8FDB\u7A0B\u63D0\u4F9B\u3002" }) : null
         ])
       ])
     ]);
@@ -1326,7 +1524,7 @@
     ]);
     const queueContent = items.length ? el("div", { class: "lw-setting-list" }, items.map((item) => {
       const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1e3));
-      const pct = Math.max(0, Math.min(100, Math.round(leftSec / 300 * 100)));
+      const clampedSec = Math.max(0, Math.min(300, leftSec));
       const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith("mcp__"));
       return el("div", { class: "lw-approval-row" }, [
         el("div", { class: "lw-approval-main" }, [
@@ -1342,9 +1540,14 @@
             })
           ]),
           el("div", { class: "lw-muted lw-mono", text: `client=${item.clientId || "unknown"} \xB7 ${item.alreadyApproved ? "\u5DF2\u7B7E\u53D1\u5355\u6B21\u8BB8\u53EF\uFF08\u7B49\u5F85\u8FDE\u63A5\u5668\u6D88\u8D39\uFF09" : "\u7B49\u5F85\u70B9\u51FB\u590D\u6838\u5B8C\u6574\u672A\u8131\u654F\u53C2\u6570"}` }),
-          el("div", { class: "lw-progress-track", style: "max-width:320px" }, [
-            el("div", { class: "lw-progress-bar", style: `width:${pct}%` })
-          ])
+          el("progress", {
+            class: `lw-approval-progress ${leftSec <= 30 ? "is-urgent" : ""}`,
+            max: "300",
+            value: String(clampedSec),
+            "data-countdown-progress-expires": item.expiresAt,
+            "data-countdown-progress-max": "300",
+            "aria-label": `\u8BF7\u6C42 #${item.idShort} \u5269\u4F59\u6709\u6548\u65F6\u95F4`
+          })
         ]),
         el("div", { class: "lw-btn-group" }, [
           item.approvable ? makeIconButton({
@@ -1437,7 +1640,7 @@
       text: label,
       iconName,
       className: `lw-btn lw-btn-sm ${danger ? "lw-btn-danger" : ""}`,
-      disabled: state.busy,
+      disabled: state.busy || Boolean(state.auth?.previewMode),
       onClick: () => runMutation(async () => {
         const res = await client.api("/api/service", { method: "POST", body: { action } });
         if (res.snapshot) state.snapshot = res.snapshot;
@@ -1588,7 +1791,7 @@
           ]),
           el("div", { class: "lw-tool-chip-block" }, [
             el("div", { class: "lw-tool-chip-head" }, [
-              el("div", { class: "lw-stack-md", style: "gap:2px" }, [
+              el("div", { class: "lw-stack-2xs" }, [
                 el("strong", { text: "\u5355\u5DE5\u5177\u72EC\u7ACB\u5F00\u5173\u77E9\u9635\uFF08\u5185\u7F6E\u6C99\u7BB1 + \u7B2C\u4E09\u65B9 MCP\uFF09" }),
                 el("span", { class: "lw-muted", text: "\u70B9\u51FB\u5DE6\u4FA7\u5DE5\u5177\u540D\u76F4\u8FBE API \u63A5\u53E3\u5DE5\u4F5C\u53F0\u67E5\u770B\u5951\u7EA6\uFF1B\u53F3\u4FA7\u62E8\u7247\u53EF\u9010\u9879\u5355\u72EC\u505C\u7528\u6216\u6062\u590D\u5355\u4E2A MCP \u5DE5\u5177\u3002" })
               ]),
@@ -1645,7 +1848,7 @@
           ]),
           makeField("\u4F1A\u8BDD\u6301\u4E45\u5316\u7B56\u7565", makeSegmentedChoice({
             value: persistence,
-            disabled: state.busy,
+            disabled: state.busy || Boolean(state.auth?.previewMode),
             options: [
               { value: "tab", label: "\u6807\u7B7E\u9875\u9694\u79BB\uFF08\u63A8\u8350\uFF09", icon: "shieldCheck" },
               { value: "browser", label: "\u540C\u6D4F\u89C8\u5668\u590D\u7528\u4F1A\u8BDD", icon: "globe" }
@@ -1655,9 +1858,14 @@
               if (res.authState) state.auth = res.authState;
               if (res.snapshot) state.snapshot = res.snapshot;
               if (nextMode === "tab") startLiveStream();
-              setNotice(nextMode === "tab" ? "\u5DF2\u542F\u7528\u6807\u7B7E\u9875\u9694\u79BB\u8BA4\u8BC1\u5E76\u8F6E\u6362\u4EE4\u724C\u3002" : "\u5DF2\u5207\u6362\u4E3A\u6D4F\u89C8\u5668\u4F1A\u8BDD\u6A21\u5F0F\u3002");
+              setNotice(nextMode === "tab" ? "\u5DF2\u542F\u7528\u6807\u7B7E\u9875\u9694\u79BB\u8BA4\u8BC1\u5E76\u8F6E\u6362\u4EE4\u724C\u3002" : "\u5DF2\u5207\u6362\u4E3A\u6D4F\u89C8\u5668\u4F1A\u8BDD\u6A21\u5F0F\uFF08\u6CE8\u610F\uFF1A\u540C\u6D4F\u89C8\u5668\u56DE\u73AF\u7AEF\u53E3\u5171\u4EAB Cookie\uFF09\u3002");
             })
           })),
+          persistence === "browser" ? el("div", {
+            class: "lw-doc-callout is-warn",
+            text: "\u5B89\u5168\u63D0\u793A\uFF1A\u6D4F\u89C8\u5668 Cookie \u4E0D\u533A\u5206\u56DE\u73AF\u7AEF\u53E3\uFF08127.0.0.1 \u7684\u5176\u4ED6\u672C\u5730\u670D\u52A1\u4E0E\u540C\u6D4F\u89C8\u5668\u591A\u6807\u7B7E\u9875\u5171\u4EAB\u5DF2\u89E3\u9501 Cookie\uFF0C\u4E14\u505C\u7528 X-LoomWard-Tab-Auth \u9694\u79BB\uFF09\uFF1B\u82E5\u672C\u673A\u8FD0\u884C\u5176\u4ED6\u5F00\u53D1\u670D\u52A1\uFF0C\u8BF7\u4F7F\u7528\u300C\u6807\u7B7E\u9875\u9694\u79BB\u300D\u3002"
+          }) : null,
+          state.auth?.previewMode ? el("div", { class: "lw-doc-callout is-info", text: "\u672C\u5730\u9884\u89C8\u6A21\u5F0F\u5DF2\u7981\u7528\u5BBF\u4E3B\u5B88\u62A4\u8FDB\u7A0B\u542F\u505C\u63A7\u5236\uFF08/api/service \u8FD4\u56DE 403 PREVIEW_DISABLED\uFF09\u3002" }) : null,
           el("div", { class: "lw-btn-group" }, [
             serviceBtn("\u542F\u52A8\u8FDE\u63A5\u5668", "start", "play"),
             serviceBtn("\u91CD\u542F\u8FDE\u63A5\u5668", "restart", "refresh"),
@@ -1759,7 +1967,27 @@
           el("span", { class: "lw-switch-sub", text: `KernelGuard caller \u9501\u5B9A\uFF1A\u4EC5 ${u.unitId} \u8FDB\u7A0B\u5916\u5DE5\u4F5C\u5355\u5143\u53EF\u89C1` })
         ])
       ]),
-      el("div", { class: "lw-row" }, u.keys && u.keys.length ? u.keys.map((k) => el("span", { class: "lw-pill lw-pill-ok lw-mono", text: k })) : [el("span", { class: "lw-muted", text: "\u65E0\u5DF2\u914D\u7F6E\u5BC6\u94A5" })])
+      el("div", { class: "lw-row" }, u.keys && u.keys.length ? u.keys.map((k) => el("span", { class: "lw-secret-key-chip" }, [
+        el("span", { class: "lw-mono", text: k }),
+        el("button", {
+          type: "button",
+          class: "lw-secret-del-btn",
+          disabled: state.busy,
+          title: `\u5220\u9664\u5BC6\u94A5 ${u.unitId}#${k}`,
+          "aria-label": `\u5220\u9664\u5BC6\u94A5 ${u.unitId}#${k}`,
+          "data-delete-secret": `${u.unitId}:${k}`,
+          text: "\u5220\u9664",
+          onClick: () => runMutation(async () => {
+            await client.api("/api/plugin-secrets/delete", {
+              method: "POST",
+              body: { unitId: u.unitId, key: k }
+            });
+            const metaRes = await client.api("/api/plugin-secrets/meta").catch(() => null);
+            if (Array.isArray(metaRes?.units)) state.pluginSecretUnits = metaRes.units;
+            setNotice(`\u5DF2\u5220\u9664\u63D2\u4EF6\u5BC6\u94A5 ${u.unitId}#${k}\u3002`);
+          })
+        })
+      ])) : [el("span", { class: "lw-muted", text: "\u65E0\u5DF2\u914D\u7F6E\u5BC6\u94A5" })])
     ]));
     const isolationSvg = svgEl("svg", {
       viewBox: "0 0 356 266",
@@ -1838,6 +2066,9 @@
                 const unitId = state.draftSecret.unitId.trim();
                 const key = state.draftSecret.key.trim();
                 const val = state.draftSecret.value;
+                if (!unitId) throw new Error("\u8BF7\u5148\u586B\u5199\u6269\u5C55\u5355\u5143 ID\u3002");
+                if (!key) throw new Error("\u8BF7\u5148\u586B\u5199\u73AF\u5883\u53D8\u91CF / \u5BC6\u94A5\u952E\u540D\u3002");
+                if (!val || !val.trim()) throw new Error("\u5BC6\u94A5\u503C\u4E0D\u80FD\u4E3A\u7A7A\uFF1B\u5982\u9700\u79FB\u9664\u5DF2\u6709\u952E\uFF0C\u8BF7\u70B9\u51FB\u4E0B\u65B9\u5BF9\u5E94\u952E\u7684\u300C\u5220\u9664\u300D\u6309\u94AE\u3002");
                 state.draftSecret.value = "";
                 const res = await savePluginSecretsAndRefresh(unitId, { [key]: val });
                 state.draftSecret.key = "";
@@ -1854,7 +2085,7 @@
             ]),
             el("span", { class: "lw-pill lw-pill-info", text: `${units.length} \u4E2A\u547D\u540D\u7A7A\u95F4` })
           ]),
-          unitRows.length ? el("div", { class: "lw-setting-list" }, unitRows) : el("div", { class: "lw-doc-callout", text: "\u5C1A\u672A\u5199\u5165\u4EFB\u4F55\u6269\u5C55\u5355\u5143\u5BC6\u94A5\u3002\u53EF\u4F7F\u7528\u4E0A\u65B9\u6A21\u677F\u5FEB\u901F\u586B\u5165\u3002" })
+          unitRows.length ? el("div", { class: "lw-setting-list" }, unitRows) : el("div", { class: "lw-doc-callout", text: "\u5C1A\u672A\u5199\u5165\u4EFB\u4F55\u6269\u5C55\u5355\u5143\u5BC6\u94A5\u3002\u8BF7\u5728\u4E0A\u65B9\u586B\u5199\u6269\u5C55\u5355\u5143 ID\u3001\u952E\u540D\u4E0E\u53EA\u5199\u5BC6\u94A5\u503C\u540E\u4FDD\u5B58\u3002" })
         ])
       ]),
       el("aside", { class: "lw-doc-aside" }, [
@@ -1948,6 +2179,7 @@
   }
   function renderPanelsPage() {
     const panels = state.snapshot?.panels || [];
+    const standaloneWebui = state.snapshot?.kernel?.connected === false;
     return el("div", { class: "lw-stack-md" }, [
       makePageHeader("\u6269\u5C55\u9762\u677F", "\u67E5\u770B\u5DF2\u5B89\u88C5\u63D2\u4EF6\u63D0\u4F9B\u7684\u9762\u677F\u548C\u64CD\u4F5C\u3002"),
       makeStatStrip([
@@ -1956,7 +2188,10 @@
         { icon: "globe", label: "\u5916\u90E8\u94FE\u63A5\u7B56\u7565", value: "\u4EC5\u5B89\u5168\u534F\u8BAE\u767D\u540D\u5355" },
         { icon: "cpu", label: "\u6E32\u67D3\u673A\u5236", value: "\u7EAF JSON \u6570\u636E\u8D26\u672C" }
       ]),
-      panels.length ? el("div", { class: "lw-stack-md" }, panels.map(renderPanelCard)) : el("div", { class: "lw-doc-callout", text: "\u5F53\u524D\u672A\u6302\u8F7D\u6CE8\u518C\u6269\u5C55\u9762\u677F\u7684\u63D2\u4EF6\u3002\u4EFB\u4F55\u5B9E\u73B0 console:panel@1 \u5951\u7EA6\u7684\u8FDB\u7A0B\u5916\u63D2\u4EF6\u5747\u4F1A\u5728\u6B64\u81EA\u52A8\u53EA\u8BFB\u5448\u73B0\u3002" })
+      panels.length ? el("div", { class: "lw-stack-md" }, panels.map(renderPanelCard)) : el("div", {
+        class: `lw-doc-callout ${standaloneWebui ? "is-info" : ""}`,
+        text: standaloneWebui ? "\u5F53\u524D\u4EE5\u72EC\u7ACB webui \u8FDB\u7A0B\u8FD0\u884C\u4E14\u672A\u8FDE\u63A5\u5BBF\u4E3B\u5185\u6838 IPC\uFF0C\u6682\u65E0\u6CD5\u8BFB\u53D6\u8FD0\u884C\u4E2D\u63D2\u4EF6\u6CE8\u518C\u7684\u58F0\u660E\u5F0F\u9762\u677F\uFF1B\u8BF7\u901A\u8FC7\u4E3B\u5B88\u62A4\u8FDB\u7A0B\u542F\u52A8\u63A7\u5236\u53F0\u4EE5\u67E5\u770B\u6269\u5C55\u9762\u677F\u3002" : "\u5F53\u524D\u672A\u6302\u8F7D\u6CE8\u518C\u6269\u5C55\u9762\u677F\u7684\u63D2\u4EF6\u3002\u4EFB\u4F55\u5B9E\u73B0 console:panel@1 \u5951\u7EA6\u7684\u8FDB\u7A0B\u5916\u63D2\u4EF6\u5747\u4F1A\u5728\u6B64\u81EA\u52A8\u53EA\u8BFB\u5448\u73B0\u3002"
+      })
     ]);
   }
   var AUDIT_META_LABELS = [
@@ -2022,7 +2257,7 @@
         el("span", { class: "lw-trace-v", text: v })
       ]))),
       el("div", { class: "lw-row lw-between" }, [
-        el("strong", { style: "font-size:12px", text: "\u8131\u654F Transport / \u5BA1\u8BA1 JSON \u4FE1\u5C01" }),
+        el("strong", { class: "lw-detail-heading", text: "\u8131\u654F Transport / \u5BA1\u8BA1 JSON \u4FE1\u5C01" }),
         makeIconButton({
           text: "\u590D\u5236 Transport JSON",
           iconName: "copy",
@@ -2063,7 +2298,7 @@
         "data-audit-row": evKey,
         onClick: () => toggleExpandAudit(evKey)
       }, [
-        el("td", { style: "width:32px;padding-right:4px" }, [
+        el("td", { class: "lw-audit-expand-cell" }, [
           el("button", {
             type: "button",
             class: `lw-chevron-btn ${isOpen ? "is-open" : ""}`,
@@ -2088,15 +2323,14 @@
     });
     const channelRows = [];
     visibleKernel.forEach((ev, idx) => {
-      const kKey = ev.id || `${ev.seq ?? idx}:${ev.time || ""}:${ev.type || ""}`;
+      const kKey = kernelEventKey(ev, idx);
       const isOpen = Boolean(state.expandedKernelKeys[kKey]);
-      const kernelJsonText = JSON.stringify(ev, null, 2);
       channelRows.push(el("tr", {
         class: `lw-audit-row ${isOpen ? "is-open" : ""}`,
         "data-kernel-row": String(kKey),
         onClick: () => toggleExpandKernel(String(kKey))
       }, [
-        el("td", { style: "width:32px;padding-right:4px" }, [
+        el("td", { class: "lw-audit-expand-cell" }, [
           el("button", {
             type: "button",
             class: `lw-chevron-btn ${isOpen ? "is-open" : ""}`,
@@ -2113,11 +2347,12 @@
         el("td", {}, [el("div", { class: "lw-meta-chips" }, formatMetaChips(ev.meta))])
       ]));
       if (isOpen) {
+        const kernelJsonText = JSON.stringify(ev, null, 2);
         channelRows.push(el("tr", { class: "lw-audit-detail-row" }, [
           el("td", { colSpan: "4" }, [
             el("div", { class: "lw-audit-detail-box" }, [
               el("div", { class: "lw-row lw-between" }, [
-                el("strong", { style: "font-size:12px", text: "control.sock \u4E8B\u4EF6\u539F\u59CB\u8131\u654F JSON" }),
+                el("strong", { class: "lw-detail-heading", text: "control.sock \u4E8B\u4EF6\u539F\u59CB\u8131\u654F JSON" }),
                 makeIconButton({
                   text: "\u590D\u5236 JSON",
                   iconName: "copy",
@@ -2187,7 +2422,7 @@
         visibleAudit.length ? el("div", { class: "lw-table-wrap" }, [
           el("table", { class: "lw-table" }, [
             el("thead", {}, [el("tr", {}, [
-              el("th", { style: "width:32px", "aria-label": "\u5C55\u5F00" }),
+              el("th", { class: "lw-audit-expand-col", "aria-label": "\u5C55\u5F00" }),
               el("th", { text: "\u65F6\u95F4" }),
               el("th", { text: "\u72B6\u6001" }),
               el("th", { text: "\u5DE5\u5177 / \u4E8B\u4EF6" }),
@@ -2211,7 +2446,7 @@
               disabled: visibleKernel.length === 0,
               onClick: () => {
                 visibleKernel.forEach((ev, idx) => {
-                  state.expandedKernelKeys[String(ev.id || `${ev.seq ?? idx}:${ev.time || ""}:${ev.type || ""}`)] = true;
+                  state.expandedKernelKeys[kernelEventKey(ev, idx)] = true;
                 });
                 render();
               }
@@ -2232,7 +2467,7 @@
         visibleKernel.length ? el("div", { class: "lw-table-wrap" }, [
           el("table", { class: "lw-table" }, [
             el("thead", {}, [el("tr", {}, [
-              el("th", { style: "width:32px", "aria-label": "\u5C55\u5F00" }),
+              el("th", { class: "lw-audit-expand-col", "aria-label": "\u5C55\u5F00" }),
               el("th", { text: "\u65F6\u95F4" }),
               el("th", { text: "\u4E8B\u4EF6\u7C7B\u578B" }),
               el("th", { text: "\u7ED3\u6784\u5316\u5143\u6570\u636E\u5B57\u6BB5" })
@@ -2403,8 +2638,7 @@
         const area = document.createElement("textarea");
         area.value = text;
         area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.left = "-9999px";
+        area.className = "lw-sr-clipboard";
         document.body.append(area);
         area.select();
         document.execCommand("copy");
@@ -2415,7 +2649,7 @@
       setTimeout(() => {
         if (state.copiedTarget === targetKey) {
           state.copiedTarget = "";
-          render();
+          requestBackgroundRender();
         }
       }, 1800);
     } catch {
@@ -2464,48 +2698,11 @@
     if (!q) return byGroup;
     return byGroup.filter((t) => String(t.name || "").toLowerCase().includes(q) || String(t.title || "").toLowerCase().includes(q) || String(t.description || "").toLowerCase().includes(q));
   }
-  function renderToolsPage() {
-    const allTools = state.snapshot?.capabilities?.effectiveTools || [];
-    const externalCount = allTools.filter((t) => t.external).length;
-    const sandboxCount = allTools.length - externalCount;
-    const enabledCount = allTools.filter((t) => t.enabled).length;
-    const mode = state.toolCatalogMode === "http" ? "http" : "mcp";
-    const searchInput = el("input", {
-      type: "search",
-      class: "lw-input",
-      value: state.toolSearch || "",
-      placeholder: mode === "mcp" ? "\u68C0\u7D22\u5DE5\u5177\u540D / \u6807\u9898 / \u53C2\u6570..." : "\u68C0\u7D22 HTTP \u8DEF\u5F84 / \u80FD\u529B / \u8BF4\u660E...",
-      onInput: (e) => {
-        state.toolSearch = e.target.value;
-        render();
-      }
-    });
-    let leftItemsNode;
-    let rightDetailNode;
-    let groupChipsNode;
+  var HTTP_CONTRACT_GROUPS = ["all", "\u603B\u89C8\u4E0E\u72B6\u6001", "\u5B89\u5168\u7B56\u7565", "Agent \u56F4\u680F", "\u7B2C\u4E09\u65B9 MCP", "\u672C\u673A\u5BA1\u6279"];
+  function buildToolsCatalogListNodes(mode, allTools) {
     if (mode === "mcp") {
       const visibleTools = getFilteredToolsList(allTools);
       const activeTool = visibleTools.find((t) => t.name === state.selectedToolName) || visibleTools[0] || allTools.find((t) => t.name === state.selectedToolName) || allTools[0];
-      if (activeTool && state.selectedToolName !== activeTool.name) {
-        state.selectedToolName = activeTool.name;
-      }
-      const chipDefs = [
-        ["all", "\u5168\u90E8"],
-        ["context", "\u4E0A\u4E0B\u6587"],
-        ["fileRead", "\u6587\u4EF6\u8BFB"],
-        ["fileWrite", "\u6587\u4EF6\u5199"],
-        ["exec", "\u547D\u4EE4"],
-        ["mcp", "\u5916\u90E8 MCP"]
-      ];
-      groupChipsNode = el("div", { class: "lw-apifox-chip-row" }, chipDefs.map(([val, label]) => el("button", {
-        type: "button",
-        class: `lw-apifox-chip ${state.toolFilter === val ? "is-active" : ""}`,
-        text: label,
-        onClick: () => {
-          state.toolFilter = val;
-          render();
-        }
-      })));
       const groupTitles = {
         context: "\u5DE5\u4F5C\u533A\u4E0E\u8FD0\u884C\u4E0A\u4E0B\u6587",
         fileRead: "\u53EA\u8BFB\u6587\u4EF6\u7CFB\u7EDF (Docker :ro)",
@@ -2543,7 +2740,91 @@
           ]));
         }
       }
-      leftItemsNode = catalogRows.length ? catalogRows : [el("div", { class: "lw-muted", style: "padding:14px", text: "\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u65E0\u5339\u914D\u5DE5\u5177\u63A5\u53E3\u3002" })];
+      return catalogRows.length ? catalogRows : [el("div", { class: "lw-muted lw-pad-14", text: "\u5F53\u524D\u7B5B\u9009\u6761\u4EF6\u4E0B\u65E0\u5339\u914D\u5DE5\u5177\u63A5\u53E3\u3002" })];
+    }
+    const q = (state.toolSearch || "").trim().toLowerCase();
+    const visibleHttp = CONSOLE_HTTP_CONTRACTS.filter((ep) => {
+      if (state.toolFilter !== "all" && HTTP_CONTRACT_GROUPS.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
+      if (!q) return true;
+      return ep.path.toLowerCase().includes(q) || ep.title.toLowerCase().includes(q) || ep.summary.toLowerCase().includes(q);
+    });
+    const activeEp = visibleHttp.find((ep) => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
+    const grouped = /* @__PURE__ */ new Map();
+    for (const ep of visibleHttp) {
+      if (!grouped.has(ep.group)) grouped.set(ep.group, []);
+      grouped.get(ep.group).push(ep);
+    }
+    const list = [];
+    for (const [grp, eps] of grouped.entries()) {
+      list.push(el("div", { class: "lw-apifox-group-label", text: grp }));
+      for (const ep of eps) {
+        list.push(el("button", {
+          type: "button",
+          class: `lw-apifox-item ${activeEp && activeEp.id === ep.id ? "is-active" : ""}`,
+          "data-apifox-item": ep.id,
+          onClick: () => {
+            state.selectedHttpId = ep.id;
+            state.toolHttpTryResult = null;
+            render();
+          }
+        }, [
+          el("span", { class: `lw-method-pill ${methodBadgeClass(ep.method)}`, text: ep.method }),
+          el("span", { class: "lw-apifox-item-text" }, [
+            el("span", { class: "lw-apifox-item-name", text: ep.path }),
+            el("span", { class: "lw-apifox-item-sub", text: ep.title })
+          ])
+        ]));
+      }
+    }
+    return list.length ? list : [el("div", { class: "lw-muted lw-pad-14", text: "\u65E0\u5339\u914D\u63A7\u5236\u9762\u7AEF\u70B9\u3002" })];
+  }
+  function renderToolsPage() {
+    const allTools = state.snapshot?.capabilities?.effectiveTools || [];
+    const externalCount = allTools.filter((t) => t.external).length;
+    const sandboxCount = allTools.length - externalCount;
+    const enabledCount = allTools.filter((t) => t.enabled).length;
+    const mode = state.toolCatalogMode === "http" ? "http" : "mcp";
+    const searchInput = el("input", {
+      type: "search",
+      class: "lw-input",
+      value: state.toolSearch || "",
+      placeholder: mode === "mcp" ? "\u68C0\u7D22\u5DE5\u5177\u540D / \u6807\u9898 / \u53C2\u6570..." : "\u68C0\u7D22 HTTP \u8DEF\u5F84 / \u80FD\u529B / \u8BF4\u660E...",
+      onInput: (e) => {
+        state.toolSearch = e.target.value;
+        const listContainer = root.querySelector("[data-apifox-list]");
+        if (listContainer) {
+          clearNode(listContainer);
+          listContainer.append(...buildToolsCatalogListNodes(mode, allTools));
+        }
+      }
+    });
+    let leftItemsNode = buildToolsCatalogListNodes(mode, allTools);
+    let rightDetailNode;
+    let groupChipsNode;
+    if (mode === "mcp") {
+      const visibleTools = getFilteredToolsList(allTools);
+      const activeTool = visibleTools.find((t) => t.name === state.selectedToolName) || visibleTools[0] || allTools.find((t) => t.name === state.selectedToolName) || allTools[0];
+      if (activeTool && state.selectedToolName !== activeTool.name) {
+        state.selectedToolName = activeTool.name;
+      }
+      const chipDefs = [
+        ["all", "\u5168\u90E8"],
+        ["context", "\u4E0A\u4E0B\u6587"],
+        ["fileRead", "\u6587\u4EF6\u8BFB"],
+        ["fileWrite", "\u6587\u4EF6\u5199"],
+        ["exec", "\u547D\u4EE4"],
+        ["execControl", "\u547D\u4EE4\u63A7\u5236"],
+        ["mcp", "\u5916\u90E8 MCP"]
+      ];
+      groupChipsNode = el("div", { class: "lw-apifox-chip-row" }, chipDefs.map(([val, label]) => el("button", {
+        type: "button",
+        class: `lw-apifox-chip ${state.toolFilter === val ? "is-active" : ""}`,
+        text: label,
+        onClick: () => {
+          state.toolFilter = val;
+          render();
+        }
+      })));
       if (!activeTool) {
         rightDetailNode = el("div", { class: "lw-doc-callout", text: "\u6682\u672A\u53D1\u73B0\u53EF\u7528\u5DE5\u5177\u5951\u7EA6\uFF1B\u8BF7\u5728\u300C\u80FD\u529B\u5F00\u5173\u4E0E\u670D\u52A1\u300D\u786E\u8BA4\u5BB9\u5668\u5C31\u7EEA\uFF0C\u6216\u5728\u300CAgent \u5B89\u5168\u56F4\u680F -> \u7B2C\u4E09\u65B9 MCP\u300D\u63A5\u5165\u65B0\u670D\u52A1\u3002" });
       } else {
@@ -2566,11 +2847,13 @@
         const parentOn = isToolParentEnabled(state.snapshot, activeTool);
         const stats = activeTool.stats || {};
         const totalCalls = stats.totalCalls || 0;
+        const successCalls = stats.successCount || 0;
         const blockedCalls = stats.blockedCount || 0;
-        const blockPct = totalCalls > 0 ? Math.min(100, Math.round(blockedCalls / totalCalls * 100)) : 0;
+        const totalAttempts = totalCalls + blockedCalls;
+        const blockPct = totalAttempts > 0 ? Math.min(100, Math.round(blockedCalls / totalAttempts * 100)) : 0;
         const paramEditorNodes = (activeTool.parameters || []).length ? activeTool.parameters.map((p) => {
           const val = argsDraft[p.name] ?? "";
-          const labelNode = el("span", { class: "lw-row lw-between", style: "width:100%" }, [
+          const labelNode = el("span", { class: "lw-row lw-between lw-w-full" }, [
             el("span", {}, [
               el("code", { class: "lw-tag-inline", text: p.name }),
               el("span", { text: " " }),
@@ -2628,7 +2911,7 @@
                 className: "lw-btn lw-btn-sm",
                 onClick: () => void copyTextToClipboard(activeTool.name, activeTool.name)
               }),
-              el("label", { class: "lw-row", style: "cursor:pointer" }, [
+              el("label", { class: "lw-row lw-clickable" }, [
                 el("span", {
                   class: `lw-pill ${activeTool.enabled ? "lw-pill-ok" : "lw-pill-err"}`,
                   text: getSingleToolStatusLabel(state.snapshot, activeTool)
@@ -2652,7 +2935,7 @@
               ])
             ])
           ]),
-          el("div", { class: "lw-stack-md", style: "gap:8px" }, [
+          el("div", { class: "lw-stack-md lw-gap-8" }, [
             el("h3", { text: `${activeTool.title || activeTool.name}` }),
             el("p", { class: "lw-muted", text: activeTool.description || "\u65E0\u9644\u52A0\u63CF\u8FF0" }),
             !activeTool.enabled && activeTool.disabledReason ? el("div", { class: "lw-doc-callout is-warn", text: `\u5F53\u524D\u4E0D\u53EF\u7528\u539F\u56E0\uFF1A${activeTool.disabledReason}` }) : null,
@@ -2675,7 +2958,7 @@
             el("div", { class: "lw-section-head" }, [
               el("div", {}, [
                 el("h3", { text: "\u5728\u7EBF\u53C2\u6570\u6784\u5EFA\u4E0E JSON-RPC 2.0 \u8D1F\u8F7D\u8C03\u8BD5" }),
-                el("p", { text: "\u5B9E\u65F6\u4FEE\u6539\u53C2\u6570\u81EA\u52A8\u7EC4\u88C5 tools/call \u8BF7\u6C42\u4F53\uFF1B\u6240\u6709\u771F\u5B9E\u6267\u884C\u987B\u7ECF\u7531 OAuth \u4E2D\u7EE7 \u2192 R1\u2013R7/LLM \u62A4\u680F \u2192 \u672C\u673A\u9010\u53C2\u6279\u51C6\u3002" })
+                el("p", { text: "\u5B9E\u65F6\u4FEE\u6539\u53C2\u6570\u81EA\u52A8\u7EC4\u88C5 tools/call \u8BF7\u6C42\u4F53\uFF1B\u6240\u6709\u771F\u5B9E\u6267\u884C\u987B\u7ECF\u7531 OAuth \u4E2D\u7EE7 \u2192 R1\u2013R7 \u9632\u6CC4\u6F0F\u62A4\u680F\u4E0E\u5916\u7F6E\u6269\u5C55\u94A9\u5B50 \u2192 \u672C\u673A\u9010\u53C2\u6279\u51C6\u3002" })
               ]),
               makeIconButton({
                 text: state.copiedTarget === `rpc-${activeTool.name}` ? "\u5DF2\u590D\u5236 JSON" : "\u590D\u5236 JSON-RPC",
@@ -2730,8 +3013,8 @@
             ])
           ]),
           makeStatStrip([
-            { icon: "activity", label: "\u7D2F\u8BA1\u8C03\u7528", value: `${totalCalls} \u6B21` },
-            { icon: "check", label: "\u5DF2\u6279\u51C6\u6267\u884C", value: `${stats.approvedCount || 0} \u6B21`, tone: "ok" },
+            { icon: "activity", label: "\u7D2F\u8BA1\u8C03\u7528", value: `${totalAttempts} \u6B21` },
+            { icon: "check", label: "\u6210\u529F\u6267\u884C", value: `${successCalls} \u6B21`, tone: "ok" },
             { icon: "alert", label: "\u62A4\u680F\u62E6\u622A", value: `${blockedCalls} \u6B21 (${blockPct}%)`, tone: blockedCalls > 0 ? "warn" : "" },
             { icon: "clock", label: "\u5F85\u5BA1\u6392\u961F", value: `${stats.pendingApprovalCount || 0} \u6B21` }
           ])
@@ -2739,8 +3022,7 @@
       }
     } else {
       const q = (state.toolSearch || "").trim().toLowerCase();
-      const groups = ["all", "\u603B\u89C8\u4E0E\u72B6\u6001", "\u5B89\u5168\u7B56\u7565", "Agent \u56F4\u680F", "\u7B2C\u4E09\u65B9 MCP", "LLM \u5BA1\u67E5", "\u672C\u673A\u5BA1\u6279"];
-      groupChipsNode = el("div", { class: "lw-apifox-chip-row" }, groups.map((g) => el("button", {
+      groupChipsNode = el("div", { class: "lw-apifox-chip-row" }, HTTP_CONTRACT_GROUPS.map((g) => el("button", {
         type: "button",
         class: `lw-apifox-chip ${state.toolFilter === g || state.toolFilter === "all" && g === "all" ? "is-active" : ""}`,
         text: g === "all" ? "\u5168\u90E8" : g,
@@ -2750,51 +3032,21 @@
         }
       })));
       const visibleHttp = CONSOLE_HTTP_CONTRACTS.filter((ep) => {
-        if (state.toolFilter !== "all" && groups.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
+        if (state.toolFilter !== "all" && HTTP_CONTRACT_GROUPS.includes(state.toolFilter) && ep.group !== state.toolFilter) return false;
         if (!q) return true;
         return ep.path.toLowerCase().includes(q) || ep.title.toLowerCase().includes(q) || ep.summary.toLowerCase().includes(q);
       });
       const activeEp = visibleHttp.find((ep) => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
       if (activeEp && state.selectedHttpId !== activeEp.id) state.selectedHttpId = activeEp.id;
-      {
-        const grouped = /* @__PURE__ */ new Map();
-        for (const ep of visibleHttp) {
-          if (!grouped.has(ep.group)) grouped.set(ep.group, []);
-          grouped.get(ep.group).push(ep);
-        }
-        const list = [];
-        for (const [grp, eps] of grouped.entries()) {
-          list.push(el("div", { class: "lw-apifox-group-label", text: grp }));
-          for (const ep of eps) {
-            list.push(el("button", {
-              type: "button",
-              class: `lw-apifox-item ${activeEp.id === ep.id ? "is-active" : ""}`,
-              "data-apifox-item": ep.id,
-              onClick: () => {
-                state.selectedHttpId = ep.id;
-                state.toolHttpTryResult = null;
-                render();
-              }
-            }, [
-              el("span", { class: `lw-method-pill ${methodBadgeClass(ep.method)}`, text: ep.method }),
-              el("span", { class: "lw-apifox-item-text" }, [
-                el("span", { class: "lw-apifox-item-name", text: ep.path }),
-                el("span", { class: "lw-apifox-item-sub", text: ep.title })
-              ])
-            ]));
-          }
-        }
-        leftItemsNode = list.length ? list : [el("div", { class: "lw-muted", style: "padding:14px", text: "\u65E0\u5339\u914D\u63A7\u5236\u9762\u7AEF\u70B9\u3002" })];
-      }
       const originUrl = window.location.origin;
       const sampleBodyStr = activeEp.method === "POST" ? JSON.stringify(activeEp.bodyExample || {}, null, 2) : "";
-      const curlSnippet = activeEp.method === "GET" ? `curl -sS -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"` : `curl -sS -X POST -H "Content-Type: application/json" -H "X-LoomWard-CSRF: <csrf>" -H "X-LoomWard-Tab-Auth: <tabToken>" -d '${JSON.stringify(activeEp.bodyExample || {})}' "${originUrl}${activeEp.path}"`;
+      const curlSnippet = activeEp.method === "GET" ? `curl -sS -b "loomward_console_sid=<sid>" -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"` : `curl -sS -X POST -b "loomward_console_sid=<sid>" -H "Origin: ${originUrl}" -H "Content-Type: application/json" -H "X-LoomWard-CSRF: <csrf>" -H "X-LoomWard-Tab-Auth: <tabToken>" -d '${JSON.stringify(activeEp.bodyExample || {})}' "${originUrl}${activeEp.path}"`;
       rightDetailNode = [
         el("div", { class: "lw-apifox-sigbar" }, [
           el("div", { class: "lw-row" }, [
             el("span", { class: `lw-method-pill ${methodBadgeClass(activeEp.method)}`, text: activeEp.method }),
             el("code", { class: "lw-apifox-sigcode", text: activeEp.path }),
-            el("span", { class: "lw-pill lw-pill-info", text: "Loopback + Tab Auth" })
+            el("span", { class: "lw-pill lw-pill-info", text: "Loopback + Cookie + Tab Auth" })
           ]),
           el("div", { class: "lw-row" }, [
             makeIconButton({
@@ -2817,7 +3069,7 @@
             }) : null
           ])
         ]),
-        el("div", { class: "lw-stack-md", style: "gap:8px" }, [
+        el("div", { class: "lw-stack-md lw-gap-8" }, [
           el("h3", { text: activeEp.title }),
           el("p", { class: "lw-muted", text: activeEp.summary })
         ]),
@@ -2848,7 +3100,7 @@ ${sampleBodyStr}` : curlSnippet })
               ])))
             ])
           ]) : el("div", { class: "lw-muted", text: "\u65E0\u9644\u52A0\u8F93\u5165\u53C2\u6570\u3002" }),
-          el("ul", { class: "lw-bounds-list", style: "margin-top:10px" }, (activeEp.bounds || []).map((b) => el("li", { text: b })))
+          el("ul", { class: "lw-bounds-list lw-mt-10" }, (activeEp.bounds || []).map((b) => el("li", { text: b })))
         ])
       ];
     }
@@ -2889,7 +3141,7 @@ ${sampleBodyStr}` : curlSnippet })
             ]),
             groupChipsNode
           ]),
-          el("div", { class: "lw-apifox-list" }, leftItemsNode)
+          el("div", { class: "lw-apifox-list", "data-apifox-list": "1" }, leftItemsNode)
         ]),
         el("div", { class: "lw-apifox-detail" }, Array.isArray(rightDetailNode) ? rightDetailNode : [rightDetailNode])
       ])
@@ -2927,29 +3179,98 @@ ${sampleBodyStr}` : curlSnippet })
     }
     return out;
   }
-  function renderFencingAntileakTab() {
-    const data = state.fencingData || {};
-    const saved = data.config || {};
-    if (!state.fencingDraft && saved) state.fencingDraft = structuredClone(saved);
-    const draft = state.fencingDraft || saved || {};
-    const cache = data.cache || { status: "missing", privateCount: 0, patternCount: 0, ownerCount: 0, expiresInSeconds: 0, sources: [] };
-    const rules = Array.isArray(data.rules) ? data.rules : [];
+  function computeFencingDirtyFields(parsedDraft, saved) {
     const listEq = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
     const dirtyFields = /* @__PURE__ */ new Set();
-    if (!listEq(draft.forbiddenPatterns, saved.forbiddenPatterns)) dirtyFields.add("forbiddenPatterns");
-    if (!listEq(draft.secretRegexes, saved.secretRegexes)) dirtyFields.add("secretRegexes");
-    if (!listEq(draft.agentBranchPrefixes, saved.agentBranchPrefixes)) dirtyFields.add("agentBranchPrefixes");
-    if (!listEq(draft.agentProviderEmails, saved.agentProviderEmails)) dirtyFields.add("agentProviderEmails");
-    if (!listEq(draft.expectedOwners, saved.expectedOwners)) dirtyFields.add("expectedOwners");
-    if (!listEq(draft.resolveIgnore, saved.resolveIgnore)) dirtyFields.add("resolveIgnore");
-    if (!listEq(draft.exemptTools, saved.exemptTools)) dirtyFields.add("exemptTools");
-    if (String(draft.agentSigningFingerprint || "") !== String(saved.agentSigningFingerprint || "")) dirtyFields.add("agentSigningFingerprint");
-    if (String(draft.signingInstructions || "") !== String(saved.signingInstructions || "")) dirtyFields.add("signingInstructions");
-    if (Number(draft.privateCacheTtl) !== Number(saved.privateCacheTtl)) dirtyFields.add("privateCacheTtl");
-    if (Number(draft.resolveBudget) !== Number(saved.resolveBudget)) dirtyFields.add("resolveBudget");
-    if (Boolean(draft.resignExempt) !== Boolean(saved.resignExempt)) dirtyFields.add("resignExempt");
-    if (String(draft.cnbApi || "") !== String(saved.cnbApi || "")) dirtyFields.add("cnbApi");
-    const cacheStatusLabel = cache.status === "fresh" ? `\u6709\u6548 (\u4F59 ${Math.max(1, Math.round((cache.expiresInSeconds || 0) / 60))} \u5206\u949F)` : cache.status === "stale" ? "\u5DF2\u8FC7\u671F (fail-closed)" : cache.status === "corrupt" ? "\u635F\u574F (fail-closed)" : "\u672A\u521D\u59CB\u5316 (fail-closed)";
+    if (!listEq(parsedDraft.forbiddenPatterns, saved.forbiddenPatterns)) dirtyFields.add("forbiddenPatterns");
+    if (!listEq(parsedDraft.secretRegexes, saved.secretRegexes)) dirtyFields.add("secretRegexes");
+    if (!listEq(parsedDraft.agentBranchPrefixes, saved.agentBranchPrefixes)) dirtyFields.add("agentBranchPrefixes");
+    if (!listEq(parsedDraft.agentProviderEmails, saved.agentProviderEmails)) dirtyFields.add("agentProviderEmails");
+    if (!listEq(parsedDraft.expectedOwners, saved.expectedOwners)) dirtyFields.add("expectedOwners");
+    if (!listEq(parsedDraft.resolveIgnore, saved.resolveIgnore)) dirtyFields.add("resolveIgnore");
+    if (!listEq(parsedDraft.exemptTools, saved.exemptTools)) dirtyFields.add("exemptTools");
+    if (String(parsedDraft.agentSigningFingerprint || "") !== String(saved.agentSigningFingerprint || "")) dirtyFields.add("agentSigningFingerprint");
+    if (String(parsedDraft.signingInstructions || "") !== String(saved.signingInstructions || "")) dirtyFields.add("signingInstructions");
+    if (Number(parsedDraft.privateCacheTtl) !== Number(saved.privateCacheTtl)) dirtyFields.add("privateCacheTtl");
+    if (Number(parsedDraft.resolveBudget) !== Number(saved.resolveBudget)) dirtyFields.add("resolveBudget");
+    if (Boolean(parsedDraft.resignExempt) !== Boolean(saved.resignExempt)) dirtyFields.add("resignExempt");
+    if (String(parsedDraft.cnbApi || "") !== String(saved.cnbApi || "")) dirtyFields.add("cnbApi");
+    return dirtyFields;
+  }
+  function renderFencingAntileakTab() {
+    const data = state.fencingData;
+    if (!data?.config) {
+      return el("section", { class: "lw-card" }, [
+        el("div", { class: "lw-card-head" }, [
+          el("div", {}, [
+            el("h2", { text: "R1\u2013R7 \u79BB\u7EBF\u9632\u6CC4\u6F0F\u56F4\u680F\u7B56\u7565" }),
+            el("p", {
+              class: "lw-muted lw-small",
+              text: state.fencingError ? `\u52A0\u8F7D\u914D\u7F6E\u5931\u8D25\uFF1A${state.fencingError}` : "\u6B63\u5728\u4ECE\u672C\u673A\u72B6\u6001\u76EE\u5F55\u8BFB\u53D6 R1\u2013R7 \u56F4\u680F\u7B56\u7565\u4E0E\u79C1\u6709\u4ED3\u7F13\u5B58\u72B6\u6001\u2026"
+            })
+          ]),
+          el("span", {
+            class: `lw-pill ${state.fencingError ? "lw-pill-err" : "lw-pill-info"}`,
+            text: state.fencingError ? "\u8BFB\u53D6\u5931\u8D25" : "\u52A0\u8F7D\u4E2D"
+          })
+        ]),
+        el("div", { class: "lw-row lw-mt" }, [
+          el("button", {
+            type: "button",
+            class: "lw-btn lw-btn-primary",
+            disabled: state.fencingLoading || state.busy,
+            text: state.fencingLoading ? "\u6B63\u5728\u52A0\u8F7D\u2026" : "\u91CD\u65B0\u52A0\u8F7D\u56F4\u680F\u7B56\u7565",
+            onClick: () => void loadFencingConfig({ silent: false })
+          })
+        ])
+      ]);
+    }
+    const saved = data.config;
+    if (!state.fencingDraft) state.fencingDraft = buildFencingTextDraft(saved);
+    const rawDraft = state.fencingDraft;
+    const draft = fencingDraftToPayload(rawDraft, saved);
+    const cache = data.cache || state.snapshot?.antileak?.cache || { status: "missing", privateCount: 0, patternCount: 0, ownerCount: 0, expiresInSeconds: 0, sources: [] };
+    const rules = Array.isArray(data.rules) ? data.rules : [];
+    const antileakMounted = state.snapshot?.antileak?.mounted;
+    const dirtyFields = computeFencingDirtyFields(draft, saved);
+    const syncFencingDirtyUi = (targetEl, fieldName) => {
+      const nextPayload = fencingDraftToPayload(rawDraft, saved);
+      const nextDirty = computeFencingDirtyFields(nextPayload, saved);
+      if (targetEl && fieldName) {
+        targetEl.classList.toggle("is-delta", nextDirty.has(fieldName));
+      }
+      const badgeEl = root.querySelector("[data-fencing-dirty-badge]");
+      if (badgeEl) {
+        if (nextDirty.size > 0) {
+          badgeEl.className = "lw-delta-tag";
+          badgeEl.textContent = `${nextDirty.size} \u9879\u672A\u4FDD\u5B58\u66F4\u6539`;
+        } else {
+          badgeEl.className = "lw-pill lw-pill-ok";
+          badgeEl.textContent = data.exists ? "\u5DF2\u6301\u4E45\u5316 0600" : "\u9ED8\u8BA4\u6A21\u677F";
+        }
+      }
+      const saveBtn = root.querySelector("[data-fencing-save-btn]");
+      if (saveBtn) {
+        saveBtn.classList.toggle("lw-btn-primary", nextDirty.size > 0);
+        const labelSpan = saveBtn.querySelector("span");
+        if (labelSpan) {
+          labelSpan.textContent = nextDirty.size > 0 ? `\u4FDD\u5B58 R1\u2013R7 \u56F4\u680F\u7B56\u7565 (${nextDirty.size} \u9879)` : "\u4FDD\u5B58 R1\u2013R7 \u56F4\u680F\u7B56\u7565";
+        }
+      }
+      const resetBtn = root.querySelector("[data-fencing-reset-btn]");
+      if (resetBtn) {
+        resetBtn.disabled = state.busy || nextDirty.size === 0;
+      }
+      const asideRow = root.querySelector("[data-fencing-dirty-aside]");
+      if (asideRow) {
+        asideRow.classList.toggle("is-delta", nextDirty.size > 0);
+        const strong = asideRow.querySelector("strong");
+        if (strong) {
+          strong.textContent = nextDirty.size > 0 ? `${nextDirty.size} \u9879\u5C06\u5728\u4FDD\u5B58\u540E\u751F\u6548` : "\u4E0E\u78C1\u76D8\u4E00\u81F4";
+        }
+      }
+    };
+    const cacheStatusLabel = cache.status === "fresh" ? `\u6709\u6548 (\u4F59 ${Math.max(1, Math.round((cache.expiresInSeconds || 0) / 60))} \u5206\u949F)` : cache.status === "stale" ? "\u5DF2\u8FC7\u671F (fail-closed)" : cache.status === "corrupt" ? "\u635F\u574F (fail-closed)" : cache.status === "error" ? "\u5F02\u5E38 (fail-closed)" : "\u672A\u521D\u59CB\u5316 (fail-closed)";
     const cacheTone = cache.status === "fresh" ? "ok" : cache.status === "missing" ? "warn" : "err";
     const antileakSvg = svgEl("svg", {
       viewBox: "0 0 356 320",
@@ -2967,7 +3288,7 @@ ${sampleBodyStr}` : curlSnippet })
         h: 56,
         title: "1. \u8C03\u7528\u5165\u53C2 / Git \u63D0\u4EA4\u62E6\u622A\u5165\u53E3",
         sub: `tool:invoke@1 (@before) \xB7 \u8C41\u514D ${(draft.exemptTools || []).length} \u9879\u63A7\u5236\u5DE5\u5177`,
-        badge: "order: 10 \u4F18\u5148\u4E8E LLM \u5BA1\u67E5",
+        badge: "order: 10 \u8FDB\u7A0B\u5916\u53EA\u8BFB\u89C4\u5219\u68C0\u67E5",
         stateCls: "is-active",
         badgeCls: "is-muted",
         isDelta: dirtyFields.has("exemptTools")
@@ -3057,18 +3378,22 @@ ${sampleBodyStr}` : curlSnippet })
               el("h3", { text: "2. \u7F16\u8F91\u9632\u6CC4\u6F0F\u56F4\u680F\u7B56\u7565\uFF08<stateDir>/antileak/policy.json\uFF09" }),
               el("p", { text: "\u4FDD\u5B58\u524D\u81EA\u52A8\u8C03\u7528 Python re.compile \u9A8C\u8BC1\u6B63\u5219\u8BED\u6CD5\uFF0C\u5E76\u4EE5 0600 \u6743\u9650\u4FDD\u5B58\u5728\u6302\u8F7D\u5DE5\u4F5C\u533A\u4E4B\u5916\u3002" })
             ]),
-            dirtyFields.size > 0 ? el("span", { class: "lw-delta-tag", text: `${dirtyFields.size} \u9879\u672A\u4FDD\u5B58\u66F4\u6539` }) : el("span", { class: "lw-pill lw-pill-ok", text: data.exists ? "\u5DF2\u6301\u4E45\u5316 0600" : "\u9ED8\u8BA4\u6A21\u677F" })
+            el("span", {
+              class: dirtyFields.size > 0 ? "lw-delta-tag" : "lw-pill lw-pill-ok",
+              "data-fencing-dirty-badge": "1",
+              text: dirtyFields.size > 0 ? `${dirtyFields.size} \u9879\u672A\u4FDD\u5B58\u66F4\u6539` : data.exists ? "\u5DF2\u6301\u4E45\u5316 0600" : "\u9ED8\u8BA4\u6A21\u677F"
+            })
           ]),
           el("div", { class: "lw-form-grid" }, [
             makeField(
               "R2 \u654F\u611F\u8BCD\u4E0E\u786C\u4EF6/\u5185\u90E8\u672F\u8BED\u6B63\u5219\uFF08forbiddenPatterns\uFF0C\u6BCF\u884C 1 \u6761\uFF09",
               el("textarea", {
                 class: `lw-textarea-mono ${dirtyFields.has("forbiddenPatterns") ? "is-delta" : ""}`,
-                value: (draft.forbiddenPatterns || []).join("\n"),
+                value: rawDraft.forbiddenPatternsText,
                 placeholder: "\u4F8B\u5982\uFF1A\n\\bINTERNAL_PROJ_[A-Z0-9]+\\b",
                 onInput: (e) => {
-                  draft.forbiddenPatterns = splitLinesList(e.target.value);
-                  render();
+                  rawDraft.forbiddenPatternsText = e.target.value;
+                  syncFencingDirtyUi(e.target, "forbiddenPatterns");
                 }
               })
             ),
@@ -3076,11 +3401,11 @@ ${sampleBodyStr}` : curlSnippet })
               "R7 \u51ED\u636E\u4E0E\u79C1\u94A5\u786C\u62E6\u622A\u6B63\u5219\uFF08secretRegexes\uFF0C\u6BCF\u884C 1 \u6761\uFF09",
               el("textarea", {
                 class: `lw-textarea-mono ${dirtyFields.has("secretRegexes") ? "is-delta" : ""}`,
-                value: (draft.secretRegexes || []).join("\n"),
+                value: rawDraft.secretRegexesText,
                 placeholder: "-----BEGIN ... PRIVATE KEY-----",
                 onInput: (e) => {
-                  draft.secretRegexes = splitLinesList(e.target.value);
-                  render();
+                  rawDraft.secretRegexesText = e.target.value;
+                  syncFencingDirtyUi(e.target, "secretRegexes");
                 }
               })
             ),
@@ -3088,35 +3413,35 @@ ${sampleBodyStr}` : curlSnippet })
               "R5 \u7981\u6B62\u63A8\u9001\u7684 Agent \u5206\u652F\u524D\u7F00\uFF08agentBranchPrefixes\uFF0C\u6BCF\u884C 1 \u4E2A\uFF09",
               el("textarea", {
                 class: `lw-textarea-mono ${dirtyFields.has("agentBranchPrefixes") ? "is-delta" : ""}`,
-                value: (draft.agentBranchPrefixes || []).join("\n"),
+                value: rawDraft.agentBranchPrefixesText,
                 placeholder: "claude/\ncodex/\nchatgpt/",
                 onInput: (e) => {
-                  draft.agentBranchPrefixes = splitLinesList(e.target.value);
-                  render();
+                  rawDraft.agentBranchPrefixesText = e.target.value;
+                  syncFencingDirtyUi(e.target, "agentBranchPrefixes");
                 }
               })
             ),
             makeField(
               "R6 Agent \u63D0\u4F9B\u5546\u90AE\u7BB1\u7279\u5F81\uFF08agentProviderEmails\uFF09\u4E0E R1 \u5F52\u5C5E Owners",
-              el("div", { class: "lw-stack-md", style: "gap:8px" }, [
+              el("div", { class: "lw-stack-md lw-gap-8" }, [
                 el("input", {
                   type: "text",
                   class: `lw-input lw-mono ${dirtyFields.has("expectedOwners") ? "is-delta" : ""}`,
-                  value: (draft.expectedOwners || []).join(", "),
+                  value: rawDraft.expectedOwnersText,
                   placeholder: "expectedOwners \u9017\u53F7\u5206\u9694\uFF08\u5982 cybernova, your-org\uFF09",
                   onInput: (e) => {
-                    draft.expectedOwners = splitCommaOrLineList(e.target.value);
-                    render();
+                    rawDraft.expectedOwnersText = e.target.value;
+                    syncFencingDirtyUi(e.target, "expectedOwners");
                   }
                 }),
                 el("input", {
                   type: "text",
                   class: `lw-input lw-mono ${dirtyFields.has("agentProviderEmails") ? "is-delta" : ""}`,
-                  value: (draft.agentProviderEmails || []).join(", "),
+                  value: rawDraft.agentProviderEmailsText,
                   placeholder: "agentProviderEmails\uFF08\u5982 noreply@anthropic.com\uFF09",
                   onInput: (e) => {
-                    draft.agentProviderEmails = splitCommaOrLineList(e.target.value);
-                    render();
+                    rawDraft.agentProviderEmailsText = e.target.value;
+                    syncFencingDirtyUi(e.target, "agentProviderEmails");
                   }
                 })
               ])
@@ -3126,11 +3451,11 @@ ${sampleBodyStr}` : curlSnippet })
               el("input", {
                 type: "text",
                 class: `lw-input lw-mono ${dirtyFields.has("agentSigningFingerprint") ? "is-delta" : ""}`,
-                value: draft.agentSigningFingerprint || "",
+                value: rawDraft.agentSigningFingerprint || "",
                 placeholder: "SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                 onInput: (e) => {
-                  draft.agentSigningFingerprint = e.target.value;
-                  render();
+                  rawDraft.agentSigningFingerprint = e.target.value;
+                  syncFencingDirtyUi(e.target, "agentSigningFingerprint");
                 }
               })
             ),
@@ -3139,11 +3464,11 @@ ${sampleBodyStr}` : curlSnippet })
               el("input", {
                 type: "text",
                 class: `lw-input lw-mono ${dirtyFields.has("exemptTools") ? "is-delta" : ""}`,
-                value: (draft.exemptTools || []).join(", "),
+                value: rawDraft.exemptToolsText,
                 placeholder: "computer_context, command_status, stop_command",
                 onInput: (e) => {
-                  draft.exemptTools = splitCommaOrLineList(e.target.value);
-                  render();
+                  rawDraft.exemptToolsText = e.target.value;
+                  syncFencingDirtyUi(e.target, "exemptTools");
                 }
               })
             ),
@@ -3154,10 +3479,10 @@ ${sampleBodyStr}` : curlSnippet })
                 min: "300",
                 max: "86400",
                 class: `lw-input lw-mono ${dirtyFields.has("privateCacheTtl") ? "is-delta" : ""}`,
-                value: String(draft.privateCacheTtl ?? 28800),
+                value: rawDraft.privateCacheTtlText,
                 onInput: (e) => {
-                  draft.privateCacheTtl = Number(e.target.value) || 28800;
-                  render();
+                  rawDraft.privateCacheTtlText = e.target.value;
+                  syncFencingDirtyUi(e.target, "privateCacheTtl");
                 }
               })
             ),
@@ -3168,37 +3493,39 @@ ${sampleBodyStr}` : curlSnippet })
                 min: "0",
                 max: "200",
                 class: `lw-input lw-mono ${dirtyFields.has("resolveBudget") ? "is-delta" : ""}`,
-                value: String(draft.resolveBudget ?? 30),
+                value: rawDraft.resolveBudgetText,
                 onInput: (e) => {
-                  draft.resolveBudget = Number(e.target.value) || 0;
-                  render();
+                  rawDraft.resolveBudgetText = e.target.value;
+                  syncFencingDirtyUi(e.target, "resolveBudget");
                 }
               })
             )
           ]),
           makeSwitchCard({
-            checked: Boolean(draft.resignExempt),
+            checked: Boolean(rawDraft.resignExempt),
             isDelta: dirtyFields.has("resignExempt"),
             iconName: "shieldCheck",
             title: "\u542F\u7528 R4 Push \u540C\u5185\u5BB9\u91CD\u7B7E patch-id \u8C41\u514D\uFF08resignExempt\uFF09",
             subtitle: "\u5F85\u63A8\u63D0\u4EA4\u7684 patch-id \u82E5\u9010\u5B57\u8282\u7B49\u4E8E\u8FDC\u7AEF\u5DF2\u6709\u63D0\u4EA4\uFF08\u4EC5\u91CD\u7B7E/rebase\uFF09\uFF0C\u8DF3\u8FC7\u65B0\u589E\u884C\u91CD\u626B\uFF1B\u6D88\u606F\u3001\u4F5C\u8005\u90AE\u7BB1\u4E0E SSH \u7B7E\u540D\u6307\u7EB9\u4ECD\u7167\u5E38\u68C0\u67E5\u3002",
-            pillText: draft.resignExempt ? "\u5DF2\u5F00\u542F\u8C41\u514D" : "\u5168\u91CF\u4E25\u683C\u626B\u63CF",
-            pillTone: draft.resignExempt ? "ok" : "info",
+            pillText: rawDraft.resignExempt ? "\u5DF2\u5F00\u542F\u8C41\u514D" : "\u5168\u91CF\u4E25\u683C\u626B\u63CF",
+            pillTone: rawDraft.resignExempt ? "ok" : "info",
             onChange: (v) => {
-              draft.resignExempt = v;
+              rawDraft.resignExempt = v;
               render();
             }
           }),
-          el("div", { class: "lw-btn-group", style: "margin-top:12px" }, [
+          el("div", { class: "lw-btn-group lw-mt-12" }, [
             makeIconButton({
               text: dirtyFields.size > 0 ? `\u4FDD\u5B58 R1\u2013R7 \u56F4\u680F\u7B56\u7565 (${dirtyFields.size} \u9879)` : "\u4FDD\u5B58 R1\u2013R7 \u56F4\u680F\u7B56\u7565",
               iconName: "check",
               className: `lw-btn ${dirtyFields.size > 0 ? "lw-btn-primary" : ""}`,
+              attrs: { "data-fencing-save-btn": "1" },
               disabled: state.busy,
               onClick: () => runMutation(async () => {
-                const res = await client.api("/api/fencing/config", { method: "POST", body: { config: draft } });
+                const payload = fencingDraftToPayload(rawDraft, saved);
+                const res = await client.api("/api/fencing/config", { method: "POST", body: { config: payload } });
                 state.fencingData = res;
-                state.fencingDraft = structuredClone(res.config);
+                state.fencingDraft = buildFencingTextDraft(res.config);
                 setNotice("R1\u2013R7 \u9632\u6CC4\u6F0F\u56F4\u680F\u7B56\u7565\u5DF2\u539F\u5B50\u5199\u5165 0600 policy.json\u3002");
               })
             }),
@@ -3206,9 +3533,10 @@ ${sampleBodyStr}` : curlSnippet })
               text: "\u8FD8\u539F\u5DF2\u4FDD\u5B58\u8349\u7A3F",
               iconName: "rotateCcw",
               className: "lw-btn",
+              attrs: { "data-fencing-reset-btn": "1" },
               disabled: state.busy || dirtyFields.size === 0,
               onClick: () => {
-                state.fencingDraft = structuredClone(saved);
+                state.fencingDraft = buildFencingTextDraft(saved);
                 render();
               }
             })
@@ -3250,10 +3578,10 @@ ${sampleBodyStr}` : curlSnippet })
               })
             }),
             makeIconButton({
-              text: "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (refresh-private.py)",
+              text: state.auth?.previewMode ? "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58\uFF08\u9884\u89C8\u7981\u7528\uFF09" : "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (refresh-private.py)",
               iconName: "refresh",
               className: "lw-btn",
-              disabled: state.busy,
+              disabled: state.busy || Boolean(state.auth?.previewMode),
               onClick: () => runMutation(async () => {
                 const res = await client.api("/api/fencing/refresh", { method: "POST", body: {} });
                 state.fencingRefreshResult = res.result;
@@ -3279,15 +3607,15 @@ ${sampleBodyStr}` : curlSnippet })
             el("strong", {
               text: `\u88C1\u51B3\uFF1A${state.fencingDryResult.decision.toUpperCase()} (${state.fencingDryResult.durationMs} ms \xB7 ${state.fencingDryResult.bytesInspected} B)`
             }),
-            state.fencingDryResult.findings?.length ? el("div", { class: "lw-mono", style: "margin-top:6px", text: state.fencingDryResult.findings.join("\n") }) : el("div", { class: "lw-muted", style: "margin-top:4px", text: "\u672A\u89E6\u53D1\u4EFB\u4F55 R1/R2/R4/R7 \u89C4\u5219\u544A\u8B66\u3002" })
+            state.fencingDryResult.findings?.length ? el("div", { class: "lw-mono lw-mt-6 lw-pre-wrap", text: state.fencingDryResult.findings.join("\n") }) : el("div", { class: "lw-muted lw-mt-4", text: "\u672A\u89E6\u53D1\u4EFB\u4F55 R1/R2/R4/R7 \u89C4\u5219\u544A\u8B66\u3002" })
           ]) : null,
           state.fencingRefreshResult ? el("div", {
             class: `lw-doc-callout ${state.fencingRefreshResult.ok ? "is-ok" : "is-warn"}`,
             text: `\u7F13\u5B58\u5237\u65B0\u8F93\u51FA (${state.fencingRefreshResult.durationMs}ms)\uFF1A${state.fencingRefreshResult.message}`
           }) : null,
-          state.fencingDoctorResult ? el("div", { class: "lw-aside-list", style: "margin-top:10px" }, (state.fencingDoctorResult.checks || []).map((chk) => el("div", { class: "lw-doctor-row" }, [
+          state.fencingDoctorResult ? el("div", { class: "lw-aside-list lw-mt-10" }, (state.fencingDoctorResult.checks || []).map((chk) => el("div", { class: "lw-doctor-row" }, [
             el("span", { class: `lw-pill ${chk.level === "pass" ? "lw-pill-ok" : chk.level === "fail" ? "lw-pill-err" : "lw-pill-warn"}`, text: chk.level.toUpperCase() }),
-            el("span", { class: "lw-mono", style: "min-width:0;word-break:break-word", text: chk.message })
+            el("span", { class: "lw-mono lw-break-text", text: chk.message })
           ]))) : null
         ])
       ]),
@@ -3302,6 +3630,10 @@ ${sampleBodyStr}` : curlSnippet })
         antileakSvg,
         el("div", { class: "lw-aside-list" }, [
           el("div", { class: "lw-aside-row" }, [
+            el("span", { class: "lw-muted", text: "\u63D2\u4EF6\u6302\u8F7D\u72B6\u6001" }),
+            el("strong", { text: antileakMounted === true ? "\u5DF2\u6302\u8F7D\u81F3\u5B88\u62A4\u5185\u6838" : antileakMounted === false ? "\u672A\u6302\u8F7D\uFF08\u4EC5\u79BB\u7EBF\u914D\u7F6E\uFF09" : "\u672A\u4E0A\u62A5" })
+          ]),
+          el("div", { class: "lw-aside-row" }, [
             el("span", { class: "lw-muted", text: "\u7B56\u7565\u6587\u4EF6\u72B6\u6001" }),
             el("strong", { text: data.exists ? "<stateDir>/antileak/policy.json (0600)" : "\u5F15\u64CE\u5185\u7F6E\u9ED8\u8BA4\u6A21\u677F" })
           ]),
@@ -3309,7 +3641,7 @@ ${sampleBodyStr}` : curlSnippet })
             el("span", { class: "lw-muted", text: "\u7F13\u5B58\u6765\u6E90\u6807\u7B7E" }),
             el("strong", { text: cache.sources?.length ? cache.sources.join(", ") : "\u5C1A\u65E0\u6765\u6E90\uFF08\u9700\u672C\u673A\u79CD\u5B50\u6216\u4EE4\u724C\uFF09" })
           ]),
-          el("div", { class: `lw-aside-row ${dirtyFields.size > 0 ? "is-delta" : ""}` }, [
+          el("div", { class: `lw-aside-row ${dirtyFields.size > 0 ? "is-delta" : ""}`, "data-fencing-dirty-aside": "1" }, [
             el("span", { class: "lw-muted", text: "\u5F85\u4FDD\u5B58\u8349\u7A3F\u5DEE\u5F02" }),
             el("strong", { text: dirtyFields.size > 0 ? `${dirtyFields.size} \u9879\u5C06\u5728\u4FDD\u5B58\u540E\u751F\u6548` : "\u4E0E\u78C1\u76D8\u4E00\u81F4" })
           ])
@@ -3373,7 +3705,7 @@ ${sampleBodyStr}` : curlSnippet })
         y: 92,
         w: 336,
         h: 60,
-        title: "2. \u9010\u53C2\u5BA1\u6279 + R1\u2013R7/LLM \u53CC\u91CD\u62A4\u680F",
+        title: "2. \u9010\u53C2\u5BA1\u6279 + R1\u2013R7 \u9632\u6CC4\u6F0F\u62A4\u680F",
         sub: "tools/call \u53C2\u6570\u5168\u91CF\u8FDB\u5165 policyDigest \u590D\u6838",
         badge: "\u4E0D\u652F\u6301\u514D\u5BA1\u76F4\u8C03 \xB7 24h \u5355\u6B21\u9632\u91CD\u653E",
         stateCls: "is-active",
@@ -3558,7 +3890,7 @@ ${sampleBodyStr}` : curlSnippet })
               }
             }))
           ]),
-          el("div", { class: "lw-setting-list", style: "margin-top:10px" }, [
+          el("div", { class: "lw-setting-list lw-mt-10" }, [
             makeSwitchCard({
               checked: Boolean(d.enabled),
               iconName: "plug",
@@ -3596,7 +3928,7 @@ ${sampleBodyStr}` : curlSnippet })
               }
             }) : null
           ]),
-          el("div", { class: "lw-btn-group", style: "margin-top:12px" }, [
+          el("div", { class: "lw-btn-group lw-mt-12" }, [
             makeIconButton({
               text: d.editingId ? "\u66F4\u65B0 MCP \u670D\u52A1\u914D\u7F6E" : "\u4FDD\u5B58\u5E76\u63A5\u5165 MCP \u670D\u52A1",
               iconName: "check",
@@ -3621,8 +3953,8 @@ ${sampleBodyStr}` : curlSnippet })
               state.mcpImportJson = e.target.value;
             }
           }),
-          el("div", { class: "lw-row lw-between", style: "margin-top:8px" }, [
-            el("label", { class: "lw-row", style: "cursor:pointer" }, [
+          el("div", { class: "lw-row lw-between lw-mt-8" }, [
+            el("label", { class: "lw-row lw-clickable" }, [
               (() => {
                 const cb = el("input", {
                   type: "checkbox",
@@ -3657,7 +3989,7 @@ ${sampleBodyStr}` : curlSnippet })
             const deleting = state.mcpDeleteConfirmId === srv.id;
             return el("div", { class: "lw-mcp-server-row", "data-mcp-server-id": srv.id }, [
               el("div", { class: "lw-mcp-server-top" }, [
-                el("div", { class: "lw-stack-md", style: "gap:4px" }, [
+                el("div", { class: "lw-stack-md lw-gap-4" }, [
                   el("div", { class: "lw-row" }, [
                     el("span", { class: `lw-method-pill ${srv.transport === "http" ? "is-info" : "is-mcp"}`, text: srv.transport.toUpperCase() }),
                     el("strong", { class: "lw-mono", text: srv.id }),
@@ -3668,7 +4000,7 @@ ${sampleBodyStr}` : curlSnippet })
                     })
                   ]),
                   el("div", { class: "lw-muted lw-mono", text: srv.transport === "stdio" ? `${srv.command} ${(srv.args || []).join(" ")}` : srv.url || "-" }),
-                  srv.lastProbeError ? el("div", { class: "lw-muted", style: "color:var(--err)", text: `\u63A2\u6D4B\u6458\u8981\uFF08\u5DF2\u8131\u654F\uFF09\uFF1A${srv.lastProbeError}` }) : null,
+                  srv.lastProbeError ? el("div", { class: "lw-muted lw-text-err", text: `\u63A2\u6D4B\u6458\u8981\uFF08\u5DF2\u8131\u654F\uFF09\uFF1A${srv.lastProbeError}` }) : null,
                   srv.hasSecrets ? el("div", { class: "lw-meta-chips" }, [
                     ...(srv.envKeys || []).map((k) => el("span", { class: "lw-meta-chip" }, [
                       el("span", { class: "lw-meta-chip-k", text: "env" }),
@@ -3689,7 +4021,8 @@ ${sampleBodyStr}` : curlSnippet })
                     onClick: () => runMutation(async () => {
                       const res = await client.api("/api/mcp-servers/probe", { method: "POST", body: { id: srv.id } });
                       if (res.snapshot) state.snapshot = res.snapshot;
-                      setNotice(res.probe?.ok ? `\u300C${srv.id}\u300D\u63A2\u6D4B\u5B8C\u6210\uFF0C\u5171 ${res.probe.toolCount ?? 0} \u4E2A\u5DE5\u5177\u3002` : `\u300C${srv.id}\u300D\u63A2\u6D4B\u5F02\u5E38\uFF1A${res.probe?.error || "\u672A\u77E5\u9519\u8BEF"}`);
+                      const probedCount = res.probe?.toolCount ?? res.server?.toolCount ?? (Array.isArray(res.probe?.tools) ? res.probe.tools.length : 0);
+                      setNotice(res.probe?.ok ? `\u300C${srv.id}\u300D\u63A2\u6D4B\u5B8C\u6210\uFF0C\u5171 ${probedCount} \u4E2A\u5DE5\u5177\u3002` : `\u300C${srv.id}\u300D\u63A2\u6D4B\u5F02\u5E38\uFF1A${res.probe?.error || "\u672A\u77E5\u9519\u8BEF"}`);
                     })
                   }),
                   makeIconButton({
@@ -3768,7 +4101,7 @@ ${sampleBodyStr}` : curlSnippet })
                 ])
               ]),
               expanded ? el("div", { class: "lw-mcp-tools-drawer" }, srv.tools.length ? srv.tools.map((t) => el("div", { class: "lw-aside-row" }, [
-                el("div", { style: "min-width:0;flex:1" }, [
+                el("div", { class: "lw-flex-1" }, [
                   el("div", { class: "lw-mono lw-switch-label", text: t.fullName }),
                   el("div", { class: "lw-switch-sub", text: t.description || t.name })
                 ]),
@@ -3946,6 +4279,8 @@ ${sampleBodyStr}` : curlSnippet })
     return renderOverviewPage();
   }
   function render() {
+    clearDeferredRenderTimer();
+    state.pendingBackgroundRender = false;
     const prevRequestId = root.querySelector(".lw-modal-backdrop")?.dataset.requestId;
     const reviewFocus = document.activeElement?.closest(".lw-modal [id]")?.id;
     const prevPre = root.querySelector(".lw-modal .lw-pre");

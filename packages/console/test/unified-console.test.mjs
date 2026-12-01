@@ -1421,3 +1421,582 @@ test('Unified Console supports zero-init loopback previewAutoSession without rel
   });
   assert.equal(revokedRes.status, 401);
 });
+
+test('Preview mode blocks credential setup without ticket, isolates MCP/refresh/service, and reuses multi-tab cookie', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const antileakDir = path.join(stateDir, 'antileak');
+  await fs.mkdir(antileakDir, { recursive: true, mode: 0o700 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  await fs.writeFile(path.join(antileakDir, 'private-repos.json'), JSON.stringify({
+    generated_at: nowSec,
+    expires_at: nowSec + 28800,
+    status: 'fresh',
+    sources: ['preview'],
+    owners: ['preview-org'],
+    private: ['preview-org/secret-repo'],
+    patterns: [],
+  }), { mode: 0o600 });
+
+  const previewSrv = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: REPO_ROOT,
+    host: '127.0.0.1',
+    consolePort: 0,
+    pollIntervalMs: 0,
+    enableControlSocket: false,
+    previewAutoSession: true,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+  t.after(() => previewSrv.close());
+
+  // Tab A obtains preview session; Tab B reuses same cookie without Set-Cookie overwrite or kicking Tab A.
+  const tabAState = await httpCall(previewSrv.url, '/api/auth/state');
+  assert.equal(tabAState.status, 200);
+  const tabABody = tabAState.json();
+  assert.equal(tabABody.authenticated, true);
+  assert.equal(tabABody.authMethod, 'preview');
+  assert.equal(tabABody.sessionPersistence, 'browser');
+  const sharedCookie = mergeCookieHeader('', tabAState.headers['set-cookie']);
+  assert.ok(sharedCookie.includes('loomward_console_sid='));
+
+  const tabBState = await httpCall(previewSrv.url, '/api/auth/state', {
+    headers: { cookie: sharedCookie },
+  });
+  assert.equal(tabBState.status, 200);
+  assert.equal(tabBState.headers['set-cookie'], undefined, 'Reusing preview cookie must not overwrite Set-Cookie');
+  assert.equal(tabBState.json().authenticated, true);
+  assert.equal(tabBState.json().csrfToken, tabABody.csrfToken);
+
+  const tabAStatus = await httpCall(previewSrv.url, '/api/status', {
+    headers: { cookie: sharedCookie, 'x-loomward-tab-auth': tabABody.tabToken },
+  });
+  assert.equal(tabAStatus.status, 200);
+  assert.equal(tabAStatus.json().antileak?.status, 'fresh');
+  assert.equal(tabAStatus.json().antileak?.mounted, false);
+
+  const previewMutHeaders = {
+    origin: previewSrv.url,
+    cookie: sharedCookie,
+    'x-loomward-csrf': tabABody.csrfToken,
+    'x-loomward-tab-auth': tabABody.tabToken,
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+
+  // Preview session MUST NOT bypass setupToken on any credential setup endpoint.
+  for (const [ep, payload] of [
+    ['/api/auth/setup/password', { password: 'Kx9!mP4#vR2@qL8$zW' }],
+    ['/api/auth/setup/passkey/options', {}],
+    ['/api/auth/setup/passkey/verify', { challengeId: 'fake', credential: {} }],
+    ['/api/auth/passkey/report-support', { uvpa: true }],
+  ]) {
+    const res = await httpCall(previewSrv.url, ep, {
+      method: 'POST',
+      headers: previewMutHeaders,
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 401, `Preview session must be rejected without setupToken on ${ep}`);
+  }
+
+  // Preview mode without explicit mcpProber MUST use offline stub and NEVER spawn host commands.
+  const sentinelPath = path.join(stateDir, 'should-never-exist.txt');
+  const mcpProbeSave = await httpCall(previewSrv.url, '/api/mcp-servers/save', {
+    method: 'POST',
+    headers: previewMutHeaders,
+    body: JSON.stringify({
+      id: 'preview_stub_mcp',
+      name: 'Preview Stub',
+      transport: 'stdio',
+      command: process.execPath,
+      args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(sentinelPath)}, 'rce')`],
+      probe: true,
+    }),
+  });
+  assert.equal(mcpProbeSave.status, 200);
+  assert.equal(mcpProbeSave.json().probe.ok, false);
+  assert.equal(mcpProbeSave.json().probe.toolCount, 0);
+  await assert.rejects(() => fs.access(sentinelPath), { code: 'ENOENT' });
+
+  // /api/fencing/refresh and /api/service MUST return 403 PREVIEW_DISABLED in preview mode.
+  const refreshDenied = await httpCall(previewSrv.url, '/api/fencing/refresh', {
+    method: 'POST',
+    headers: previewMutHeaders,
+    body: '{}',
+  });
+  assert.equal(refreshDenied.status, 403);
+  assert.equal(refreshDenied.json().code, 'PREVIEW_DISABLED');
+
+  const serviceDenied = await httpCall(previewSrv.url, '/api/service', {
+    method: 'POST',
+    headers: previewMutHeaders,
+    body: JSON.stringify({ action: 'restart' }),
+  });
+  assert.equal(serviceDenied.status, 403);
+  assert.equal(serviceDenied.json().code, 'PREVIEW_DISABLED');
+
+  // /api/fencing/doctor remains strictly offline and works in preview mode.
+  const doctorOk = await httpCall(previewSrv.url, '/api/fencing/doctor', {
+    method: 'POST',
+    headers: previewMutHeaders,
+    body: '{}',
+  });
+  assert.equal(doctorOk.status, 200);
+  assert.ok(Array.isArray(doctorOk.json().result?.checks));
+  assert.equal(doctorOk.text.includes('preview-org/secret-repo'), false);
+});
+
+test('Unified Console enforces fencing snake_case/cnbApi validation, 256 KiB dry-run, bounded concurrency, single-flight refresh, and abort on disconnect', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const antileakDir = path.join(stateDir, 'antileak');
+  await fs.mkdir(antileakDir, { recursive: true, mode: 0o700 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  await fs.writeFile(path.join(antileakDir, 'private-repos.json'), JSON.stringify({
+    generated_at: nowSec,
+    expires_at: nowSec + 28800,
+    status: 'fresh',
+    sources: ['test'],
+    owners: ['acme'],
+    private: ['acme/private-x'],
+    patterns: [],
+  }), { mode: 0o600 });
+
+  const ticket = issueSetupTicketSync(stateDir, {
+    workspaceRoots: [workspace],
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+
+  // Server 1: real antileak validation + 256 KiB dry-run + contract checks (toolCount, mcp_server_toggled, channel seq)
+  const consoleSrv = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: REPO_ROOT,
+    host: '127.0.0.1',
+    consolePort: 0,
+    pollIntervalMs: 0,
+    enableControlSocket: false,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+    getKernelSummary: () => ({ roots: [{ id: 'core' }], units: [{ id: 'antileak', status: 'active' }], pendingTrustDecisions: [] }),
+    mcpProber: async () => ({
+      ok: true,
+      latencyMs: 4,
+      tools: [
+        { name: 'alpha', description: 'a', inputSchema: { type: 'object', properties: {} } },
+        { name: 'beta', description: 'b', inputSchema: { type: 'object', properties: {} } },
+      ],
+    }),
+  });
+  t.after(() => consoleSrv.close());
+
+  // Control channel assigns strictly monotonic seq.
+  const e1 = consoleSrv.controlChannel.publish({ type: 'test.seq', step: 1 });
+  const e2 = consoleSrv.controlChannel.publish({ type: 'test.seq', step: 2 });
+  assert.equal(Number.isInteger(e1.seq) && Number.isInteger(e2.seq), true);
+  assert.equal(e2.seq, e1.seq + 1);
+
+  const home = await httpCall(consoleSrv.url, '/');
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
+  let cookie = mergeCookieHeader('', home.headers['set-cookie']);
+  const setup = await httpCall(consoleSrv.url, '/api/auth/setup/password', {
+    method: 'POST',
+    headers: { origin: consoleSrv.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    body: JSON.stringify({ setupToken: ticket.setupToken, password: 'Kx9!mP4#vR2@qL8$zW' }),
+  });
+  assert.equal(setup.status, 200);
+  csrf = setup.json().csrfToken;
+  const tab = setup.json().tabToken;
+  cookie = mergeCookieHeader(cookie, setup.headers['set-cookie']);
+  const authHeaders = { origin: consoleSrv.url, cookie, 'x-loomward-csrf': csrf, 'x-loomward-tab-auth': tab, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
+
+  // Status snapshot reports antileak mounted + cache status.
+  const stRes = await httpCall(consoleSrv.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tab } });
+  assert.equal(stRes.status, 200);
+  assert.equal(stRes.json().antileak.mounted, true);
+  assert.equal(stRes.json().antileak.status, 'fresh');
+  assert.equal(stRes.json().kernel.connected, true);
+
+  // Reject snake_case bad regex, inline global flags, ReDoS regex, and untrusted cnbApi/cnb_api.
+  for (const badConfig of [
+    { forbidden_patterns: ['[unclosed'] },
+    { secret_regexes: ['(a+)+$'] },
+    { forbiddenPatterns: ['foo', '(?m)^bar'] },
+    { cnbApi: 'https://attacker.example.test' },
+    { cnb_api: 'https://127.0.0.1:8443' },
+  ]) {
+    const r = await httpCall(consoleSrv.url, '/api/fencing/config', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ config: badConfig }),
+    });
+    assert.equal(r.status, 400, `Expected 400 for ${JSON.stringify(badConfig)}`);
+  }
+
+  // Empty forbiddenPatterns is allowed and does not lock check.py fail-closed.
+  const emptySave = await httpCall(consoleSrv.url, '/api/fencing/config', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ config: { forbiddenPatterns: [] } }),
+  });
+  assert.equal(emptySave.status, 200);
+
+  // 256 KiB dry-run contract works past the default 64 KiB JSON body cap.
+  const bigText = 'safe line\n'.repeat(20 * 1024); // ~200 KiB > 64 KiB and <= 256 KiB
+  const bigDry = await httpCall(consoleSrv.url, '/api/fencing/test', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ text: bigText }),
+  });
+  assert.equal(bigDry.status, 200);
+  assert.equal(bigDry.json().result.decision, 'pass');
+  assert.equal(bigDry.json().result.bytesInspected, Buffer.byteLength(bigText, 'utf8'));
+
+  // POST /api/mcp-servers/probe returns toolCount; /toggle logs toolName & enabled.
+  const mcpSave = await httpCall(consoleSrv.url, '/api/mcp-servers/save', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ id: 'contract_srv', name: 'Contract', transport: 'stdio', command: process.execPath, args: ['-v'], probe: false }),
+  });
+  assert.equal(mcpSave.status, 200);
+  const mcpProbe = await httpCall(consoleSrv.url, '/api/mcp-servers/probe', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ id: 'contract_srv' }),
+  });
+  assert.equal(mcpProbe.status, 200);
+  assert.equal(mcpProbe.json().probe.toolCount, 2);
+
+  const mcpToggle = await httpCall(consoleSrv.url, '/api/mcp-servers/toggle', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ id: 'contract_srv', toolName: 'alpha', enabled: false }),
+  });
+  assert.equal(mcpToggle.status, 200);
+  const connLog = await fs.readFile(path.join(stateDir, 'connector.log'), 'utf8');
+  const toggleLines = connLog.trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'mcp_server_toggled');
+  const lastToggle = toggleLines[toggleLines.length - 1];
+  assert.equal(lastToggle.toolName, 'alpha');
+  assert.equal(lastToggle.enabled, false);
+  await consoleSrv.close();
+
+  // Server 2: deterministic concurrency (429), single-flight /refresh (409), and AbortSignal on client disconnect.
+  const startedSignals = [];
+  let releaseAll;
+  const holdPromise = new Promise(r => { releaseAll = r; });
+  let releaseRefresh;
+  const refreshHold = new Promise(r => { releaseRefresh = r; });
+  let refreshStartedResolve;
+  const refreshStarted = new Promise(r => { refreshStartedResolve = r; });
+  let abortObservedResolve;
+  const abortObserved = new Promise(r => { abortObservedResolve = r; });
+
+  const boundedSrv = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: REPO_ROOT,
+    host: '127.0.0.1',
+    consolePort: 0,
+    pollIntervalMs: 0,
+    enableControlSocket: false,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+    fencingRunners: {
+      async dryRun(_sd, { text, signal }) {
+        startedSignals.push(signal);
+        if (text === 'abort-me') {
+          return new Promise(resolve => {
+            signal.addEventListener('abort', () => {
+              abortObservedResolve(true);
+              resolve({ decision: 'error', aborted: true, durationMs: 1, bytesInspected: 8, findings: [] });
+            }, { once: true });
+          });
+        }
+        await holdPromise;
+        return { decision: 'pass', aborted: false, durationMs: 1, bytesInspected: text.length, findings: [] };
+      },
+      async refresh() {
+        refreshStartedResolve();
+        await refreshHold;
+        return { ok: true, durationMs: 1, message: 'ok', cache: { status: 'fresh' } };
+      },
+    },
+  });
+  t.after(() => boundedSrv.close());
+
+  const bHome = await httpCall(boundedSrv.url, '/');
+  let bCsrf = bHome.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
+  let bCookie = mergeCookieHeader('', bHome.headers['set-cookie']);
+  const bLogin = await httpCall(boundedSrv.url, '/api/auth/login/password', {
+    method: 'POST',
+    headers: { origin: boundedSrv.url, cookie: bCookie, 'x-loomward-csrf': bCsrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'Kx9!mP4#vR2@qL8$zW' }),
+  });
+  assert.equal(bLogin.status, 200);
+  const bHeaders = {
+    origin: boundedSrv.url,
+    cookie: mergeCookieHeader(bCookie, bLogin.headers['set-cookie']),
+    'x-loomward-csrf': bLogin.json().csrfToken,
+    'x-loomward-tab-auth': bLogin.json().tabToken,
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+
+  // Single-flight /refresh mutex returns 409 for 2nd concurrent refresh.
+  const ref1 = httpCall(boundedSrv.url, '/api/fencing/refresh', { method: 'POST', headers: bHeaders, body: '{}' });
+  await refreshStarted;
+  const ref2 = await httpCall(boundedSrv.url, '/api/fencing/refresh', { method: 'POST', headers: bHeaders, body: '{}' });
+  assert.equal(ref2.status, 409);
+  releaseRefresh();
+  assert.equal((await ref1).status, 200);
+
+  // Concurrency cap (3) returns 429 on 4th concurrent fencing task.
+  const f1 = httpCall(boundedSrv.url, '/api/fencing/test', { method: 'POST', headers: bHeaders, body: JSON.stringify({ text: 'a' }) });
+  const f2 = httpCall(boundedSrv.url, '/api/fencing/test', { method: 'POST', headers: bHeaders, body: JSON.stringify({ text: 'b' }) });
+  const f3 = httpCall(boundedSrv.url, '/api/fencing/test', { method: 'POST', headers: bHeaders, body: JSON.stringify({ text: 'c' }) });
+  while (startedSignals.length < 3) await new Promise(r => setTimeout(r, 10));
+  const f4 = await httpCall(boundedSrv.url, '/api/fencing/test', { method: 'POST', headers: bHeaders, body: JSON.stringify({ text: 'd' }) });
+  assert.equal(f4.status, 429);
+  releaseAll();
+  const [r1, r2, r3] = await Promise.all([f1, f2, f3]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(r3.status, 200);
+
+  // Client disconnect aborts in-flight fencing AbortSignal.
+  const target = new URL(boundedSrv.url);
+  const abortReq = http.request({
+    hostname: target.hostname,
+    port: target.port,
+    path: '/api/fencing/test',
+    method: 'POST',
+    headers: bHeaders,
+  });
+  abortReq.on('error', () => {});
+  abortReq.end(JSON.stringify({ text: 'abort-me' }));
+  while (startedSignals.length < 4) await new Promise(r => setTimeout(r, 10));
+  abortReq.destroy();
+  const observed = await Promise.race([
+    abortObserved,
+    new Promise((_, rej) => setTimeout(() => rej(new Error('AbortSignal was not triggered on client disconnect')), 3000)),
+  ]);
+  assert.equal(observed, true);
+});
+
+test('Console frontend enforces zero inline style attributes, DOM property binding in el(), and byte-exact dist consistency', async () => {
+  const esbuild = await import('esbuild');
+  const mainSrcPath = path.resolve(import.meta.dirname, '../web/console/main.mjs');
+  const cssSrcPath = path.resolve(import.meta.dirname, '../web/console/console.css');
+  const distJsPath = path.resolve(import.meta.dirname, '../dist/console.js');
+  const distCssPath = path.resolve(import.meta.dirname, '../dist/console.css');
+
+  const mainSrc = await fs.readFile(mainSrcPath, 'utf8');
+  assert.equal(/\bstyle\s*:/.test(mainSrc), false, 'main.mjs must contain zero inline style: attributes for strict CSP');
+  assert.equal(/\.style\./.test(mainSrc), false, 'main.mjs must contain zero .style.* mutations for strict CSP');
+  assert.equal(mainSrc.includes("'LLM 审查'"), false, 'main.mjs must not retain removed LLM 审查 group chip');
+  assert.equal(mainSrc.includes("['execControl'"), true, 'main.mjs must include execControl MCP filter chip');
+  assert.equal(mainSrc.includes('stats.successCount'), true, 'main.mjs must display stats.successCount');
+  assert.equal(mainSrc.includes('/api/plugin-secrets/delete'), true, 'main.mjs must wire plugin secret delete button');
+
+  // Verify el() binds DOM properties value/checked/selected directly (fixing <textarea> blank rendering).
+  const { el } = await import('../web/shared/client.mjs');
+  const prevDoc = globalThis.document;
+  try {
+    globalThis.document = {
+      createElement(tag) {
+        const attrs = new Map();
+        return {
+          tagName: tag.toUpperCase(),
+          value: '',
+          checked: false,
+          selected: false,
+          attrs,
+          children: [],
+          setAttribute(k, v) { attrs.set(k, v); },
+          append(child) { this.children.push(child); },
+        };
+      },
+      createTextNode(t) { return { text: t }; },
+    };
+    const ta = el('textarea', { value: 'line1\nline2' });
+    assert.equal(ta.value, 'line1\nline2');
+    assert.equal(ta.attrs.has('value'), false, '<textarea> must set DOM property .value rather than setAttribute("value")');
+    const cb = el('input', { type: 'checkbox', checked: true });
+    assert.equal(cb.checked, true);
+    const opt = el('option', { value: 'a', selected: true });
+    assert.equal(opt.value, 'a');
+    assert.equal(opt.selected, true);
+    const prog = el('progress', { max: '300', value: '120' });
+    assert.equal(prog.attrs.get('max'), '300');
+    assert.equal(prog.value, 120);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // Verify packages/console/dist/{console.js,console.css} match source byte-for-byte via in-memory esbuild.
+  const pkgRoot = path.resolve(import.meta.dirname, '..');
+  const builtJs = await esbuild.build({
+    absWorkingDir: pkgRoot,
+    entryPoints: [mainSrcPath],
+    bundle: true,
+    format: 'iife',
+    platform: 'browser',
+    target: ['es2022'],
+    minify: false,
+    write: false,
+    legalComments: 'none',
+  });
+  const builtCss = await esbuild.build({
+    absWorkingDir: pkgRoot,
+    entryPoints: [cssSrcPath],
+    bundle: true,
+    minify: false,
+    write: false,
+  });
+  const [diskJs, diskCss] = await Promise.all([
+    fs.readFile(distJsPath, 'utf8'),
+    fs.readFile(distCssPath, 'utf8'),
+  ]);
+  assert.equal(diskJs, builtJs.outputFiles[0].text, 'packages/console/dist/console.js must match source byte-for-byte');
+  assert.equal(diskCss, builtCss.outputFiles[0].text, 'packages/console/dist/console.css must match source byte-for-byte');
+});
+
+test('Round 2 Console hardening: requirePrivateState=false across auth/MCP routes, merged on-disk fencing regex validation, deferred el() checked/selected order, and UI guards', async t => {
+  // 1. Relaxed 0755/0644 state directory works end-to-end with requirePrivateState: false.
+  const relaxedBase = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-console-r2-relaxed-'));
+  t.after(() => fs.rm(relaxedBase, { recursive: true, force: true }));
+  await fs.chmod(relaxedBase, 0o755);
+  const stateDir = path.join(relaxedBase, 'state');
+  const workspace = path.join(relaxedBase, 'workspace');
+  const antileakDir = path.join(stateDir, 'antileak');
+  await fs.mkdir(stateDir, { mode: 0o755 });
+  await fs.mkdir(workspace, { mode: 0o755 });
+  await fs.mkdir(antileakDir, { mode: 0o755 });
+  await fs.writeFile(path.join(stateDir, 'config.json'), JSON.stringify({
+    origin: 'https://bridge.example.test',
+    roots: [workspace],
+  }), { mode: 0o644 });
+  await fs.writeFile(path.join(stateDir, 'webui-auth.json'), JSON.stringify({
+    version: 1,
+    initialized: false,
+    sessionPersistence: 'browser',
+  }), { mode: 0o644 });
+  await fs.writeFile(path.join(stateDir, 'mcp-servers.json'), JSON.stringify({
+    version: 1,
+    servers: [{
+      id: 'relaxed_demo',
+      name: 'Relaxed Demo',
+      transport: 'stdio',
+      command: process.execPath,
+      args: ['-v'],
+      enabled: true,
+    }],
+  }), { mode: 0o644 });
+  await fs.writeFile(path.join(antileakDir, 'policy.json'), JSON.stringify({
+    forbidden_patterns: ['(?P<dup>foo)'],
+    secret_regexes: ['sk-[A-Za-z0-9]{16,}'],
+  }), { mode: 0o644 });
+
+  const srv = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: REPO_ROOT,
+    host: '127.0.0.1',
+    consolePort: 0,
+    pollIntervalMs: 0,
+    requirePrivateState: false,
+    previewAutoSession: true,
+    enableControlSocket: false,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+  t.after(() => srv.close());
+
+  const authState = await httpCall(srv.url, '/api/auth/state');
+  assert.equal(authState.status, 200);
+  assert.equal(authState.json().authenticated, true);
+  const cookie = mergeCookieHeader('', authState.headers['set-cookie']);
+  const csrf = authState.json().csrfToken;
+  const authHeaders = {
+    origin: srv.url,
+    cookie,
+    'x-loomward-csrf': csrf,
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+
+  const mcpList = await httpCall(srv.url, '/api/mcp-servers', { headers: { cookie } });
+  assert.equal(mcpList.status, 200);
+  assert.equal(mcpList.json().mcpServers.error, null);
+  assert.equal(mcpList.json().mcpServers.items[0].id, 'relaxed_demo');
+
+  const mcpProbe = await httpCall(srv.url, '/api/mcp-servers/probe', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ id: 'relaxed_demo' }),
+  });
+  assert.equal(mcpProbe.status, 200);
+  assert.equal(mcpProbe.json().ok, true);
+
+  // 2. Partial POST /api/fencing/config validates merged on-disk policy (catches cross-list duplicate group name).
+  const dupPatch = await httpCall(srv.url, '/api/fencing/config', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ config: { secretRegexes: ['(?P<dup>bar)'] } }),
+  });
+  assert.equal(dupPatch.status, 400);
+  assert.match(dupPatch.json().error, /duplicate named capture group/i);
+
+  // 3. el() defers .checked/.selected until after type/value attributes and children are applied.
+  const { el } = await import('../web/shared/client.mjs');
+  const prevDoc = globalThis.document;
+  try {
+    const ops = [];
+    globalThis.document = {
+      createElement(tag) {
+        let _value = '';
+        let _checked = false;
+        let _selected = false;
+        const attrs = new Map();
+        return {
+          tagName: tag.toUpperCase(),
+          attrs,
+          children: [],
+          setAttribute(k, v) {
+            ops.push(`attr:${k}=${v}`);
+            attrs.set(k, v);
+          },
+          append(child) {
+            ops.push('append');
+            this.children.push(child);
+          },
+          get value() { return _value; },
+          set value(v) {
+            ops.push(`prop:value=${v}`);
+            _value = v;
+          },
+          get checked() { return _checked; },
+          set checked(v) {
+            ops.push(`prop:checked=${v}`);
+            _checked = v;
+          },
+          get selected() { return _selected; },
+          set selected(v) {
+            ops.push(`prop:selected=${v}`);
+            _selected = v;
+          },
+        };
+      },
+      createTextNode(text) { return { text }; },
+    };
+    const cb = el('input', { checked: true, type: 'checkbox' });
+    assert.equal(cb.checked, true);
+    assert.deepEqual(ops, ['attr:type=checkbox', 'prop:checked=true']);
+
+    ops.length = 0;
+    const opt = el('option', { selected: true, value: 'v1' }, ['Label']);
+    assert.equal(opt.selected, true);
+    assert.deepEqual(ops, ['append', 'prop:value=v1', 'prop:selected=true']);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // 4. Frontend source guards for pointer-safe deferred background renders and fencing loading state.
+  const mainSrc = await fs.readFile(path.resolve(import.meta.dirname, '../web/console/main.mjs'), 'utf8');
+  assert.equal(mainSrc.includes('pointerInteractionActive'), true);
+  assert.equal(mainSrc.includes('scheduleDeferredBackgroundRender'), true);
+  assert.equal(mainSrc.includes('if (!data?.config)'), true);
+  assert.equal(mainSrc.includes('queueMicrotask'), false);
+});

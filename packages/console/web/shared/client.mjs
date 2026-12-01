@@ -7,11 +7,31 @@ export function readMeta(name) {
 
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
+  let deferredValue;
+  let hasDeferredValue = false;
+  let deferredChecked;
+  let hasDeferredChecked = false;
+  let deferredSelected;
+  let hasDeferredSelected = false;
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === undefined || v === null || v === false) continue;
+    if (v === undefined || v === null) continue;
+    if (k === 'checked') {
+      deferredChecked = Boolean(v);
+      hasDeferredChecked = true;
+      continue;
+    }
+    if (k === 'selected') {
+      deferredSelected = Boolean(v);
+      hasDeferredSelected = true;
+      continue;
+    }
+    if (v === false) continue;
     if (k === 'class') node.className = v;
     else if (k === 'text') node.textContent = String(v);
-    else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'value') {
+      deferredValue = v;
+      hasDeferredValue = true;
+    } else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (v === true) node.setAttribute(k, '');
     else node.setAttribute(k, String(v));
   }
@@ -20,6 +40,18 @@ export function el(tag, attrs = {}, children = []) {
     if (child === null || child === undefined || child === false) continue;
     node.append(typeof child === 'string' ? document.createTextNode(child) : child);
   }
+  if (hasDeferredValue) {
+    if (tag === 'progress' || tag === 'meter') {
+      node.setAttribute('value', String(deferredValue));
+      if (Number.isFinite(Number(deferredValue))) node.value = Number(deferredValue);
+    } else if ('value' in node) {
+      node.value = String(deferredValue);
+    } else {
+      node.setAttribute('value', String(deferredValue));
+    }
+  }
+  if (hasDeferredChecked) node.checked = deferredChecked;
+  if (hasDeferredSelected) node.selected = deferredSelected;
   return node;
 }
 
@@ -154,12 +186,27 @@ export function createOriginClient({ storageKey }) {
     let closed = false;
     let activeController = null;
     let retryTimer = null;
+    let attempt = 0;
+    let lastStatus = null;
+
+    function emitStatus(nextStatus) {
+      if (nextStatus === lastStatus) return;
+      lastStatus = nextStatus;
+      onStatus?.(nextStatus);
+    }
+
+    function nextBackoffMs() {
+      const base = Math.min(30000, 2000 * (2 ** Math.min(attempt, 4)));
+      attempt += 1;
+      const jittered = Math.round(base * (0.75 + Math.random() * 0.5));
+      return Math.min(30000, Math.max(2000, jittered));
+    }
 
     async function run() {
       if (closed) return;
       activeController = new AbortController();
       try {
-        onStatus?.('connecting');
+        if (lastStatus === null) emitStatus('connecting');
         const res = await fetch(pathname, {
           method: 'GET',
           credentials: 'same-origin',
@@ -171,12 +218,13 @@ export function createOriginClient({ storageKey }) {
         });
         if (!res.ok || !res.body) {
           if (res.status === 401 || res.status === 403) {
-            onStatus?.('unauthorized');
+            emitStatus('unauthorized');
             return;
           }
-          onStatus?.('disconnected');
+          emitStatus('disconnected');
         } else {
-          onStatus?.('connected');
+          attempt = 0;
+          emitStatus('connected');
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
@@ -202,13 +250,13 @@ export function createOriginClient({ storageKey }) {
               }
             }
           }
-          if (!closed) onStatus?.('disconnected');
+          if (!closed) emitStatus('disconnected');
         }
       } catch {
-        if (!closed) onStatus?.('disconnected');
+        if (!closed) emitStatus('disconnected');
       }
       if (!closed) {
-        retryTimer = setTimeout(run, 2500);
+        retryTimer = setTimeout(run, nextBackoffMs());
       }
     }
 

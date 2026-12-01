@@ -161,10 +161,9 @@ export async function readBodyJson(req, { maxBytes = MAX_JSON_BODY, timeoutMs = 
   }
 }
 
-export function validateStateDir(stateDir, requirePrivateState) {
+export function validateStateDir(stateDir, requirePrivateState = true) {
   const resolved = path.resolve(stateDir);
-  if (!requirePrivateState) return resolved;
-  if (process.platform !== 'win32') return assertPrivateState(resolved);
+  if (requirePrivateState) return assertPrivateState(resolved);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('Private state must be an ordinary non-linked directory.');
@@ -174,8 +173,8 @@ export function validateStateDir(stateDir, requirePrivateState) {
 
 const MAX_TRUSTED_JSON_BYTES = 2 * 1024 * 1024;
 
-export function readTrustedJsonFile(filePath, requirePrivateState) {
-  if (requirePrivateState && process.platform !== 'win32') {
+export function readTrustedJsonFile(filePath, requirePrivateState = true) {
+  if (requirePrivateState) {
     assertPrivateFile(filePath);
   }
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));

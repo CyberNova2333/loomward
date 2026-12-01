@@ -15,11 +15,12 @@ export function createControlChannel({ socketPath = null } = {}) {
   const listeners = new Set();
   const socketClients = new Set();
   const recentEvents = [];
+  let nextSeq = 0;
   let server = null;
   let boundSocketPath = null;
   let closed = false;
 
-  function sanitizeEvent(raw) {
+  function sanitizeEvent(raw, seq) {
     const type = typeof raw?.type === 'string' && /^[a-z0-9._:-]{1,64}$/i.test(raw.type)
       ? raw.type
       : 'kernel.event';
@@ -29,6 +30,7 @@ export function createControlChannel({ socketPath = null } = {}) {
       ? raw.time
       : new Date().toISOString();
     return {
+      seq,
       type,
       time: rawTime,
       meta,
@@ -37,7 +39,7 @@ export function createControlChannel({ socketPath = null } = {}) {
 
   function publish(rawEvent) {
     if (closed) return null;
-    const event = sanitizeEvent(rawEvent);
+    const event = sanitizeEvent(rawEvent, ++nextSeq);
     recentEvents.push(event);
     if (recentEvents.length > MAX_RECENT_EVENTS) {
       recentEvents.splice(0, recentEvents.length - MAX_RECENT_EVENTS);

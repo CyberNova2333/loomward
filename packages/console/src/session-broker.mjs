@@ -54,6 +54,11 @@ export function createConsoleSessionBroker({
     const sid = crypto.randomBytes(32).toString('base64url');
     const csrfToken = deriveCsrf('auth', sid);
     const tabToken = crypto.randomBytes(32).toString('base64url');
+    // Preview sessions default to 'browser' persistence so multiple browser tabs reuse
+    // the same loopback preview cookie cleanly instead of kicking each other in a loop.
+    const effectivePersistence = authMethod === 'preview'
+      ? 'browser'
+      : (sessionPersistence === 'browser' ? 'browser' : 'tab');
     const session = {
       sid,
       role: 'console-admin',
@@ -61,7 +66,7 @@ export function createConsoleSessionBroker({
       tabToken,
       authMethod,
       authVersion,
-      sessionPersistence: sessionPersistence === 'browser' ? 'browser' : 'tab',
+      sessionPersistence: effectivePersistence,
       createdAt: now,
       lastSeenAt: now,
       expiresAt: now + SESSION_MAX_MS,

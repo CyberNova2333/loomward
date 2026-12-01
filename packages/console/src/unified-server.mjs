@@ -15,9 +15,11 @@ import { APPROVAL_ID, MAX_RECORD_BYTES, readJson, validRequest } from '../../../
 import { approveRequest } from '../../../local/approval-cli.mjs';
 import { writeCapabilitiesSync } from '../../../local/capabilities.mjs';
 import {
+  readAntileakCacheHealthSync,
   readAntileakConfigSync,
+  readAntileakExistingDiskPolicySync,
   writeAntileakConfigSync,
-  validatePythonRegexList,
+  validateAntileakPolicyRegexes,
   runAntileakDryRun,
   runAntileakDoctor,
   runAntileakRefresh,
@@ -68,6 +70,8 @@ import { BRAND_ICON_SVG, loadBuiltAsset, renderConsoleHtml } from './html.mjs';
 
 const KNOWN_TOOL_NAMES = new Set(TOOL_DEFINITIONS.map(def => def.name));
 const MAX_SSE_CLIENTS = 16;
+const MAX_FENCING_TEST_BODY = 256 * 1024 + 16 * 1024;
+const MAX_CONCURRENT_FENCING_TASKS = 3;
 
 function safeUserLabel() {
   try {
@@ -111,7 +115,8 @@ export async function createUnifiedConsoleServer({
   getLastSnapshot,
   getBlockedOrigins,
   passkeyDetector,
-  mcpProber = probeMcpServer,
+  mcpProber,
+  fencingRunners = null,
   serviceController,
   getKernelSummary = () => ({ roots: [], units: [], pendingTrustDecisions: [] }),
   getRecentChannelEvents = () => [],
@@ -122,10 +127,27 @@ export async function createUnifiedConsoleServer({
   if (previewAutoSession && !isLoopbackHost(host)) {
     throw new Error('Preview auto-session mode is strictly restricted to loopback hosts.');
   }
+  const effectiveMcpProber = typeof mcpProber === 'function'
+    ? mcpProber
+    : previewAutoSession === true
+      ? async () => ({
+          ok: false,
+          latencyMs: 0,
+          error: 'Preview mode disables external MCP probing (offline stub).',
+        })
+      : probeMcpServer;
+  const effectiveFencingRunners = {
+    validateRegexes: typeof fencingRunners?.validateRegexes === 'function' ? fencingRunners.validateRegexes : validateAntileakPolicyRegexes,
+    dryRun: typeof fencingRunners?.dryRun === 'function' ? fencingRunners.dryRun : runAntileakDryRun,
+    doctor: typeof fencingRunners?.doctor === 'function' ? fencingRunners.doctor : runAntileakDoctor,
+    refresh: typeof fencingRunners?.refresh === 'function' ? fencingRunners.refresh : runAntileakRefresh,
+  };
   const sseClients = new Map();
   const activeProbes = new Set();
   const activeProbeIds = new Set();
+  const activeFencingTasks = new Set();
   const shutdownController = new AbortController();
+  let fencingRefreshInFlight = false;
   let serviceActionInFlight = false;
   let actualPort = port;
 
@@ -159,12 +181,13 @@ export async function createUnifiedConsoleServer({
       ...(session ? { csrfToken: session.csrfToken } : {}),
       lockedUntilMs: broker.getLockedUntilMs(),
       ...publicWebUiAuthSummary(authRecord, { includePrivateMeta: Boolean(session) }),
+      ...(session?.sessionPersistence ? { sessionPersistence: session.sessionPersistence } : {}),
     };
   }
 
   function isSetupAuthorized(req, authRecord, bodySetupToken) {
     const session = broker.authenticateSession(req, authRecord);
-    if (session) return { ok: true, via: 'session', session };
+    if (session && session.authMethod !== 'preview') return { ok: true, via: 'session', session };
     if (verifySetupTicketMatch(authRecord, bodySetupToken)) return { ok: true, via: 'ticket', session: null };
     return { ok: false };
   }
@@ -181,8 +204,8 @@ export async function createUnifiedConsoleServer({
     return broker.verifyAuthenticatedCsrf(req, session);
   }
 
-  async function readAuthenticatedJson(req, res, session) {
-    const body = await readBodyJson(req);
+  async function readAuthenticatedJson(req, res, session, bodyOptions) {
+    const body = await readBodyJson(req, bodyOptions);
     const freshAuth = loadCurrentAuthRecord();
     if (freshAuth.error) {
       sendJson(res, 403, { error: freshAuth.error, code: 'AUTH_CONFIG_ERROR' });
@@ -202,6 +225,26 @@ export async function createUnifiedConsoleServer({
 
   function enrichSnapshot(snap, panels) {
     const rawKernel = getKernelSummary() || {};
+    const rootsList = Array.isArray(rawKernel.roots) ? rawKernel.roots : [];
+    const unitsList = Array.isArray(rawKernel.units) ? rawKernel.units : [];
+    const pendingTrustList = Array.isArray(rawKernel.pendingTrustDecisions) ? rawKernel.pendingTrustDecisions : [];
+    const antileakUnit = unitsList.find(u => (u?.id || u) === 'antileak') || null;
+    const antileakMounted = Boolean(antileakUnit);
+    let antileakCache;
+    try {
+      const wsRoots = loadCurrentWorkspaceRoots();
+      antileakCache = readAntileakCacheHealthSync(stateDir, { workspaceRoots: wsRoots, requirePrivateState });
+    } catch {
+      antileakCache = {
+        status: 'error',
+        updatedAt: null,
+        expiresInSeconds: 0,
+        privateCount: 0,
+        patternCount: 0,
+        ownerCount: 0,
+        sources: [],
+      };
+    }
     const normalizedSecurity = snap?.security
       ? {
           ...snap.security,
@@ -213,10 +256,17 @@ export async function createUnifiedConsoleServer({
       ...(normalizedSecurity ? { security: normalizedSecurity } : {}),
       originRole: 'unified',
       consoleOrigin: getConsoleOrigin(),
+      antileak: {
+        mounted: antileakMounted,
+        unitStatus: antileakUnit?.status || (antileakMounted ? 'mounted' : 'not-mounted'),
+        status: antileakCache.status,
+        cache: antileakCache,
+      },
       kernel: {
-        roots: Array.isArray(rawKernel.roots) ? rawKernel.roots : [],
-        units: Array.isArray(rawKernel.units) ? rawKernel.units : [],
-        pendingTrustDecisions: Array.isArray(rawKernel.pendingTrustDecisions) ? rawKernel.pendingTrustDecisions : [],
+        roots: rootsList,
+        units: unitsList,
+        pendingTrustDecisions: pendingTrustList,
+        connected: Boolean(rawKernel.connected ?? (rootsList.length > 0 || unitsList.length > 0)),
       },
       channelEvents: getRecentChannelEvents(),
       panels: Array.isArray(panels) ? panels : [],
@@ -271,20 +321,23 @@ export async function createUnifiedConsoleServer({
 
   function sanitizeProbeForClient(rawProbe, serverConfig) {
     if (!rawProbe || typeof rawProbe !== 'object') {
-      return { ok: false, latencyMs: 0, error: 'Probe failed.' };
+      return { ok: false, latencyMs: 0, toolCount: 0, error: 'Probe failed.' };
     }
     if (rawProbe.ok) {
+      const tools = Array.isArray(rawProbe.tools) ? rawProbe.tools : [];
       return {
         ok: true,
         latencyMs: Number.isFinite(rawProbe.latencyMs) ? rawProbe.latencyMs : 0,
         ...(rawProbe.protocolVersion ? { protocolVersion: rawProbe.protocolVersion } : {}),
         ...(rawProbe.serverInfo ? { serverInfo: rawProbe.serverInfo } : {}),
-        tools: Array.isArray(rawProbe.tools) ? rawProbe.tools : [],
+        tools,
+        toolCount: tools.length,
       };
     }
     return {
       ok: false,
       latencyMs: Number.isFinite(rawProbe.latencyMs) ? rawProbe.latencyMs : 0,
+      toolCount: 0,
       error: redactSecretsFromText(rawProbe.error || 'Failed to connect to external MCP server.', serverConfig),
     };
   }
@@ -320,7 +373,7 @@ export async function createUnifiedConsoleServer({
     activeProbes.add(ctrl);
     activeProbeIds.add(serverConfig.id);
     try {
-      const raw = await mcpProber(serverConfig, { stateDir, blockedOrigins, signal: ctrl.signal });
+      const raw = await effectiveMcpProber(serverConfig, { stateDir, blockedOrigins, signal: ctrl.signal });
       return sanitizeProbeForClient(raw, serverConfig);
     } finally {
       clearTimeout(timer);
@@ -328,6 +381,46 @@ export async function createUnifiedConsoleServer({
       shutdownController.signal.removeEventListener('abort', onShutdown);
       activeProbes.delete(ctrl);
       activeProbeIds.delete(serverConfig.id);
+    }
+  }
+
+  async function runBoundedFencingTask(res, { isRefresh = false, maxWallMs = 25000 } = {}, fn) {
+    if (res.closed && !res.writableEnded) {
+      const err = new Error('Client disconnected during anti-leak operation.');
+      err.status = 499;
+      throw err;
+    }
+    if (isRefresh && fencingRefreshInFlight) {
+      const err = new Error('An anti-leak private cache refresh is already in progress.');
+      err.status = 409;
+      throw err;
+    }
+    if (activeFencingTasks.size >= MAX_CONCURRENT_FENCING_TASKS) {
+      const err = new Error('Too many concurrent anti-leak operations in progress.');
+      err.status = 429;
+      throw err;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error(`Anti-leak operation timed out after ${maxWallMs}ms.`)), Math.max(1000, maxWallMs));
+    timer.unref?.();
+    const onResClose = () => {
+      if (!res.writableEnded) ctrl.abort(new Error('Client disconnected during anti-leak operation.'));
+    };
+    const onShutdown = () => ctrl.abort(new Error('Console server shutting down.'));
+    res.on('close', onResClose);
+    if (shutdownController.signal.aborted) ctrl.abort(new Error('Console server shutting down.'));
+    else shutdownController.signal.addEventListener('abort', onShutdown, { once: true });
+
+    activeFencingTasks.add(ctrl);
+    if (isRefresh) fencingRefreshInFlight = true;
+    try {
+      return await fn(ctrl.signal);
+    } finally {
+      clearTimeout(timer);
+      res.off('close', onResClose);
+      shutdownController.signal.removeEventListener('abort', onShutdown);
+      activeFencingTasks.delete(ctrl);
+      if (isRefresh) fencingRefreshInFlight = false;
     }
   }
 
@@ -348,6 +441,7 @@ export async function createUnifiedConsoleServer({
             probe: {
               ok: false,
               latencyMs: 0,
+              toolCount: 0,
               error: redactSecretsFromText(err?.message || fallback, target),
             },
             server: target,
@@ -360,6 +454,7 @@ export async function createUnifiedConsoleServer({
       probe = {
         ok: false,
         latencyMs: 0,
+        toolCount: 0,
         error: redactSecretsFromText(err?.message || 'Probe failed.', target),
       };
     }
@@ -428,10 +523,15 @@ export async function createUnifiedConsoleServer({
       if (req.headers.origin && !verifyOriginForPort(req, actualPort)) return sendJson(res, 403, { error: 'Cross-origin request rejected.' }), true;
       const authRecord = loadCurrentAuthRecord();
       const session = broker.authenticateSession(req, authRecord);
-      if (session) return sendJson(res, 200, formatAuthStatePayload(authRecord, session)), true;
+      if (session) {
+        return sendJson(res, 200, {
+          ...formatAuthStatePayload(authRecord, session),
+          ...(session.authMethod === 'preview' ? { tabToken: session.tabToken } : {}),
+        }), true;
+      }
       const cookies = parseCookieHeader(req.headers.cookie);
       if (isPreviewAutoEligible(authRecord) && cookies.get(CONSOLE_PREVIEW_LOCKED_COOKIE) !== '1') {
-        const previewSession = broker.createSession('preview', authRecord.authVersion || 0, authRecord.sessionPersistence || 'tab');
+        const previewSession = broker.createSession('preview', authRecord.authVersion || 0, 'browser');
         appendSanitizedConnectorLog(stateDir, 'webui_auth', { outcome: 'preview_auto_session' });
         return sendJson(res, 200, {
           ...formatAuthStatePayload(authRecord, previewSession),
@@ -450,7 +550,7 @@ export async function createUnifiedConsoleServer({
       if (!isPreviewAutoEligible(authRecord)) {
         return sendJson(res, 403, { error: 'Local preview zero-initialization mode is disabled or real console credentials are configured.' }), true;
       }
-      const previewSession = broker.createSession('preview', authRecord.authVersion || 0, authRecord.sessionPersistence || 'tab');
+      const previewSession = broker.createSession('preview', authRecord.authVersion || 0, 'browser');
       appendSanitizedConnectorLog(stateDir, 'webui_auth', { outcome: 'preview_manual_enter' });
       return sendJson(res, 200, {
         ok: true,
@@ -753,7 +853,11 @@ export async function createUnifiedConsoleServer({
     if (req.method === 'GET' && pathname === '/api/mcp-servers') {
       if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' }), true;
       const roots = loadCurrentWorkspaceRoots();
-      const mcpServers = publicMcpRegistrySnapshot(stateDir, { workspaceRoots: roots, blockedOrigins: getBlockedOrigins() });
+      const mcpServers = publicMcpRegistrySnapshot(stateDir, {
+        workspaceRoots: roots,
+        blockedOrigins: getBlockedOrigins(),
+        requirePrivateState,
+      });
       return sendJson(res, 200, { ok: true, mcpServers }), true;
     }
 
@@ -889,8 +993,22 @@ export async function createUnifiedConsoleServer({
       } catch (err) {
         return sendJson(res, 400, { error: err?.message || 'Cannot update MCP server toggle.' }), true;
       }
-      appendSanitizedConnectorLog(stateDir, 'mcp_server_toggled', { serverId: updated.id });
-      controlChannel?.publish({ type: 'mcp.toggled', serverId: updated.id });
+      const toggledToolName = typeof body?.toolName === 'string' && body.toolName.trim() ? body.toolName.trim() : null;
+      const toggledEnabled = toggledToolName ? Boolean(body?.enabled) : Boolean(updated.enabled);
+      appendSanitizedConnectorLog(stateDir, 'mcp_server_toggled', {
+        serverId: updated.id,
+        ...(toggledToolName ? { toolName: toggledToolName } : {}),
+        enabled: toggledEnabled,
+        outcome: toggledToolName
+          ? `${toggledToolName}=${toggledEnabled ? 'on' : 'off'}`
+          : (toggledEnabled ? 'enabled' : 'disabled'),
+      });
+      controlChannel?.publish({
+        type: 'mcp.toggled',
+        serverId: updated.id,
+        ...(toggledToolName ? { toolName: toggledToolName } : {}),
+        enabled: toggledEnabled,
+      });
       const snap = await refreshSnapshot({ force: true });
       return sendJson(res, 200, { ok: true, server: publicMcpServerSummary(updated), snapshot: snap }), true;
     }
@@ -901,7 +1019,7 @@ export async function createUnifiedConsoleServer({
       if (!parsed) return true;
       const roots = loadCurrentWorkspaceRoots();
       const blockedOrigins = getBlockedOrigins();
-      const reg = readMcpServersSync(stateDir, { workspaceRoots: roots, blockedOrigins });
+      const reg = readMcpServersSync(stateDir, { workspaceRoots: roots, blockedOrigins, requirePrivateState });
       if (reg.error) return sendJson(res, 400, { error: reg.error }), true;
       const target = reg.servers.find(s => s.id === parsed.body?.id);
       if (!target) return sendJson(res, 404, { error: 'MCP server not found.' }), true;
@@ -1288,6 +1406,12 @@ export async function createUnifiedConsoleServer({
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/service') {
         if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
+        if (session.authMethod === 'preview') {
+          return sendJson(res, 403, {
+            error: 'Host service control is disabled in local preview mode.',
+            code: 'PREVIEW_DISABLED',
+          });
+        }
         const parsed = await readAuthenticatedJson(req, res, session);
         if (!parsed) return;
         const { body } = parsed;
@@ -1372,13 +1496,24 @@ export async function createUnifiedConsoleServer({
         const parsed = await readAuthenticatedJson(req, res, session);
         if (!parsed) return;
         const roots = loadCurrentWorkspaceRoots();
-        const patch = parsed.body?.config && typeof parsed.body.config === 'object' ? parsed.body.config : parsed.body;
+        const patch = parsed.body?.config && typeof parsed.body.config === 'object' && !Array.isArray(parsed.body.config)
+          ? parsed.body.config
+          : parsed.body;
         try {
-          await validatePythonRegexList([
-            ...(Array.isArray(patch?.forbiddenPatterns) ? patch.forbiddenPatterns : []),
-            ...(Array.isArray(patch?.secretRegexes) ? patch.secretRegexes : []),
-          ]);
-          const updated = writeAntileakConfigSync(stateDir, patch, { workspaceRoots: roots, requirePrivateState });
+          const updated = await runBoundedFencingTask(res, { maxWallMs: 12000 }, async signal => {
+            const existingPolicy = readAntileakExistingDiskPolicySync(stateDir, {
+              workspaceRoots: roots,
+              requirePrivateState,
+            });
+            await effectiveFencingRunners.validateRegexes(patch, existingPolicy, stateDir, { signal });
+            if (signal.aborted) {
+              const err = new Error('Client disconnected during anti-leak configuration save.');
+              err.status = 499;
+              throw err;
+            }
+            return writeAntileakConfigSync(stateDir, patch, { workspaceRoots: roots, requirePrivateState });
+          });
+          if (res.writableEnded || res.closed) return;
           appendSanitizedConnectorLog(stateDir, 'fencing_policy_saved', {
             outcome: 'saved',
           });
@@ -1389,37 +1524,54 @@ export async function createUnifiedConsoleServer({
           await refreshSnapshot({ force: true }).catch(() => {});
           return sendJson(res, 200, { ok: true, ...updated });
         } catch (err) {
-          return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Invalid anti-leak fencing configuration.') });
+          if (res.headersSent || res.writableEnded) return;
+          const status = Number.isInteger(err?.status) ? err.status : 400;
+          return sendJson(res, status, { error: redactSecretsFromText(err?.message || 'Invalid anti-leak fencing configuration.') });
         }
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/fencing/test') {
         if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
+        const parsed = await readAuthenticatedJson(req, res, session, { maxBytes: MAX_FENCING_TEST_BODY });
         if (!parsed) return;
         const roots = loadCurrentWorkspaceRoots();
         try {
-          const result = await runAntileakDryRun(stateDir, {
+          const result = await runBoundedFencingTask(res, { maxWallMs: 12000 }, signal => effectiveFencingRunners.dryRun(stateDir, {
             text: typeof parsed.body?.text === 'string' ? parsed.body.text : '',
             workspaceRoots: roots,
             requirePrivateState,
-          });
+            signal,
+          }));
+          if (res.writableEnded || res.closed) return;
           appendSanitizedConnectorLog(stateDir, 'fencing_dry_run', {
             outcome: result.decision,
           });
           return sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Anti-leak dry-run inspection failed.') });
+          if (res.headersSent || res.writableEnded) return;
+          const status = Number.isInteger(err?.status) ? err.status : 400;
+          return sendJson(res, status, { error: redactSecretsFromText(err?.message || 'Anti-leak dry-run inspection failed.') });
         }
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/fencing/refresh') {
         if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
+        if (session.authMethod === 'preview') {
+          return sendJson(res, 403, {
+            error: 'Private repository cache refresh is disabled in local preview mode.',
+            code: 'PREVIEW_DISABLED',
+          });
+        }
         const parsed = await readAuthenticatedJson(req, res, session);
         if (!parsed) return;
         const roots = loadCurrentWorkspaceRoots();
         try {
-          const result = await runAntileakRefresh(stateDir, { workspaceRoots: roots, requirePrivateState });
+          const result = await runBoundedFencingTask(res, { isRefresh: true, maxWallMs: 25000 }, signal => effectiveFencingRunners.refresh(stateDir, {
+            workspaceRoots: roots,
+            requirePrivateState,
+            signal,
+          }));
+          if (res.writableEnded || res.closed) return;
           appendSanitizedConnectorLog(stateDir, 'fencing_cache_refreshed', {
             outcome: result.ok ? 'ok' : 'error',
           });
@@ -1430,7 +1582,9 @@ export async function createUnifiedConsoleServer({
           await refreshSnapshot({ force: true }).catch(() => {});
           return sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Failed to refresh anti-leak private cache.') });
+          if (res.headersSent || res.writableEnded) return;
+          const status = Number.isInteger(err?.status) ? err.status : 400;
+          return sendJson(res, status, { error: redactSecretsFromText(err?.message || 'Failed to refresh anti-leak private cache.') });
         }
       }
 
@@ -1440,13 +1594,20 @@ export async function createUnifiedConsoleServer({
         if (!parsed) return;
         const roots = loadCurrentWorkspaceRoots();
         try {
-          const result = await runAntileakDoctor(stateDir, { workspaceRoots: roots, requirePrivateState });
+          const result = await runBoundedFencingTask(res, { maxWallMs: 12000 }, signal => effectiveFencingRunners.doctor(stateDir, {
+            workspaceRoots: roots,
+            requirePrivateState,
+            signal,
+          }));
+          if (res.writableEnded || res.closed) return;
           appendSanitizedConnectorLog(stateDir, 'fencing_doctor_checked', {
             outcome: result.ok ? 'ok' : 'warn',
           });
           return sendJson(res, 200, { ok: true, result });
         } catch (err) {
-          return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Anti-leak doctor check failed.') });
+          if (res.headersSent || res.writableEnded) return;
+          const status = Number.isInteger(err?.status) ? err.status : 400;
+          return sendJson(res, status, { error: redactSecretsFromText(err?.message || 'Anti-leak doctor check failed.') });
         }
       }
 
@@ -1493,6 +1654,9 @@ export async function createUnifiedConsoleServer({
       for (const ctrl of activeProbes) ctrl.abort();
       activeProbes.clear();
       activeProbeIds.clear();
+      for (const ctrl of activeFencingTasks) ctrl.abort();
+      activeFencingTasks.clear();
+      fencingRefreshInFlight = false;
       for (const client of sseClients.keys()) client.end();
       sseClients.clear();
       await new Promise(resolve => {
