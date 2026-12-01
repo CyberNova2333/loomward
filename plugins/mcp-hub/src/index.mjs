@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import path from 'node:path';
-import { validateConsolePanelDecl } from '@loomward/shared';
+import {
+  RESERVED_FIRST_PARTY_SERVERS,
+  validateConsolePanelDecl,
+} from '@loomward/shared';
 import { createExternalMcpHub, probeMcpServer } from '../../../local/mcp-client.mjs';
 import { parseExternalToolName } from '../../../local/mcp-registry.mjs';
 import { isValidExternalToolName } from '../../../local/request-policy.mjs';
@@ -10,9 +13,6 @@ export { contract } from './contract.mjs';
 export { createExternalMcpHub, probeMcpServer };
 
 export const name = 'plugin-mcp-hub';
-
-// First-party extension tool namespaces must never be shadowed or hijacked by external mcp-hub servers.
-const RESERVED_FIRST_PARTY_SERVERS = new Set(['decisions', 'cloudforge']);
 
 export function createMcpHubDescriptor() {
   return Object.freeze({
@@ -29,6 +29,7 @@ export function createMcpHubToolProvider({
   workspaceRoots,
   auditFile,
   blockedOrigins = [],
+  requirePrivateState = true,
 } = {}) {
   const effectiveHub = hub ?? (
     stateDir
@@ -37,6 +38,7 @@ export function createMcpHubToolProvider({
           workspaceRoots,
           auditFile: auditFile || path.join(stateDir, 'audit.jsonl'),
           blockedOrigins,
+          requirePrivateState,
         })
       : null
   );
@@ -55,14 +57,6 @@ export function createMcpHubToolProvider({
       if (typeof effectiveHub.getConfiguredToolScopes === 'function') {
         const scopes = effectiveHub.getConfiguredToolScopes();
         if (scopes instanceof Map && scopes.has(toolName)) return true;
-      }
-      if (typeof effectiveHub.checkToolEnabled === 'function') {
-        const check = effectiveHub.checkToolEnabled(toolName);
-        if (check?.enabled) return true;
-        if (typeof check?.reason === 'string' && /is not configured\.$/i.test(check.reason)) {
-          return false;
-        }
-        return Boolean(check?.reason);
       }
       return false;
     },
@@ -140,12 +134,20 @@ export function apply(ctx, config = {}) {
       executionBoundary: 'out-of-process',
       getSnapshot() {
         const h = provider.health();
-        const toolCount = provider.getToolScopes().size;
+        const scopes = provider.getToolScopes();
+        const totalToolCount = scopes.size;
+        let enabledToolCount = 0;
+        for (const toolName of scopes.keys()) {
+          if (provider.checkToolEnabled(toolName)?.enabled) {
+            enabledToolCount += 1;
+          }
+        }
         return {
           status: h.status === 'ready' ? 'ok' : 'idle',
           summary: [
             { label: '运行状态', value: h.status, tone: h.status === 'ready' ? 'ok' : 'neutral' },
-            { label: '已登记工具', value: String(toolCount), tone: 'info' },
+            { label: '已启用工具', value: String(enabledToolCount), tone: enabledToolCount > 0 ? 'ok' : 'neutral' },
+            { label: '总登记工具', value: String(totalToolCount), tone: 'info' },
             { label: '隔离边界', value: 'out-of-process', tone: 'ok' },
           ],
           notices: [

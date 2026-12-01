@@ -13,6 +13,7 @@
     "@loomward/shared": "workspace:*"
   },
   "scripts": {
-    "check": "node --check src/index.mjs && node --check src/contract.mjs"
+    "check": "node --check src/index.mjs && node --check src/contract.mjs",
+    "test": "node --test test/*.test.mjs"
   }
 }
