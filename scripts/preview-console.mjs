@@ -5,11 +5,9 @@
 // Runs ONLY on 127.0.0.1 inside an isolated temporary state directory; never used by installed production daemons.
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { startLoomWardDaemon } from '../packages/host/src/daemon.mjs';
-import { writeModerationConfigSync } from '../local/moderation-config.mjs';
 import { writeAntileakConfigSync } from '../local/antileak-config.mjs';
 
 function parsePreviewArgs(argv = process.argv.slice(2)) {
@@ -28,19 +26,6 @@ function parsePreviewArgs(argv = process.argv.slice(2)) {
     }
   }
   return { consolePort };
-}
-
-async function startSampleMockModelServer() {
-  const srv = http.createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      res.statusCode = 200;
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ choices: [{ message: { content: '{"safe":true,"score":0.05,"categories":[]}' } }] }));
-    });
-  });
-  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
-  return { server: srv, url: `http://127.0.0.1:${srv.address().port}` };
 }
 
 const { consolePort } = parsePreviewArgs();
@@ -89,15 +74,6 @@ writeAntileakConfigSync(stateDir, {
   privateCacheTtl: 28800,
 }, { workspaceRoots: [workspace], requirePrivateState: true });
 
-const mockLlm = await startSampleMockModelServer();
-writeModerationConfigSync(stateDir, {
-  mode: 'local-only',
-  policyProfile: 'balanced',
-  defaultScope: 'combined',
-  cloudOptIn: false,
-  localGuard: { kind: 'ollama', endpoint: 'http://127.0.0.1:11434', model: 'qwen3.5:9b', think: false, timeoutMs: 5000 },
-}, { workspaceRoots: [workspace], requirePrivateState: true });
-
 const daemon = await startLoomWardDaemon({
   rootDir: path.resolve(import.meta.dirname, '..'),
   stateDir,
@@ -119,7 +95,6 @@ const daemon = await startLoomWardDaemon({
   },
   relay: { autoStart: false },
   enableMcpHub: false,
-  enableLlmModeration: false,
   secretLoader: () => ({ bridgeToken: `preview-${crypto.randomBytes(16).toString('hex')}` }),
   approvals: { authorize: async () => ({ approved: true, id: 'apr-preview', expiresAt: Date.now() + 60_000 }) },
   consoleConfig: {
@@ -146,7 +121,6 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   await daemon.stop().catch(() => {});
-  await new Promise(r => mockLlm.server.close(r));
   await fs.rm(base, { recursive: true, force: true }).catch(() => {});
   process.exit(0);
 }

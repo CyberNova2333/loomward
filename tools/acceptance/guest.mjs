@@ -190,10 +190,7 @@ async function verifyHost() {
     await check('protectedLifecycle', lifecycle);
     await check('privatePluginState', async () => {
       const { createPluginSecretsStore } = await import('../../packages/host/src/plugin-secrets.mjs');
-      const { readModerationConfigSync, writeModerationConfigSync } = await import('../../local/moderation-config.mjs');
       const opts = { workspaceRoots: [workspace] };
-      writeModerationConfigSync(state, { enabled: false }, opts);
-      requireThat(readModerationConfigSync(state, opts).enabled === false);
       const store = () => createPluginSecretsStore({ stateDir: state, ...opts }).adminView;
       store().setSecrets('acceptance-fixture', { FIXTURE_MARKER: 'local-acceptance' });
       requireThat(store().getUnitSecretMeta('acceptance-fixture').keys.includes('FIXTURE_MARKER'));

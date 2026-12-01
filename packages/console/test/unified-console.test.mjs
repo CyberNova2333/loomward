@@ -20,17 +20,6 @@ import { startLoomWardDaemon } from '../../host/src/daemon.mjs';
 import { issueSetupTicketSync } from '../../../local/webui-auth.mjs';
 import { toBase64Url } from '../../../local/webauthn.mjs';
 import { digest as policyDigest } from '../../../local/request-policy.mjs';
-import {
-  DEFAULT_OLLAMA_ORIGIN,
-  OLLAMA_RECOMMENDED_MODELS,
-  assertValidOllamaModelTag,
-  sanitizedOllamaEnv,
-  normalizeOllamaEndpoint,
-  ollamaStreamPull,
-  startOllamaDaemon,
-  createOllamaController,
-} from '../../../local/ollama.mjs';
-
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 
 async function makeTempState(t) {
@@ -451,7 +440,7 @@ test('Unified Console enforces WebAuthn PassKey ES256 and exact two-step approva
   assert.equal(approvedFile.hash, pending.hash);
 });
 
-test('Cordis kernel + Unified Console host an isolated standalone-style LLM Content Moderation plugin via declarative console:panel@1 and input/output hooks', async t => {
+test('Cordis kernel + Unified Console host an isolated external content inspector via declarative console:panel@1 and input/output hooks', async t => {
   const { stateDir, workspace } = await makeTempState(t);
   let inspectedCount = 0;
   let blockedCount = 0;
@@ -493,13 +482,13 @@ test('Cordis kernel + Unified Console host an isolated standalone-style LLM Cont
   await daemon.control.mountExtensionUnit({
     contract: {
       schemaVersion: 1,
-      id: 'llm-moderation',
+      id: 'external-inspector',
       kind: 'extension-plugin',
       version: '1.0.0',
       executionBoundary: 'out-of-process',
-      provides: ['moderation:llm'],
+      provides: ['inspection:external'],
       consumes: ['tool:invoke@1', 'console:panel@1'],
-      registers: [{ slot: 'console:panel@1', name: 'llm-moderation' }],
+      registers: [{ slot: 'console:panel@1', name: 'external-inspector' }],
       writes: {
         hooks: [
           { slot: 'tool:invoke@1', phase: 'before' },
@@ -511,10 +500,10 @@ test('Cordis kernel + Unified Console host an isolated standalone-style LLM Cont
     },
     trust: { autoApproveTrusted: true },
     load: () => ({
-      name: 'llm-moderation',
+      name: 'external-inspector',
       apply(ctx) {
-        ctx.get('console:panel@1').register('llm-moderation', validateConsolePanelDecl({
-          id: 'llm-moderation',
+        ctx.get('console:panel@1').register('external-inspector', validateConsolePanelDecl({
+          id: 'external-inspector',
           title: 'LLM 内容审核引擎',
           subtitle: '零耦合可独立交付的输入/输出内容风控插件',
           category: 'moderation',
@@ -552,7 +541,7 @@ test('Cordis kernel + Unified Console host an isolated standalone-style LLM Cont
               categories: ['safety.prohibited'],
               score: 0.99,
               ruleId: 'LLM-MOD-1',
-              reason: 'Blocked by standalone LLM content moderation engine.',
+              reason: 'Blocked by external content inspector.',
             }, { stage: 'input' });
             throw new ToolBlockedError(v.reason, { code: 'MODERATION_BLOCKED', rule: v.ruleId });
           }
@@ -630,7 +619,7 @@ test('Cordis kernel + Unified Console host an isolated standalone-style LLM Cont
   assert.equal(panelsRes.status, 200);
   const panels = panelsRes.json().panels;
   assert.equal(panels.length, 1);
-  assert.equal(panels[0].id, 'llm-moderation');
+  assert.equal(panels[0].id, 'external-inspector');
   assert.equal(panels[0].status, 'warn');
   assert.equal(panels[0].links.length, 1);
   assert.equal(panels[0].links[0].href, 'https://example.test/moderation');
@@ -667,7 +656,8 @@ test('built console assets enforce allowlist, safe URL filtering, and zero legac
   assert.equal(consoleJs.includes('issue-console-ticket'), false);
   assert.match(consoleJs, /noopener noreferrer/);
   assert.match(consoleJs, /lw-svg-diagram/);
-  assert.match(consoleJs, /lw-radio-item/);
+  assert.doesNotMatch(consoleJs, /\/api\/moderation\//);
+  assert.doesNotMatch(consoleJs, /lw-ollama-/);
   assert.match(consoleJs, /lw-switch-pill/);
   assert.match(consoleJs, /lw-metric-ledger/);
   assert.match(consoleJs, /lw-meta-chips/);
@@ -1078,7 +1068,7 @@ test('Unified Console /api/mcp-servers/save and /import enforce bounded probing,
   await fs.writeFile(mcpServersFilePath(stateDir), savedBackupForCorrupt, { mode: 0o600 });
 });
 
-test('Unified Console manages write-only plugin secrets and moderation policy config without exposing plaintext secrets', async t => {
+test('Unified Console manages write-only plugin secrets without exposing plaintext secrets', async t => {
   const { createPluginSecretsStore } = await import('../../host/src/plugin-secrets.mjs');
   let consoleSrv;
   t.after(async () => { await consoleSrv?.close(); });
@@ -1115,294 +1105,34 @@ test('Unified Console manages write-only plugin secrets and moderation policy co
   const saveSec = await httpCall(consoleSrv.url, '/api/plugin-secrets/save', {
     method: 'POST',
     headers: authHeaders,
-    body: JSON.stringify({ unitId: 'llm-moderation', secrets: { OPENAI_API_KEY: 'sk-canary-never-echo-99999999' } }),
+    body: JSON.stringify({ unitId: 'external-inspector', secrets: { SERVICE_API_KEY: 'sk-canary-never-echo-99999999' } }),
   });
   assert.equal(saveSec.status, 200);
   assert.equal(saveSec.text.includes('sk-canary-never-echo'), false);
-  assert.deepEqual(saveSec.json().meta.keys, ['OPENAI_API_KEY']);
+  assert.deepEqual(saveSec.json().meta.keys, ['SERVICE_API_KEY']);
 
   const listMeta = await httpCall(consoleSrv.url, '/api/plugin-secrets/meta', {
     headers: { cookie, 'x-loomward-tab-auth': tab },
   });
   assert.equal(listMeta.status, 200);
   assert.equal(listMeta.text.includes('sk-canary-never-echo'), false);
-  assert.equal(listMeta.json().units[0].unitId, 'llm-moderation');
+  assert.equal(listMeta.json().units[0].unitId, 'external-inspector');
 
-  const badModCfg = await httpCall(consoleSrv.url, '/api/moderation/config', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ policyProfile: 'strict', fallback: { onAllFailedOutput: 'warn-experimental' } }),
-  });
-  assert.equal(badModCfg.status, 400);
 
-  const invalidAlerts = await httpCall(consoleSrv.url, '/api/moderation/config', {
-    method: 'POST', headers: authHeaders, body: JSON.stringify({ injectionAlerts: { globalThreshold: -1 } }),
-  });
-  assert.equal(invalidAlerts.status, 400);
-
-  const goodModCfg = await httpCall(consoleSrv.url, '/api/moderation/config', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({
-      mode: 'guard-plus-canary',
-      policyProfile: 'balanced',
-      cloudOptIn: true,
-      cloudProvider: 'baidu-aip',
-      injectionAlerts: { clientThreshold: 1, globalThreshold: 6 },
-      localGuard: { endpoint: 'http://127.0.0.1:11434', model: 'qwen3-guard' },
-      canary: { enabled: true, endpoint: 'http://127.0.0.1:11434', model: 'qwen2.5-0.5b' },
-    }),
-  });
-  assert.equal(goodModCfg.status, 200);
-  assert.equal(goodModCfg.json().config.mode, 'guard-plus-canary');
-  assert.equal(goodModCfg.json().config.cloudProvider, 'baidu-aip');
-  assert.ok(events.some(e => e.type === 'plugin.secrets_updated' && e.meta?.unitId === 'llm-moderation'));
-  assert.ok(events.some(e => e.type === 'moderation.config_updated' && e.meta?.mode === 'guard-plus-canary'));
-
-  const limits = goodModCfg.json().config.injectionAlerts;
-  assert.deepEqual(limits, { clientThreshold: 1, globalThreshold: 6 });
-  const { createInjectionAlertStore } = await import('../../../local/injection-alerts.mjs');
-  const writer = createInjectionAlertStore({ stateDir, workspaceRoots: [workspace] });
-  try {
-    writer.record({ clientRef: 'a'.repeat(64), requestId: 'private-test-request', toolName: 'read_file',
-      stage: 'input', source: 'input', rule: 'prompt.injection', action: 'block' }, limits);
-  } finally { writer.close(); }
-  const unauthStatus = await httpCall(consoleSrv.url, '/api/status');
-  assert.equal(unauthStatus.status, 401);
-  assert.equal(unauthStatus.json().injectionAlerts, undefined);
+  assert.ok(events.some(e => e.type === 'plugin.secrets_updated' && e.meta?.unitId === 'external-inspector'));
+  const unauthSec = await httpCall(consoleSrv.url, '/api/plugin-secrets/meta');
+  assert.equal(unauthSec.status, 401);
   const statusAfter = await httpCall(consoleSrv.url, '/api/status', {
     headers: { cookie, 'x-loomward-tab-auth': tab },
   });
   assert.equal(statusAfter.status, 200);
-  const alerts = statusAfter.json().injectionAlerts;
-  assert.equal(alerts.activeCount, 1);
-  assert.equal(alerts.items[0].samples[0].tool, 'read_file');
-  assert.doesNotMatch(JSON.stringify(alerts), /private-test-request/);
-  const auditEvents = statusAfter.json().events || [];
-  const secEv = auditEvents.find(ev => ev.name === 'plugin_secret_saved');
-  const modEv = auditEvents.find(ev => ev.name === 'moderation_config_saved');
+  assert.equal(statusAfter.json().injectionAlerts, undefined);
+  const secEv = (statusAfter.json().events || []).find(ev => ev.name === 'plugin_secret_saved');
   assert.equal(secEv?.tone, 'ok');
-  assert.equal(secEv?.label, '写入插件密钥');
-  assert.equal(modEv?.tone, 'ok');
-  assert.equal(modEv?.label, '更新审查策略');
-
-  // Unauthenticated access to secrets or moderation routes must remain denied.
-  const unauthSec = await httpCall(consoleSrv.url, '/api/plugin-secrets/meta');
-  assert.equal(unauthSec.status, 401);
-  const unauthMod = await httpCall(consoleSrv.url, '/api/moderation/config', { method: 'POST', body: '{}' });
-  assert.equal(unauthMod.status, 401);
-});
-
-async function startMockOllamaServer(t) {
-  const recordedChats = [];
-  const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const bodyText = Buffer.concat(chunks).toString('utf8');
-    if (req.url === '/api/version') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ version: '0.40.16-test' }));
-      return;
-    }
-    if (req.url === '/api/tags') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({
-        models: [
-          {
-            name: 'qwen3.5:9b',
-            size: 6_600_000_000,
-            details: { parameter_size: '9.7B', quantization_level: 'Q4_K_M', family: 'qwen35' },
-            capabilities: ['completion', 'vision', 'thinking'],
-          },
-        ],
-      }));
-      return;
-    }
-    if (req.url === '/api/ps') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ models: [{ name: 'qwen3.5:9b', size_vram: 6_600_000_000 }] }));
-      return;
-    }
-    if (req.url === '/api/pull') {
-      const parsed = JSON.parse(bodyText || '{}');
-      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
-      res.write(`${JSON.stringify({ status: 'pulling manifest' })}\n`);
-      res.write(`${JSON.stringify({ status: `downloading ${parsed.model}`, total: 1000, completed: 500 })}\n`);
-      res.write(`${JSON.stringify({ status: 'success', total: 1000, completed: 1000 })}\n`);
-      res.end();
-      return;
-    }
-    if (req.url === '/api/chat') {
-      const parsed = JSON.parse(bodyText || '{}');
-      recordedChats.push(parsed);
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ message: { role: 'assistant', content: 'SAFE' } }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => { await new Promise(resolve => server.close(resolve)); });
-  const addr = server.address();
-  return { url: `http://127.0.0.1:${addr.port}`, recordedChats };
-}
-
-test('local/ollama.mjs enforces SSRF boundaries, sanitizes env, streams pull NDJSON and tests chat against mock runtime', async t => {
-  const prevSecret = process.env.LOOMWARD_TEST_SECRET;
-  process.env.LOOMWARD_TEST_SECRET = 'never-inherit-me';
-  t.after(() => {
-    if (prevSecret === undefined) delete process.env.LOOMWARD_TEST_SECRET;
-    else process.env.LOOMWARD_TEST_SECRET = prevSecret;
-  });
-  const env = sanitizedOllamaEnv();
-  assert.equal(env.LOOMWARD_TEST_SECRET, undefined);
-  assert.equal(typeof env.PATH, 'string');
-
-  assert.throws(() => assertValidOllamaModelTag('../evil:latest'));
-  assert.throws(() => assertValidOllamaModelTag('llama;rm -rf /'));
-  assert.equal(assertValidOllamaModelTag('llama-guard3:1b'), 'llama-guard3:1b');
-
-  assert.equal(DEFAULT_OLLAMA_ORIGIN, 'http://127.0.0.1:11434');
-  assert.ok(OLLAMA_RECOMMENDED_MODELS.some(m => m.id === 'llama-guard3:1b'));
-  assert.throws(() => normalizeOllamaEndpoint('http://192.168.10.20:11434', { allowPrivateNetwork: false }));
-  assert.equal(normalizeOllamaEndpoint('http://192.168.10.20:11434/api', { allowPrivateNetwork: true }), 'http://192.168.10.20:11434');
-  assert.throws(() => normalizeOllamaEndpoint('http://169.254.169.254/latest', { allowPrivateNetwork: true }));
-  assert.throws(() => normalizeOllamaEndpoint('http://8.8.8.8:11434', { allowPrivateNetwork: true }));
-
-  await assert.rejects(() => startOllamaDaemon({ endpoint: 'http://192.168.10.20:11434' }), /private network IP/i);
-  await assert.rejects(() => startOllamaDaemon({ endpoint: 'https://gpu.example.test:11434' }), /loopback/i);
-
-  const mock = await startMockOllamaServer(t);
-  const progressEvents = [];
-  const pullRes = await ollamaStreamPull(mock.url, 'llama-guard3:1b', {
-    onProgress: ev => progressEvents.push(ev),
-  });
-  assert.equal(pullRes.ok, true);
-  assert.ok(progressEvents.some(ev => ev.percent === 50));
-
-  const ctrl = createOllamaController({
-    prober: undefined,
-    installer: async () => ({ ok: true, alreadyInstalled: false, installed: true, binaryPath: '/mock/ollama', version: '0.40.16-test' }),
-    starter: async () => ({ ok: true, alreadyRunning: true, running: true, endpoint: mock.url, version: '0.40.16-test' }),
-  });
-  t.after(() => ctrl.close());
-
-  const status = await ctrl.status({ endpoint: mock.url });
-  assert.equal(status.running, true);
-  assert.equal(status.version, '0.40.16-test');
-  assert.equal(status.models[0].name, 'qwen3.5:9b');
-  assert.equal(status.loadedModels.length, 1);
-
-  const jobRes = await ctrl.pull({ endpoint: mock.url, model: 'qwen3:0.6b' });
-  assert.equal(jobRes.ok, true);
-  assert.equal(jobRes.job.status, 'completed');
-  assert.equal(jobRes.job.percent, 100);
-
-  const testRes = await ctrl.testModel({ endpoint: mock.url, model: 'qwen3.5:9b', think: false });
-  assert.equal(testRes.ok, true);
-  assert.equal(testRes.replyPreview, 'SAFE');
-  assert.equal(mock.recordedChats.at(-1).think, false);
-});
-
-test('Unified Console exposes authenticated /api/moderation/ollama/* lifecycle routes with confirmInstall safety gate', async t => {
-  const mock = await startMockOllamaServer(t);
-  const { stateDir, workspace } = await makeTempState(t);
-  const ticket = issueSetupTicketSync(stateDir, {
-    workspaceRoots: [workspace],
-    passkeyDetector: () => ({ supported: false, reason: 'none' }),
-  });
-  let installCalls = 0;
-  let startCalls = 0;
-  const consoleSrv = await startUnifiedConsole({
-    stateDir,
-    host: '127.0.0.1',
-    consolePort: 0,
-    enableControlSocket: false,
-    passkeyDetector: () => ({ supported: false, reason: 'none' }),
-    ollamaHooks: {
-      installer: async () => {
-        installCalls += 1;
-        return { ok: true, alreadyInstalled: false, installed: true, binaryPath: '/mock/ollama', version: '0.40.16-test' };
-      },
-      starter: async ({ endpoint }) => {
-        startCalls += 1;
-        return { ok: true, alreadyRunning: false, running: true, pid: 4242, endpoint: endpoint || mock.url, version: '0.40.16-test' };
-      },
-    },
-  });
-  t.after(async () => { await consoleSrv.close(); });
-
-  const unauth = await httpCall(consoleSrv.url, '/api/moderation/ollama/status');
-  assert.equal(unauth.status, 401);
-
-  const home = await httpCall(consoleSrv.url, '/');
-  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
-  let cookie = mergeCookieHeader('', home.headers['set-cookie']);
-  const setup = await httpCall(consoleSrv.url, '/api/auth/setup/password', {
-    method: 'POST',
-    headers: { origin: consoleSrv.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
-    body: JSON.stringify({ setupToken: ticket.setupToken, password: 'Kx9!mP4#vR2@qL8$zW' }),
-  });
-  csrf = setup.json().csrfToken;
-  const tab = setup.json().tabToken;
-  cookie = mergeCookieHeader(cookie, setup.headers['set-cookie']);
-  const authHeaders = { origin: consoleSrv.url, cookie, 'x-loomward-csrf': csrf, 'x-loomward-tab-auth': tab, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
-
-  const statusRes = await httpCall(consoleSrv.url, `/api/moderation/ollama/status?endpoint=${encodeURIComponent(mock.url)}`, {
+  const removedRoute = await httpCall(consoleSrv.url, '/api/moderation/config', {
     headers: { cookie, 'x-loomward-tab-auth': tab },
   });
-  assert.equal(statusRes.status, 200);
-  assert.equal(statusRes.json().running, true);
-  assert.equal(statusRes.json().models[0].name, 'qwen3.5:9b');
-
-  const blockedMeta = await httpCall(consoleSrv.url, `/api/moderation/ollama/status?endpoint=${encodeURIComponent('http://169.254.169.254/latest')}&allowPrivateNetwork=1`, {
-    headers: { cookie, 'x-loomward-tab-auth': tab },
-  });
-  assert.equal(blockedMeta.status, 400);
-
-  const unconfirmedInstall = await httpCall(consoleSrv.url, '/api/moderation/ollama/install', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({}),
-  });
-  assert.equal(unconfirmedInstall.status, 400);
-  assert.equal(installCalls, 0);
-
-  const confirmedInstall = await httpCall(consoleSrv.url, '/api/moderation/ollama/install', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ confirmInstall: true }),
-  });
-  assert.equal(confirmedInstall.status, 200);
-  assert.equal(confirmedInstall.json().installed, true);
-  assert.equal(installCalls, 1);
-
-  const startedRes = await httpCall(consoleSrv.url, '/api/moderation/ollama/start', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ endpoint: mock.url }),
-  });
-  assert.equal(startedRes.status, 200);
-  assert.equal(startedRes.json().pid, 4242);
-  assert.equal(startCalls, 1);
-
-  const pullRes = await httpCall(consoleSrv.url, '/api/moderation/ollama/pull', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ endpoint: mock.url, model: 'llama-guard3:1b' }),
-  });
-  assert.ok(pullRes.status === 200 || pullRes.status === 202);
-  assert.equal(pullRes.json().job.status, 'completed');
-
-  const testRes = await httpCall(consoleSrv.url, '/api/moderation/ollama/test', {
-    method: 'POST',
-    headers: authHeaders,
-    body: JSON.stringify({ endpoint: mock.url, model: 'qwen3.5:9b', think: false }),
-  });
-  assert.equal(testRes.status, 200);
-  assert.equal(testRes.json().replyPreview, 'SAFE');
-  assert.equal(mock.recordedChats.at(-1).think, false);
+  assert.equal(removedRoute.status, 404);
 });
 
 test('Unified Console /api/fencing/* manages R1-R7 policy safely without leaking private repo cache entries', async t => {

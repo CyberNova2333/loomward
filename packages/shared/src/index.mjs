@@ -92,14 +92,3 @@ export {
   assertValidPluginSecretKey,
   assertValidPluginSecretValue,
 } from './plugin-secrets.mjs';
-export {
-  MODERATION_CONFIG_VERSION,
-  MODERATION_MODES,
-  MODERATION_POLICY_PROFILES,
-  MODERATION_SCOPES,
-  MODERATION_CLOUD_PROVIDERS,
-  MODERATION_STREAM_REDACT_POLICIES,
-  POLICY_PROFILE_DEFAULTS,
-  DEFAULT_MODERATION_CONFIG,
-  validateModerationConfig,
-} from './moderation-config.mjs';

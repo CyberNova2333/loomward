@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 // Orchestrates the Single-Origin loopback console server (default 127.0.0.1:18797):
-// unifies authentication, two-step approvals, capability switches, moderation & secrets config,
+// unifies authentication, two-step approvals, capability switches, plugin secrets config,
 // SSE live telemetry, tool catalog, and strictly read-only declarative console:panel@1 views.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -11,11 +11,8 @@ import {
   loadWorkspaceRootsFromStateConfig,
 } from '../../../local/capabilities.mjs';
 import { mcpServersFilePath } from '../../../local/mcp-registry.mjs';
-import { moderationConfigFilePath } from '../../../local/moderation-config.mjs';
-import { createOllamaController } from '../../../local/ollama.mjs';
 import { detectHostPasskeySupport, readWebUiAuthSync } from '../../../local/webui-auth.mjs';
 import { collectStatusSnapshot, isLoopbackHost } from '../../../local/webui.mjs';
-import { createInjectionAlertStore } from '../../../local/injection-alerts.mjs';
 import { readTrustedJsonFile, validateStateDir } from './http-security.mjs';
 import { createConsoleSessionBroker } from './session-broker.mjs';
 import { createControlChannel } from './control-channel.mjs';
@@ -64,8 +61,6 @@ export async function startUnifiedConsole({
   trustDecider = null,
   pluginSecretsAdmin = null,
   getPluginSecretsAdmin = null,
-  ollamaController = null,
-  ollamaHooks = null,
   previewAutoSession = false,
 } = {}) {
   if (!isLoopbackHost(host)) {
@@ -84,7 +79,6 @@ export async function startUnifiedConsole({
     path.join(resolvedState, 'capabilities.json'),
     path.join(resolvedState, 'webui-auth.json'),
     mcpServersFilePath(resolvedState),
-    moderationConfigFilePath(resolvedState),
   ]) {
     if (fs.lstatSync(extraFile, { throwIfNoEntry: false })) {
       assertConfigOutsideWorkspace(extraFile, startupRoots);
@@ -98,8 +92,6 @@ export async function startUnifiedConsole({
   const panelCollector = createConsolePanelCollector({ panelSlot, staticPanels });
 
   let consoleServer = null;
-  const alertStore = createInjectionAlertStore({ stateDir: resolvedState, workspaceRoots: startupRoots, readOnly: true });
-  let injectionAlerts = { activeCount: 0, items: [] };
   let lastSnapshot = null;
   let lastPanels = null;
   let lastDigest = '';
@@ -180,9 +172,7 @@ export async function startUnifiedConsole({
         lastSnapshot = snap;
         if (Array.isArray(panels)) lastPanels = panels;
         const effectivePanels = panels ?? lastPanels ?? [];
-        try { injectionAlerts = alertStore.snapshot(); }
-        catch { injectionAlerts = { unavailable: true, activeCount: 0, items: [] }; }
-        const digestHash = sha256OfSnapshot({ ...snap, injectionAlerts }, effectivePanels);
+        const digestHash = sha256OfSnapshot(snap, effectivePanels);
         const anySse = Boolean(consoleServer?.hasSseClients());
         if (broadcast && (force || digestHash !== lastDigest)) {
           lastDigest = digestHash;
@@ -228,12 +218,6 @@ export async function startUnifiedConsole({
     await controlChannel.startSocketServer(controlSocketPath || path.join(resolvedState, 'control.sock')).catch(() => null);
   }
 
-  const ollama = ollamaController ?? createOllamaController({
-    getBlockedOrigins,
-    controlChannel,
-    ...(ollamaHooks && typeof ollamaHooks === 'object' ? ollamaHooks : {}),
-  });
-
   try {
     consoleServer = await createUnifiedConsoleServer({
       host,
@@ -252,17 +236,14 @@ export async function startUnifiedConsole({
       mcpProber,
       serviceController,
       getKernelSummary,
-      getInjectionAlerts: () => injectionAlerts,
       getRecentChannelEvents: () => controlChannel.recent(),
       trustDecider,
       getPluginSecretsAdmin: () => (
         typeof getPluginSecretsAdmin === 'function' ? getPluginSecretsAdmin() : pluginSecretsAdmin
       ),
-      ollamaController: ollama,
       previewAutoSession: previewModeEnabled,
     });
   } catch (err) {
-    ollama.close?.();
     unsubChannel();
     if (ownsChannel) await controlChannel.close();
     throw err;
@@ -290,10 +271,8 @@ export async function startUnifiedConsole({
       if (fallbackTimer) clearInterval(fallbackTimer);
       if (channelRefreshTimer) clearTimeout(channelRefreshTimer);
       unsubChannel();
-      ollama.close?.();
       broker.clearAll();
       await consoleServer.close();
-      alertStore.close();
       if (ownsChannel) await controlChannel.close();
     },
   });

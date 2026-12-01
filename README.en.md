@@ -29,9 +29,11 @@ Personal local Agent security and control plane (evolved from `AgentDock Bridge`
 
 Workspace packages live under `packages/*` (core root packages) and `plugins/*` (strictly `out-of-process` extensions), while the existing v2 bridge runtime (`cloud/`, `local/`, `container/`, `scripts/`, `test/`) stays active and regression-tested during incremental migration:
 
-- **Core Packages (`packages/*`)**: `@loomward/shared` (zero-host contracts, declarative `console:panel@1`, zero-coupling `ContentInspect v1`, monotonic safety slots), `@loomward/kernel` (Cordis 4 + `KernelGuard` + frozen RPM + `PolicyTree` + `pnpm run layering`), `@loomward/cloud-relay`, `@loomward/sandbox`, `@loomward/host` (`ToolDispatchPipeline` + daemon), `@loomward/console` (single-origin unified loopback WebUI `127.0.0.1:18797` + `0600` `control.sock` + offline `esbuild` web bundles).
+- **Core Packages (`packages/*`)**: `@loomward/shared` (zero-host contracts, declarative `console:panel@1`, zero-coupling `ContentInspect v1/v2`, monotonic safety slots), `@loomward/kernel` (Cordis 4 + `KernelGuard` + frozen RPM + `PolicyTree` + `pnpm run layering`), `@loomward/cloud-relay`, `@loomward/sandbox`, `@loomward/host` (`ToolDispatchPipeline` + daemon), `@loomward/console` (single-origin unified loopback WebUI `127.0.0.1:18797` + `0600` `control.sock` + offline `esbuild` web bundles).
 - **Platform Plugins (`plugins/*`, strictly `out-of-process`)**: `@loomward/plugin-antileak` (offline R1–R7 fail-closed pre-inspection from `archive/claude-code-antileak-hooks`), `@loomward/plugin-decisions` (loopback Python+SQLite ledger with CAS/idempotency from `archive/agent-decisions-dashboard`), `@loomward/plugin-mcp-hub`, and `@loomward/plugin-adapters` (OAuth 2.1 Streamable HTTP MCP for standalone **CloudForge** + read-only 12s-bounded telemetry for standalone **ModelBridge**, without touching either repo).
 - **Archive Branches**: `archive/agentdock-worker-remote`, `archive/agent-decisions-dashboard`, and `archive/claude-code-antileak-hooks` preserve the complete signed pre-consolidation histories.
+
+Built-in LLM semantic moderation, model lifecycle management, and dedicated injection alerts have been separated from LoomWard. The ContentInspect v1/v2 contract, generic tool and streaming safety hooks, and deterministic R1–R7 anti-leak guardrails remain. No LLM inspector is connected by default; existing moderation configuration, secrets and alert databases are not automatically migrated or deleted.
 
 ## Core Capabilities & Flow
 

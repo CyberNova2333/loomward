@@ -4,7 +4,7 @@
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Single-origin loopback WebUI console (127.0.0.1:18797 with PassKey/WebAuthn, exact approval, kill switches, secrets/moderation controls, and declarative console:panel@1) for LoomWard",
+  "description": "Single-origin loopback WebUI console (127.0.0.1:18797 with PassKey/WebAuthn, exact approval, kill switches, secrets controls, and declarative console:panel@1) for LoomWard",
   "exports": {
     ".": "./src/index.mjs",
     "./contract": "./src/contract.mjs",

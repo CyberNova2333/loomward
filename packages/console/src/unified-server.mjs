@@ -2,20 +2,18 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 // Single-Origin loopback HTTP server (default 127.0.0.1:18797):
 // serves authentication (PassKey/WebAuthn & strong password), exact two-step approvals,
-// capability switches, moderation policy & write-only plugin secrets, MCP registry/probes,
+// capability switches, write-only plugin secrets, MCP registry/probes,
 // SSE live telemetry, tool catalog, and read-only declarative console:panel@1 views.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { injectionToolRef } from '../../../local/injection-alerts.mjs';
 import { TOOL_DEFINITIONS } from '../../../local/tools.mjs';
 import { isValidExternalToolName, digest as policyDigest } from '../../../local/request-policy.mjs';
 import { APPROVAL_ID, MAX_RECORD_BYTES, readJson, validRequest } from '../../../local/approval-store.mjs';
 import { approveRequest } from '../../../local/approval-cli.mjs';
 import { writeCapabilitiesSync } from '../../../local/capabilities.mjs';
-import { readModerationConfigSync, writeModerationConfigSync } from '../../../local/moderation-config.mjs';
 import {
   readAntileakConfigSync,
   writeAntileakConfigSync,
@@ -116,11 +114,9 @@ export async function createUnifiedConsoleServer({
   mcpProber = probeMcpServer,
   serviceController,
   getKernelSummary = () => ({ roots: [], units: [], pendingTrustDecisions: [] }),
-  getInjectionAlerts = () => ({ activeCount: 0, items: [] }),
   getRecentChannelEvents = () => [],
   trustDecider = null,
   getPluginSecretsAdmin = () => null,
-  ollamaController = null,
   previewAutoSession = false,
 }) {
   if (previewAutoSession && !isLoopbackHost(host)) {
@@ -212,14 +208,6 @@ export async function createUnifiedConsoleServer({
           requirePasskey: Boolean(snap.security.passkeyRequired ?? snap.security.requirePasskey),
         }
       : undefined;
-    const alerts = getInjectionAlerts();
-    // Resolve aliases only against tool names already visible in this authenticated catalog.
-    const catalog = new Map();
-    if (alerts.items.length) {
-      for (const tool of snap?.capabilities?.effectiveTools || []) {
-        if (tool.external && isValidExternalToolName(tool.name)) catalog.set(injectionToolRef(tool.name), tool.name);
-      }
-    }
     return {
       ...snap,
       ...(normalizedSecurity ? { security: normalizedSecurity } : {}),
@@ -230,9 +218,6 @@ export async function createUnifiedConsoleServer({
         units: Array.isArray(rawKernel.units) ? rawKernel.units : [],
         pendingTrustDecisions: Array.isArray(rawKernel.pendingTrustDecisions) ? rawKernel.pendingTrustDecisions : [],
       },
-      injectionAlerts: { ...alerts, items: alerts.items.map(item => ({
-        ...item, samples: item.samples.map(sample => ({ ...sample, tool: catalog.get(sample.tool) || sample.tool })),
-      })) },
       channelEvents: getRecentChannelEvents(),
       panels: Array.isArray(panels) ? panels : [],
     };
@@ -1368,155 +1353,6 @@ export async function createUnifiedConsoleServer({
           return sendJson(res, 200, { ok: true, ...resDel });
         } catch (err) {
           return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Invalid plugin secret deletion.') });
-        }
-      }
-
-      if (req.method === 'GET' && reqUrl.pathname === '/api/moderation/config') {
-        if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
-        const roots = loadCurrentWorkspaceRoots();
-        const blockedOrigins = getBlockedOrigins();
-        const config = readModerationConfigSync(stateDir, {
-          workspaceRoots: roots,
-          requirePrivateState,
-          blockedOrigins,
-        });
-        return sendJson(res, 200, { ok: true, config });
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/moderation/config') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        const roots = loadCurrentWorkspaceRoots();
-        const blockedOrigins = getBlockedOrigins();
-        try {
-          const updated = writeModerationConfigSync(
-            stateDir,
-            parsed.body?.config && typeof parsed.body.config === 'object' ? parsed.body.config : parsed.body,
-            { workspaceRoots: roots, requirePrivateState, blockedOrigins },
-          );
-          appendSanitizedConnectorLog(stateDir, 'moderation_config_saved', {
-            mode: updated.mode,
-            outcome: `${updated.policyProfile}:cloud=${updated.cloudOptIn ? 'on' : 'off'}`,
-          });
-          controlChannel?.publish({
-            type: 'moderation.config_updated',
-            mode: updated.mode,
-            policyProfile: updated.policyProfile,
-            cloudOptIn: updated.cloudOptIn,
-          });
-          await refreshSnapshot({ force: true }).catch(() => {});
-          return sendJson(res, 200, { ok: true, config: updated });
-        } catch (err) {
-          return sendJson(res, 400, { error: redactSecretsFromText(err?.message || 'Invalid moderation configuration.') });
-        }
-      }
-
-      if (req.method === 'GET' && reqUrl.pathname === '/api/moderation/ollama/status') {
-        if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
-        if (!ollamaController) return sendJson(res, 503, { error: 'Ollama controller is unavailable.' });
-        const roots = loadCurrentWorkspaceRoots();
-        const blockedOrigins = getBlockedOrigins();
-        const savedCfg = readModerationConfigSync(stateDir, {
-          workspaceRoots: roots,
-          requirePrivateState,
-          blockedOrigins,
-        });
-        const qEndpoint = reqUrl.searchParams.get('endpoint');
-        const qPrivate = reqUrl.searchParams.get('allowPrivateNetwork');
-        const endpoint = qEndpoint !== null && qEndpoint.trim() ? qEndpoint.trim() : savedCfg.localGuard?.endpoint;
-        const allowPrivateNetwork = qPrivate !== null
-          ? qPrivate === '1' || qPrivate === 'true'
-          : Boolean(savedCfg.localGuard?.allowPrivateNetwork);
-        try {
-          const statusPayload = await ollamaController.status({ endpoint, allowPrivateNetwork });
-          return sendJson(res, 200, statusPayload);
-        } catch (err) {
-          return sendJson(res, Number.isInteger(err?.status) ? err.status : 400, {
-            error: redactSecretsFromText(err?.message || 'Failed to probe Ollama status.'),
-          });
-        }
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/moderation/ollama/install') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        if (!ollamaController) return sendJson(res, 503, { error: 'Ollama controller is unavailable.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        if (parsed.body?.confirmInstall !== true) {
-          return sendJson(res, 400, { error: 'Explicit confirmInstall: true confirmation is required to install Ollama.' });
-        }
-        try {
-          const result = await ollamaController.install();
-          appendSanitizedConnectorLog(stateDir, 'moderation_ollama_install', {
-            outcome: result.alreadyInstalled ? 'already_installed' : 'installed',
-          });
-          return sendJson(res, 200, result);
-        } catch (err) {
-          return sendJson(res, Number.isInteger(err?.status) ? err.status : 400, {
-            error: redactSecretsFromText(err?.message || 'Ollama installation failed.'),
-          });
-        }
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/moderation/ollama/start') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        if (!ollamaController) return sendJson(res, 503, { error: 'Ollama controller is unavailable.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        try {
-          const result = await ollamaController.start({ endpoint: parsed.body?.endpoint });
-          appendSanitizedConnectorLog(stateDir, 'moderation_ollama_start', {
-            outcome: result.alreadyRunning ? 'already_running' : 'started',
-          });
-          return sendJson(res, 200, result);
-        } catch (err) {
-          return sendJson(res, Number.isInteger(err?.status) ? err.status : 400, {
-            error: redactSecretsFromText(err?.message || 'Failed to start local Ollama daemon.'),
-          });
-        }
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/moderation/ollama/pull') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        if (!ollamaController) return sendJson(res, 503, { error: 'Ollama controller is unavailable.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        try {
-          const out = await ollamaController.pull({
-            endpoint: parsed.body?.endpoint,
-            model: parsed.body?.model,
-            allowPrivateNetwork: parsed.body?.allowPrivateNetwork === true,
-          });
-          appendSanitizedConnectorLog(stateDir, 'moderation_ollama_pull', {
-            model: out.job?.model || 'unknown',
-            outcome: out.job?.status || 'pulling',
-          });
-          return sendJson(res, out.job?.status === 'pulling' ? 202 : 200, out);
-        } catch (err) {
-          return sendJson(res, Number.isInteger(err?.status) ? err.status : 400, {
-            error: redactSecretsFromText(err?.message || 'Failed to pull Ollama model.'),
-          });
-        }
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/moderation/ollama/test') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        if (!ollamaController) return sendJson(res, 503, { error: 'Ollama controller is unavailable.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        try {
-          const result = await ollamaController.testModel({
-            endpoint: parsed.body?.endpoint,
-            model: parsed.body?.model,
-            allowPrivateNetwork: parsed.body?.allowPrivateNetwork === true,
-            think: parsed.body?.think === true,
-          });
-          return sendJson(res, 200, result);
-        } catch (err) {
-          return sendJson(res, Number.isInteger(err?.status) ? err.status : 400, {
-            error: redactSecretsFromText(err?.message || 'Ollama model inference test failed.'),
-          });
         }
       }
 

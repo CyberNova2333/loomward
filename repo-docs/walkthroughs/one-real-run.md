@@ -72,14 +72,9 @@ python3 tools/acceptance/run.py --image "$LOOMWARD_TEST_IMAGE" \
   --mac-ssh loomward-test-mac --windows-domain loomward-test-windows --windows-user loomward-test
 ```
 
-两台客体收到同一份源码包，并在各自的临时状态目录中验证原生凭据读回、插件密钥写入与删除、审核配置读回和 Docker 只读挂载。两次启动均通过回环 WebSocket 发送只读的 `computer_context` 请求，检查 `stream_end` 终帧中的请求 ID 和只读挂载模式。Windows 占用清单文件，macOS 为清单设置临时不可变标志。两端都验证旧版本在升级中断后仍可启动，再重试升级并核对凭据、Passkey 注册记录、能力设置和待批准请求。报告记录提交、工作树状态、源码包摘要、镜像 ID 和每项检查结果。双端均通过且各自标签下的容器计数为零，才会输出 `accepted: true`。可以用 `--only darwin` 或 `--only win32` 诊断单台客体。[双端验收入口](../../tools/acceptance/run.py) · [客体验收步骤](../../tools/acceptance/guest.mjs)
+两台客体收到同一份源码包，并在各自的临时状态目录中验证原生凭据读回、插件密钥写入与删除和 Docker 只读挂载。两次启动均通过回环 WebSocket 发送只读的 `computer_context` 请求，检查 `stream_end` 终帧中的请求 ID 和只读挂载模式。Windows 占用清单文件，macOS 为清单设置临时不可变标志。两端都验证旧版本在升级中断后仍可启动，再重试升级并核对凭据、Passkey 注册记录、能力设置和待批准请求。报告记录提交、工作树状态、源码包摘要、镜像 ID 和每项检查结果。双端均通过且各自标签下的容器计数为零，才会输出 `accepted: true`。可以用 `--only darwin` 或 `--only win32` 诊断单台客体。[双端验收入口](../../tools/acceptance/run.py) · [客体验收步骤](../../tools/acceptance/guest.mjs)
 
-控制台的共同行为可用 `node --test test/console-policy-contract.test.mjs` 复验。离线审核基线从插件目录运行以下命令，报告会列出放行变拦截、拦截变放行及增删的样本 ID；发生变化时退出码为 1。[控制台契约测试](../../test/console-policy-contract.test.mjs) · [标注样本](../../plugins/llm-moderation/test/fixtures/offline-policy.jsonl)
-
-```sh
-cd plugins/llm-moderation
-python3 -m engine.eval_runner --dataset test/fixtures/offline-policy.jsonl --baseline test/fixtures/offline-baseline.json
-```
+控制台的共同行为可用 `node --test test/console-policy-contract.test.mjs` 复验。内置语义模型审核及其专属管理界面已移出本项目；通用 ContentInspect v1/v2 契约、工具调用和流式钩子继续保留，进程外检查器仍可通过明确的插件契约接入。确定性 R1–R7 防泄漏护栏不依赖 LLM，审批、沙箱、权限与防重放边界不变。
 
 ### 在 Edge 和 Safari 复验键盘操作
 

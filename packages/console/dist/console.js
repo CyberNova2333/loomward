@@ -1,5 +1,5 @@
 (() => {
-  // web/shared/client.mjs
+  // packages/console/web/shared/client.mjs
   function readMeta(name) {
     return document.querySelector(`meta[name="${name}"]`)?.getAttribute("content") || "";
   }
@@ -221,98 +221,17 @@
     };
   }
 
-  // web/console/injection-alerts.mjs
-  var stageLabels = { input: "\u8F93\u5165\u68C0\u67E5", output: "\u8F93\u51FA\u68C0\u67E5", combined: "\u8054\u5408\u68C0\u67E5", stream_chunk: "\u6D41\u5F0F\u5206\u7247", stream_end: "\u6D41\u5F0F\u7ED3\u675F" };
-  var sourceLabels = { input: "\u7528\u6237\u8F93\u5165", output: "\u5DE5\u5177\u8FD4\u56DE", combined: "\u8F93\u5165\u4E0E\u8FD4\u56DE\u8054\u5408\u547D\u4E2D" };
-  var actionLabels = { allow: "\u653E\u884C", escalate: "\u8F6C\u4EBA\u5DE5\u5BA1\u6279", redact: "\u8131\u654F", block: "\u963B\u65AD" };
-  var formatTime = (time) => new Date(time).toLocaleTimeString("zh-CN", { hour12: false });
-  var scopeLabel = (item) => item.scope === "global" ? "\u5168\u5C40" : "\u5BA2\u6237\u7AEF " + item.client;
-  function renderInjectionAlerts(snapshot, selectedId, select) {
-    const section = el("section", { class: "lw-section", "aria-labelledby": "injection-alert-title" }, [
-      el("h3", { id: "injection-alert-title", text: "\u63D0\u793A\u8BCD\u6CE8\u5165\u544A\u8B66" })
-    ]);
-    const items = snapshot?.items || [];
-    if (!items.length) {
-      section.append(el("p", { class: "lw-muted", text: snapshot?.unavailable ? "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u672C\u673A\u544A\u8B66\u8BB0\u5F55\u3002" : "\u6700\u8FD1 24 \u5C0F\u65F6\u6CA1\u6709\u8FBE\u5230\u9608\u503C\u7684\u544A\u8B66\u3002" }));
-      return section;
-    }
-    const current = items.find((item) => item.id === selectedId) || items[0];
-    const picker = el("select", {
-      class: "lw-select",
-      id: "injection-alert-picker",
-      "aria-label": "\u9009\u62E9\u544A\u8B66",
-      onChange: (event) => select(Number(event.target.value))
-    }, items.map((item) => el("option", {
-      value: String(item.id),
-      text: `#${item.id} \xB7 ${scopeLabel(item)} \xB7 ${item.active ? "\u89E6\u53D1\u4E2D" : "\u5DF2\u56DE\u843D"} \xB7 ${formatTime(item.openedAt)}`
-    })));
-    picker.value = String(current.id);
-    section.append(
-      picker,
-      el("p", { text: `\u6700\u8FD1\u4E00\u6B21\u547D\u4E2D\u65F6\uFF0C10 \u5206\u949F\u5185\u6709 ${current.count} \u4E2A\u72EC\u7ACB\u8BF7\u6C42\uFF0C\u9608\u503C ${current.threshold}\uFF0C\u6D89\u53CA ${current.clients} \u4E2A\u5BA2\u6237\u7AEF\u3002` }),
-      el("p", { text: `\u7528\u6237\u8F93\u5165 ${current.inputs} \xB7 \u5DE5\u5177\u8FD4\u56DE ${current.outputs} \xB7 \u8054\u5408\u6765\u6E90 ${current.combined}\u3002\u540C\u4E00\u8BF7\u6C42\u53EF\u547D\u4E2D\u591A\u4E2A\u6765\u6E90\u3002` }),
-      el("p", { class: "lw-muted", text: `\u9996\u6B21\u89E6\u53D1 ${new Date(current.openedAt).toLocaleString("zh-CN")} \xB7 \u6700\u8FD1\u66F4\u65B0 ${formatTime(current.updatedAt)}` }),
-      el("h4", { text: "\u6700\u8FD1\u547D\u4E2D\u8BF7\u6C42\uFF08\u6700\u591A 5 \u4E2A\uFF09" }),
-      el("ul", { class: "lw-alert-samples" }, current.samples.map((sample) => el("li", {}, [
-        el("strong", { text: `${sourceLabels[sample.source]} \xB7 ${stageLabels[sample.stage]} \xB7 ${actionLabels[sample.action]}` }),
-        el("div", { text: `\u5DE5\u5177 ${sample.tool} \xB7 \u89C4\u5219 ${sample.rule} \xB7 \u5BA2\u6237\u7AEF ${sample.client}` }),
-        el("code", { text: "\u8BF7\u6C42\u6458\u8981 " + sample.request })
-      ])))
-    );
-    return section;
-  }
-
-  // web/console/main.mjs
+  // packages/console/web/console/main.mjs
   var client = createOriginClient({ storageKey: "loomward_console_tab_token" });
   var theme = initThemeToggle();
   var root = document.getElementById("app");
-  var DEFAULT_MOD_CONFIG = {
-    enabled: true,
-    mode: "local-only",
-    policyProfile: "experimental-resilient",
-    defaultScope: "combined",
-    cloudOptIn: false,
-    cloudProvider: "openai-compat",
-    cloudRegion: "",
-    cloudEndpoint: "",
-    localGuard: {
-      kind: "ollama",
-      endpoint: "http://127.0.0.1:11434",
-      model: "llama-guard3:1b",
-      think: false,
-      allowPrivateNetwork: false
-    },
-    canary: {
-      enabled: false,
-      kind: "ollama",
-      endpoint: "http://127.0.0.1:11434",
-      model: "qwen2.5:0.5b",
-      think: false,
-      allowPrivateNetwork: false,
-      shadowMode: true
-    }
-  };
   var state = {
     auth: null,
     snapshot: null,
-    moderationConfig: null,
-    selectedInjectionAlert: null,
-    draftMod: null,
-    ollama: null,
-    ollamaLoading: false,
-    ollamaError: "",
-    ollamaEndpointInput: "",
-    ollamaAllowPrivate: false,
-    ollamaPullTag: "",
-    ollamaInstallConfirm: false,
-    ollamaTestResult: null,
-    ollamaPollTimer: null,
     draftAuth: { setupToken: "", password: "", passkeyLabel: "" },
-    draftSecret: { unitId: "llm-moderation", key: "", value: "" },
-    draftCloudCreds: {},
+    draftSecret: { unitId: "", key: "", value: "" },
     pluginSecretUnits: null,
     page: "overview",
-    modTab: "routing",
     mobileNavOpen: false,
     overviewTopologyOpen: false,
     toolFilter: "all",
@@ -384,9 +303,6 @@
       state.selectedToolName = opts.selectedToolName;
       state.toolCatalogMode = "mcp";
     }
-    if (pageId === "moderation" && state.auth?.authenticated && !state.ollama && !state.ollamaLoading) {
-      void loadOllamaStatus({ silent: true });
-    }
     if (pageId === "fencing" && state.auth?.authenticated && !state.fencingData && !state.fencingLoading) {
       void loadFencingConfig({ silent: true });
     }
@@ -394,14 +310,7 @@
     (root.querySelector(".lw-page-head h1") || root.querySelector("#lw-main"))?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
-  function stopOllamaPolling() {
-    if (state.ollamaPollTimer) {
-      clearTimeout(state.ollamaPollTimer);
-      state.ollamaPollTimer = null;
-    }
-  }
   function stopLiveResources() {
-    stopOllamaPolling();
     if (state.stopSse) {
       state.stopSse();
       state.stopSse = null;
@@ -486,41 +395,6 @@
       render();
     }
   }
-  function scheduleOllamaPolling(jobs) {
-    stopOllamaPolling();
-    if (!state.auth?.authenticated) return;
-    if (Array.isArray(jobs) && jobs.some((j) => j.status === "pulling")) {
-      state.ollamaPollTimer = setTimeout(() => {
-        void loadOllamaStatus({ silent: true });
-      }, 1500);
-    }
-  }
-  async function loadOllamaStatus({ endpoint, allowPrivateNetwork, silent = false } = {}) {
-    if (!state.auth?.authenticated) return null;
-    const fallbackEp = (state.draftMod?.localGuard?.endpoint || state.moderationConfig?.localGuard?.endpoint || "http://127.0.0.1:11434").trim();
-    const targetEp = String(endpoint ?? (state.ollamaEndpointInput || fallbackEp)).trim();
-    const allowPriv = Boolean(allowPrivateNetwork ?? state.ollamaAllowPrivate);
-    const qs = new URLSearchParams();
-    if (targetEp) qs.set("endpoint", targetEp);
-    if (allowPriv) qs.set("allowPrivateNetwork", "1");
-    if (!silent) state.ollamaLoading = true;
-    state.ollamaError = "";
-    if (!silent) render();
-    try {
-      const res = await client.api(`/api/moderation/ollama/status?${qs.toString()}`);
-      state.ollama = res;
-      if (!state.ollamaEndpointInput && res?.endpoint) state.ollamaEndpointInput = res.endpoint;
-      scheduleOllamaPolling(res?.pullJobs);
-      return res;
-    } catch (err) {
-      state.ollamaError = err?.message || "Ollama \u8FD0\u884C\u65F6\u63A2\u6D4B\u5931\u8D25";
-      if (!silent) setError(state.ollamaError);
-      return null;
-    } finally {
-      state.ollamaLoading = false;
-      render();
-    }
-  }
   async function loadFencingConfig({ silent = false } = {}) {
     if (!state.auth?.authenticated) return null;
     if (!silent) state.fencingLoading = true;
@@ -544,46 +418,27 @@
     const auth = await client.api("/api/auth/state");
     state.auth = auth;
     if (auth.authenticated) {
-      const [snap, modRes, secRes, fenceRes] = await Promise.all([
+      const [snap, secRes, fenceRes] = await Promise.all([
         client.api("/api/status"),
-        client.api("/api/moderation/config").catch(() => null),
         client.api("/api/plugin-secrets/meta").catch(() => null),
         client.api("/api/fencing/config").catch(() => null)
       ]);
       state.snapshot = snap;
       state.liveKernelEvents = Array.isArray(snap?.channelEvents) ? [...snap.channelEvents].reverse() : [];
-      if (modRes?.config) {
-        state.moderationConfig = modRes.config;
-        if (!state.draftMod) state.draftMod = structuredClone(modRes.config);
-        if (!state.ollamaEndpointInput && modRes.config.localGuard?.endpoint) {
-          state.ollamaEndpointInput = modRes.config.localGuard.endpoint;
-        }
-        if (modRes.config.localGuard?.allowPrivateNetwork !== void 0) {
-          state.ollamaAllowPrivate = Boolean(modRes.config.localGuard.allowPrivateNetwork);
-        }
-      }
       if (Array.isArray(secRes?.units)) state.pluginSecretUnits = secRes.units;
       if (fenceRes?.config) {
         state.fencingData = fenceRes;
         if (!state.fencingDraft) state.fencingDraft = structuredClone(fenceRes.config);
       }
       startLiveStream();
-      void loadOllamaStatus({ silent: true });
     } else {
       stopLiveResources();
       state.snapshot = null;
-      state.moderationConfig = null;
-      state.draftMod = null;
       state.fencingData = null;
       state.fencingDraft = null;
       state.fencingDryResult = null;
       state.fencingDoctorResult = null;
       state.fencingRefreshResult = null;
-      state.ollama = null;
-      state.ollamaError = "";
-      state.ollamaTestResult = null;
-      state.ollamaInstallConfirm = false;
-      state.draftCloudCreds = {};
       state.pluginSecretUnits = null;
       state.liveKernelEvents = [];
       state.mobileNavOpen = false;
@@ -996,33 +851,6 @@
       ])
     ]);
   }
-  function makeOptionCards({ options, value, savedValue, onSelect }) {
-    return el("div", {
-      class: "lw-radio-list",
-      role: "radiogroup"
-    }, options.map((opt) => {
-      const selected = value === opt.value;
-      const isDelta = selected && savedValue !== void 0 && savedValue !== value;
-      return el("button", {
-        type: "button",
-        role: "radio",
-        "aria-checked": String(selected),
-        class: `lw-radio-item ${selected ? "is-selected" : ""} ${isDelta ? "is-delta" : ""}`,
-        onClick: () => onSelect?.(opt.value)
-      }, [
-        el("div", { class: "lw-radio-left" }, [
-          makeIcon(opt.icon),
-          el("div", {}, [
-            el("div", { class: "lw-radio-title", text: opt.title }),
-            el("div", { class: "lw-radio-desc", text: opt.desc })
-          ])
-        ]),
-        el("div", { class: "lw-radio-right" }, [
-          isDelta ? el("span", { class: "lw-delta-tag", text: "\u5C06\u53D8\u66F4" }) : opt.badge ? el("span", { class: `lw-pill ${opt.badgeTone ? `lw-pill-${opt.badgeTone}` : ""}`, text: opt.badge }) : null
-        ])
-      ]);
-    }));
-  }
   function makeSegmentedChoice({ options, value, savedValue, disabled = false, onSelect }) {
     return el("div", { class: "lw-seg", role: "radiogroup" }, options.map((opt) => {
       const selected = value === opt.value;
@@ -1055,7 +883,6 @@
     { title: "\u7B56\u7565\u4E0E\u6743\u9650", pages: [
       { id: "capabilities", label: "\u80FD\u529B\u4E0E\u670D\u52A1", icon: "sliders" },
       { id: "fencing", label: "\u5B89\u5168\u56F4\u680F", icon: "shield" },
-      { id: "moderation", label: "\u5185\u5BB9\u5BA1\u67E5", icon: "shieldCheck" },
       { id: "secrets", label: "\u63D2\u4EF6\u5BC6\u94A5", icon: "key" }
     ] },
     { title: "\u5DE5\u5177\u4E0E\u6269\u5C55", pages: [
@@ -1145,7 +972,6 @@
           }, [
             makeIcon(item.icon),
             el("span", { text: item.label }),
-            item.id === "moderation" && state.snapshot?.injectionAlerts?.activeCount > 0 ? el("span", { class: "lw-nav-badge", "aria-label": "\u6D3B\u52A8\u6CE8\u5165\u544A\u8B66", text: String(state.snapshot.injectionAlerts.activeCount) }) : null,
             item.id === "approvals" && pending > 0 ? el("span", { class: "lw-nav-badge", text: String(pending) }) : null,
             item.id === "fencing" && cacheStatus && cacheStatus !== "fresh" ? el("span", { class: "lw-nav-badge", "aria-label": "\u56F4\u680F\u7F13\u5B58\u9700\u8981\u68C0\u67E5", title: "\u56F4\u680F\u7F13\u5B58\u9700\u8981\u68C0\u67E5", text: "!" }) : null
           ]))
@@ -1326,11 +1152,9 @@
     const pending = approvals?.pendingCount;
     const units = kernel?.units;
     const roots = kernel?.roots;
-    const mod = state.moderationConfig;
     const unknown = "\u672A\u4E0A\u62A5";
     const mount = { readonly: "\u53EA\u8BFB", readwrite: "\u53EF\u8BFB\u5199", locked: "\u5DF2\u9501\u5B9A" }[cap?.mountMode] || unknown;
     const relay = daemon?.online === true ? "\u5728\u7EBF" : daemon?.online === false ? "\u79BB\u7EBF" : unknown;
-    const reviewMode = { "local-only": "\u4EC5\u672C\u5730", "cloud-first": "\u4E91\u7AEF\u4F18\u5148", "hybrid-tiered": "\u5206\u5C42\u5BA1\u67E5" }[mod?.mode] || mod?.mode || unknown;
     function statusCard(label, value, hint, icon, tone, pageId) {
       return el("button", { type: "button", tabindex: "0", class: "lw-status-card", onClick: () => navigate(pageId) }, [
         el("span", { class: "lw-status-label" }, [el("span", { class: "lw-status-icon " + tone }, [makeIcon(icon)]), label]),
@@ -1402,7 +1226,7 @@
         el("div", { class: "lw-flow-hub" }, [makeIcon("shield"), el("strong", { text: "LoomWard \u5BBF\u4E3B" })]),
         el("div", { class: "lw-flow-branches" }, [
           flowNode("sandbox", "Docker \u6C99\u7BB1", mount, "terminal", "capabilities"),
-          flowNode("moderation", "\u5185\u5BB9\u5BA1\u67E5", mod?.enabled === false ? "\u5DF2\u5173\u95ED" : reviewMode, "shieldCheck", "moderation"),
+          flowNode("fencing", "\u5B89\u5168\u56F4\u680F", snap?.antileak?.status || "\u67E5\u770B\u7B56\u7565", "shieldCheck", "fencing"),
           flowNode("extensions", "\u8FDB\u7A0B\u5916\u6269\u5C55", units ? units.length + " \u4E2A\u5355\u5143" : unknown, "layers", "panels")
         ])
       ])
@@ -1871,460 +1695,6 @@
       splitLayout
     ]);
   }
-  function getDraftModConfig() {
-    if (!state.draftMod) {
-      state.draftMod = structuredClone(state.moderationConfig || DEFAULT_MOD_CONFIG);
-    }
-    return state.draftMod;
-  }
-  function applyOllamaModelChoice(role, modelName, endpoint, allowPrivateNetwork) {
-    const cfg = getDraftModConfig();
-    const normalizedEp = (endpoint || "").trim() || "http://127.0.0.1:11434";
-    if (role === "canary") {
-      cfg.canary = {
-        ...cfg.canary || {},
-        enabled: true,
-        kind: "ollama",
-        endpoint: normalizedEp,
-        model: modelName,
-        allowPrivateNetwork: Boolean(allowPrivateNetwork),
-        think: cfg.canary?.think ?? false
-      };
-      setNotice(`\u5DF2\u5C06 Canary \u63A2\u6D4B\u6A21\u578B\u8BBE\u4E3A ${modelName}\uFF08${normalizedEp}\uFF09\uFF0C\u8BF7\u70B9\u51FB\u4E0B\u65B9\u300C\u4FDD\u5B58\u5BA1\u6838\u7B56\u7565\u914D\u7F6E\u300D\u751F\u6548\u3002`);
-      return;
-    }
-    cfg.localGuard = {
-      ...cfg.localGuard || {},
-      kind: "ollama",
-      endpoint: normalizedEp,
-      model: modelName,
-      allowPrivateNetwork: Boolean(allowPrivateNetwork),
-      think: cfg.localGuard?.think ?? false
-    };
-    setNotice(`\u5DF2\u5C06\u672C\u5730 Guard \u6A21\u578B\u8BBE\u4E3A ${modelName}\uFF08${normalizedEp}\uFF09\uFF0C\u8BF7\u70B9\u51FB\u4E0B\u65B9\u300C\u4FDD\u5B58\u5BA1\u6838\u7B56\u7565\u914D\u7F6E\u300D\u751F\u6548\u3002`);
-  }
-  function renderOllamaManagerCard() {
-    const ol = state.ollama;
-    const activeEp = state.ollamaEndpointInput || ol?.endpoint || "http://127.0.0.1:11434";
-    const installedNames = new Set((ol?.models || []).map((m) => m.name));
-    const loadedNames = new Set(
-      (ol?.loadedModels || []).map((x) => typeof x === "string" ? x : x?.name || x?.model || "").filter(Boolean)
-    );
-    const probeInput = el("input", {
-      type: "url",
-      class: "lw-input lw-mono",
-      value: activeEp,
-      placeholder: "http://127.0.0.1:11434 \u6216\u53D7\u4FE1\u4EFB\u5C40\u57DF\u7F51 GPU \u5730\u5740",
-      onInput: (e) => {
-        state.ollamaEndpointInput = e.target.value;
-      }
-    });
-    const allowPrivChk = el("input", {
-      type: "checkbox",
-      onChange: (e) => {
-        state.ollamaAllowPrivate = e.target.checked;
-      }
-    });
-    allowPrivChk.checked = Boolean(state.ollamaAllowPrivate);
-    const pullInput = el("input", {
-      type: "text",
-      class: "lw-input lw-mono",
-      value: state.ollamaPullTag,
-      placeholder: "\u8F93\u5165\u6A21\u578B\u6807\u7B7E\uFF0C\u5982 llama-guard3:1b\u3001shieldgemma:2b\u3001qwen3:0.6b",
-      onInput: (e) => {
-        state.ollamaPullTag = e.target.value;
-      }
-    });
-    const recModels = Array.isArray(ol?.recommendedModels) ? ol.recommendedModels : [];
-    const pullJobs = Array.isArray(ol?.pullJobs) ? ol.pullJobs : [];
-    const headerActions = [
-      makeIconButton({
-        text: state.ollamaLoading ? "\u63A2\u6D4B\u4E2D..." : "\u5237\u65B0\u63A2\u6D4B",
-        iconName: "refresh",
-        className: "lw-btn lw-btn-sm",
-        disabled: state.busy || state.ollamaLoading,
-        onClick: () => {
-          void loadOllamaStatus();
-        }
-      })
-    ];
-    if (ol && ol.installed && !ol.running) {
-      headerActions.push(makeIconButton({
-        text: "\u542F\u52A8\u672C\u5730 Ollama",
-        iconName: "play",
-        className: "lw-btn lw-btn-sm lw-btn-trust",
-        disabled: state.busy,
-        onClick: () => runMutation(async () => {
-          const res = await client.api("/api/moderation/ollama/start", {
-            method: "POST",
-            body: { endpoint: activeEp }
-          });
-          await loadOllamaStatus({ endpoint: res.endpoint || activeEp, silent: true });
-          setNotice(res.alreadyRunning ? `Ollama \u5DF2\u8FD0\u884C\u4E2D\uFF08${res.version || ""}\uFF09\u3002` : `\u5DF2\u542F\u52A8\u672C\u5730 Ollama\uFF08PID ${res.pid || "-"}\uFF09\u3002`);
-        })
-      }));
-    }
-    if (!ol || !ol.installed) {
-      headerActions.push(makeIconButton({
-        text: "\u4E00\u952E\u5B89\u88C5 Ollama",
-        iconName: "download",
-        className: "lw-btn lw-btn-sm lw-btn-trust",
-        disabled: state.busy,
-        onClick: () => {
-          state.ollamaInstallConfirm = !state.ollamaInstallConfirm;
-          render();
-        }
-      }));
-    }
-    const bodyChildren = [
-      el("div", { class: "lw-stack-md" }, [
-        el("div", { class: "lw-ollama-probe-row" }, [
-          probeInput,
-          makeIconButton({
-            text: "\u63A2\u6D4B\u7AEF\u70B9",
-            iconName: "radar",
-            className: "lw-btn lw-btn-sm",
-            disabled: state.busy || state.ollamaLoading,
-            onClick: () => {
-              void loadOllamaStatus({ endpoint: state.ollamaEndpointInput, allowPrivateNetwork: state.ollamaAllowPrivate });
-            }
-          })
-        ]),
-        makeSwitchCard({
-          checked: Boolean(state.ollamaAllowPrivate),
-          onChange: (next) => {
-            state.ollamaAllowPrivate = next;
-            render();
-          },
-          title: "\u63A2\u6D4B\u53D7\u4FE1\u4EFB\u79C1\u6709\u5C40\u57DF\u7F51 HTTP Ollama\uFF08\u5982 192.168.x.x:11434 GPU \u8282\u70B9\uFF09",
-          subtitle: "\u4EC5\u5728\u5F53\u524D\u9762\u677F\u63A2\u9488\u5F00\u653E\u5185\u7F51 IP \u8BBF\u95EE\uFF0C\u5BF9 169.254.169.254 \u4E0E\u516C\u7F51\u660E\u6587 HTTP \u6301\u7EED\u786C\u963B\u65AD",
-          pillText: state.ollamaAllowPrivate ? "\u5DF2\u653E\u884C\u5C40\u57DF\u7F51\u63A2\u9488" : "\u4EC5\u56DE\u73AF / HTTPS",
-          pillTone: state.ollamaAllowPrivate ? "warn" : "info",
-          iconName: "server"
-        })
-      ])
-    ];
-    if (state.ollamaInstallConfirm) {
-      bodyChildren.push(el("div", { class: "lw-ollama-confirm" }, [
-        el("div", {
-          text: "\u786E\u8BA4\u5728\u5F53\u524D\u5BBF\u4E3B\u673A\u5B89\u88C5 Ollama \u4E8C\u8FDB\u5236\uFF1F\u5B89\u88C5\u811A\u672C\u4EC5\u7EE7\u627F\u53D7\u9650 PATH/HOME \u7B49\u5B89\u5168\u73AF\u5883\u53D8\u91CF\uFF08\u5DF2\u5265\u79BB LoomWard \u51ED\u636E\uFF09\u3002"
-        }),
-        el("div", { class: "lw-row lw-end" }, [
-          makeIconButton({
-            text: "\u53D6\u6D88",
-            iconName: "rotateCcw",
-            className: "lw-btn lw-btn-sm",
-            disabled: state.busy,
-            onClick: () => {
-              state.ollamaInstallConfirm = false;
-              render();
-            }
-          }),
-          makeIconButton({
-            text: "\u786E\u8BA4\u6267\u884C\u5B89\u88C5",
-            iconName: "check",
-            className: "lw-btn lw-btn-sm lw-btn-trust",
-            disabled: state.busy,
-            onClick: () => runMutation(async () => {
-              const res = await client.api("/api/moderation/ollama/install", {
-                method: "POST",
-                body: { confirmInstall: true }
-              });
-              state.ollamaInstallConfirm = false;
-              await loadOllamaStatus({ endpoint: activeEp, silent: true });
-              setNotice(res.alreadyInstalled ? `\u68C0\u6D4B\u5230\u672C\u673A\u5DF2\u5B89\u88C5 Ollama\uFF1A${res.binaryPath}` : `Ollama \u5B89\u88C5\u5B8C\u6210\uFF1A${res.binaryPath || "\u5DF2\u5C31\u7EEA"}`);
-            })
-          })
-        ])
-      ]));
-    }
-    if (state.ollamaError || ol?.error) {
-      bodyChildren.push(el("div", {
-        class: "lw-banner lw-banner-err",
-        role: "alert",
-        text: state.ollamaError || ol.error
-      }));
-    }
-    if (state.ollamaTestResult) {
-      const tr = state.ollamaTestResult;
-      bodyChildren.push(el("div", {
-        class: "lw-banner lw-banner-ok",
-        role: "status",
-        text: `\u63A8\u7406\u6D4B\u8BD5\u6210\u529F \xB7 ${tr.model} \xB7 \u8017\u65F6 ${tr.latencyMs} ms \xB7 \u8FD4\u56DE\u9884\u89C8\uFF1A${tr.replyPreview || "(empty)"}`
-      }));
-    }
-    const draftGuardModel = getDraftModConfig()?.localGuard?.model || "";
-    const draftCanaryModel = getDraftModConfig()?.canary?.model || "";
-    const models = Array.isArray(ol?.models) ? ol.models : [];
-    bodyChildren.push(el("section", { class: "lw-section" }, [
-      el("div", { class: "lw-section-head" }, [
-        el("div", {}, [
-          el("h3", { text: `\u5DF2\u5B89\u88C5\u6A21\u578B (${models.length})` }),
-          el("p", { text: "\u70B9\u51FB\u6307\u6D3E\u5C06\u76F4\u63A5\u586B\u5165 Guard \u6216 Canary \u8DEF\u7531\u8868\u5355\uFF0C\u5E76\u53EF\u5728\u5F53\u524D\u7AEF\u70B9\u5B9E\u65F6\u6D4B\u901F\u3002" })
-        ])
-      ]),
-      models.length ? el("div", { class: "lw-table-wrap" }, [
-        el("table", { class: "lw-table" }, [
-          el("thead", {}, [el("tr", {}, [
-            el("th", { text: "\u6A21\u578B\u6807\u8BC6" }),
-            el("th", { text: "\u53C2\u6570 / \u5927\u5C0F" }),
-            el("th", { text: "\u8FD0\u884C\u6001\u4E0E\u7279\u6027" }),
-            el("th", { text: "\u6307\u6D3E\u4E0E\u6D4B\u901F" })
-          ])]),
-          el("tbody", {}, models.map((m) => {
-            const isLoaded = loadedNames.has(m.name);
-            const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
-            const isGuardSelected = draftGuardModel === m.name;
-            const isCanarySelected = draftCanaryModel === m.name;
-            return el("tr", {}, [
-              el("td", { class: "lw-mono", text: m.name }),
-              el("td", { class: "lw-mono", text: [m.parameterSize, m.sizeLabel].filter(Boolean).join(" \xB7 ") || "-" }),
-              el("td", {}, [
-                el("div", { class: "lw-row" }, [
-                  isLoaded ? el("span", { class: "lw-pill lw-pill-ok", text: "VRAM \u5E38\u9A7B" }) : null,
-                  ...caps.slice(0, 3).map((cap) => el("span", {
-                    class: `lw-pill ${cap === "thinking" ? "lw-pill-warn" : ""}`,
-                    text: cap === "thinking" ? "thinking (\u9ED8\u8BA4\u5173\u95ED)" : cap
-                  }))
-                ])
-              ]),
-              el("td", {}, [
-                el("div", { class: "lw-btn-group" }, [
-                  makeIconButton({
-                    text: isGuardSelected ? "Guard \u5DF2\u9009" : "\u8BBE\u4E3A Guard",
-                    iconName: "shieldCheck",
-                    className: `lw-btn lw-btn-sm ${isGuardSelected ? "is-active" : ""}`,
-                    disabled: state.busy,
-                    onClick: () => applyOllamaModelChoice("guard", m.name, activeEp, state.ollamaAllowPrivate)
-                  }),
-                  makeIconButton({
-                    text: isCanarySelected ? "Canary \u5DF2\u9009" : "\u8BBE\u4E3A Canary",
-                    iconName: "radar",
-                    className: `lw-btn lw-btn-sm ${isCanarySelected ? "is-active" : ""}`,
-                    disabled: state.busy,
-                    onClick: () => applyOllamaModelChoice("canary", m.name, activeEp, state.ollamaAllowPrivate)
-                  }),
-                  makeIconButton({
-                    text: "\u6D4B\u901F",
-                    iconName: "bolt",
-                    className: "lw-btn lw-btn-sm",
-                    disabled: state.busy,
-                    onClick: () => runMutation(async () => {
-                      const res = await client.api("/api/moderation/ollama/test", {
-                        method: "POST",
-                        body: {
-                          model: m.name,
-                          endpoint: activeEp,
-                          allowPrivateNetwork: Boolean(state.ollamaAllowPrivate),
-                          think: false
-                        }
-                      });
-                      state.ollamaTestResult = res;
-                      setNotice(`Ollama \u6D4B\u901F\u901A\u8FC7\uFF1A${res.model} (${res.latencyMs} ms)`);
-                    })
-                  })
-                ])
-              ])
-            ]);
-          }))
-        ])
-      ]) : el("div", { class: "lw-empty-state", text: ol?.running ? "\u5F53\u524D Ollama \u5C1A\u65E0\u5DF2\u62C9\u53D6\u6A21\u578B\uFF0C\u8BF7\u5728\u4E0B\u65B9\u62C9\u53D6\u5B89\u5168 Guard / Canary \u6A21\u578B\u3002" : "Ollama \u672A\u8FDE\u63A5\u6216\u672A\u542F\u52A8\uFF0C\u53EF\u70B9\u51FB\u53F3\u4E0A\u89D2\u542F\u52A8\u6216\u4E00\u952E\u5B89\u88C5\u3002" })
-    ]));
-    if (pullJobs.length > 0) {
-      bodyChildren.push(el("section", { class: "lw-section" }, [
-        el("div", { class: "lw-section-head" }, [el("h3", { text: "\u6A21\u578B\u62C9\u53D6\u4EFB\u52A1" })]),
-        el("div", { class: "lw-setting-list" }, pullJobs.map((job) => {
-          const pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
-          return el("div", { class: "lw-ollama-rec-row" }, [
-            el("div", { class: "lw-ollama-rec-info" }, [
-              el("div", { class: "lw-row lw-between" }, [
-                el("span", { class: "lw-mono", text: job.model }),
-                el("span", {
-                  class: `lw-pill ${job.status === "completed" ? "lw-pill-ok" : job.status === "failed" ? "lw-pill-err" : "lw-pill-warn"}`,
-                  text: `${job.status}${pct > 0 ? ` ${pct}%` : ""}`
-                })
-              ]),
-              el("div", { class: "lw-progress-track" }, [
-                el("div", { class: "lw-progress-bar", style: `width:${job.status === "completed" ? 100 : pct}%` })
-              ]),
-              job.error || job.detail ? el("span", { class: "lw-muted", text: job.error || job.detail }) : null
-            ])
-          ]);
-        }))
-      ]));
-    }
-    bodyChildren.push(el("section", { class: "lw-section" }, [
-      el("div", { class: "lw-section-head" }, [
-        el("div", {}, [
-          el("h3", { text: "\u62C9\u53D6\u4E0E\u4E00\u952E\u63A5\u5165\u5B89\u5168\u6A21\u578B" }),
-          el("p", { text: "\u652F\u6301\u8F93\u5165\u4EFB\u610F Ollama \u6A21\u578B\u6807\u7B7E\u62C9\u53D6\uFF0C\u6216\u4E00\u952E\u62C9\u53D6\u9884\u8BBE\u5B89\u5168\u5206\u7C7B\u4E0E Canary \u5C0F\u6A21\u578B\u3002" })
-        ])
-      ]),
-      el("div", { class: "lw-ollama-probe-row" }, [
-        pullInput,
-        makeIconButton({
-          text: "\u62C9\u53D6\u81EA\u5B9A\u4E49\u6A21\u578B",
-          iconName: "download",
-          className: "lw-btn lw-btn-sm lw-btn-trust",
-          disabled: state.busy,
-          onClick: () => runMutation(async () => {
-            const tag = (state.ollamaPullTag || "").trim();
-            if (!tag) throw new Error("\u8BF7\u8F93\u5165\u8981\u62C9\u53D6\u7684 Ollama \u6A21\u578B\u6807\u7B7E\u3002");
-            await client.api("/api/moderation/ollama/pull", {
-              method: "POST",
-              body: {
-                model: tag,
-                endpoint: activeEp,
-                allowPrivateNetwork: Boolean(state.ollamaAllowPrivate)
-              }
-            });
-            state.ollamaPullTag = "";
-            await loadOllamaStatus({ endpoint: activeEp, silent: true });
-            setNotice(`\u5DF2\u63D0\u4EA4 Ollama \u6A21\u578B\u62C9\u53D6\u4EFB\u52A1\uFF1A${tag}`);
-          })
-        })
-      ]),
-      recModels.length > 0 ? el("div", { class: "lw-setting-list" }, recModels.map((rec) => {
-        const hasExact = installedNames.has(rec.id) || installedNames.has(`${rec.id}:latest`);
-        const targetRole = rec.role === "canary" ? "canary" : "guard";
-        return el("div", { class: "lw-ollama-rec-row" }, [
-          el("div", { class: "lw-ollama-rec-info" }, [
-            el("div", { class: "lw-row" }, [
-              el("span", { class: "lw-mono", text: rec.id }),
-              el("span", { class: `lw-pill ${rec.role === "canary" ? "lw-pill-info" : "lw-pill-ok"}`, text: `${rec.role === "canary" ? "Canary" : "Guard"} \xB7 ${rec.sizeLabel}` })
-            ]),
-            el("span", { class: "lw-switch-sub", text: rec.desc })
-          ]),
-          makeIconButton({
-            text: hasExact ? `\u8BBE\u4E3A\u9ED8\u8BA4 ${targetRole === "canary" ? "Canary" : "Guard"}` : `\u4E00\u952E\u62C9\u53D6 (${rec.sizeLabel})`,
-            iconName: hasExact ? "check" : "download",
-            className: `lw-btn lw-btn-sm ${hasExact ? "" : "lw-btn-trust"}`,
-            disabled: state.busy,
-            onClick: () => {
-              if (hasExact) {
-                applyOllamaModelChoice(targetRole, installedNames.has(rec.id) ? rec.id : `${rec.id}:latest`, activeEp, state.ollamaAllowPrivate);
-                return;
-              }
-              void runMutation(async () => {
-                await client.api("/api/moderation/ollama/pull", {
-                  method: "POST",
-                  body: {
-                    model: rec.id,
-                    endpoint: activeEp,
-                    allowPrivateNetwork: Boolean(state.ollamaAllowPrivate)
-                  }
-                });
-                await loadOllamaStatus({ endpoint: activeEp, silent: true });
-                setNotice(`\u5F00\u59CB\u62C9\u53D6\u63A8\u8350\u5B89\u5168\u6A21\u578B\uFF1A${rec.id}`);
-              });
-            }
-          })
-        ]);
-      })) : null
-    ]));
-    const statusText = ol?.running ? `\u5728\u7EBF \xB7 Ollama ${ol.version || ol.binaryVersion || ""}`.trim() : ol?.installed ? `\u672C\u673A\u5DF2\u5B89\u88C5 (${ol.binaryVersion || "\u5F85\u542F\u52A8"})` : "\u672A\u68C0\u6D4B\u5230\u672C\u5730\u8FD0\u884C\u65F6";
-    return el("div", { class: "lw-stack-md" }, [
-      el("section", { class: "lw-section" }, [
-        el("div", { class: "lw-section-head" }, [
-          el("div", {}, [
-            el("h3", { text: "\u672C\u5730\u6A21\u578B\u8FD0\u884C\u65F6 \xB7 Ollama" }),
-            el("p", {
-              text: ol?.binaryPath ? `\u5DF2\u53D1\u73B0\u53EF\u6267\u884C\u6587\u4EF6\uFF1A${ol.binaryPath}\uFF08\u652F\u6301 /api/tags \u81EA\u52A8\u53D1\u73B0\u3001\u539F\u751F\u591A\u6A21\u6001\u4E0E think=false \u4F4E\u5EF6\u8FDF\u5BA1\u67E5\uFF09` : "\u652F\u6301\u53D7\u63A7\u5B89\u88C5/\u542F\u52A8\u672C\u673A Ollama\u3001\u62C9\u53D6\u5B89\u5168\u6A21\u578B\uFF0C\u6216\u8FDE\u63A5\u53D7\u4FE1\u4EFB\u5C40\u57DF\u7F51 GPU \u8282\u70B9\u3002"
-            })
-          ]),
-          el("div", { class: "lw-row" }, [
-            el("span", { class: `lw-pill ${ol?.running ? "lw-pill-ok" : ol?.installed ? "lw-pill-warn" : "lw-pill-info"}`, text: statusText }),
-            ...headerActions
-          ])
-        ]),
-        ...bodyChildren.slice(0, 1),
-        ...bodyChildren.slice(1, bodyChildren.length - (pullJobs.length > 0 ? 3 : 2))
-      ]),
-      ...bodyChildren.slice(bodyChildren.length - (pullJobs.length > 0 ? 3 : 2))
-    ]);
-  }
-  var CLOUD_PROVIDER_META = {
-    "openai-compat": {
-      shortLabel: "OpenAI Moderation",
-      endpointPlaceholder: "https://api.openai.com/v1/moderations",
-      docSummary: "\u8C03\u7528 OpenAI POST /v1/moderations\uFF08model=omni-moderation-latest\uFF09\uFF1B\u652F\u6301\u6587\u672C\u4E0E\u975E SVG \u56FE\u7247 base64 data URI\uFF08\u5B98\u65B9\u4E0A\u9650 20 MB\uFF09\uFF0C\u5185\u8054\u7EAF\u97F3\u9891/\u89C6\u9891\u5C06\u663E\u5F0F\u62A5\u9519\u56DE\u9000\u3002",
-      regions: [],
-      creds: [
-        { key: "OPENAI_API_KEY", label: "OpenAI API Key", placeholder: "sk-...\uFF08\u4EC5\u5199\u4FDD\u5B58\uFF0C\u4E0D\u56DE\u663E\uFF09" }
-      ]
-    },
-    "aliyun-green": {
-      shortLabel: "\u963F\u91CC\u4E91\u5185\u5BB9\u5B89\u5168 2.0",
-      endpointPlaceholder: "https://green-cip.cn-shanghai.aliyuncs.com/",
-      docSummary: "\u8C03\u7528 green-cip.{region}.aliyuncs.com\uFF08ACS3-HMAC-SHA256 + form-urlencoded TextModerationPlus\uFF09\uFF1B\u56FE\u7247/\u97F3\u89C6\u9891\u5185\u8054\u4E8C\u8FDB\u5236\u9700 DescribeUploadToken \u9884\u4F20 OSS\uFF0C\u76F4\u4F20\u88F8\u5B57\u8282\u4F1A\u663E\u5F0F\u62A5\u9519\u56DE\u9000\u3002",
-      regions: [
-        ["", "(\u9ED8\u8BA4 \xB7 cn-shanghai)"],
-        ["cn-shanghai", "\u534E\u4E1C 2\uFF08\u4E0A\u6D77 \xB7 cn-shanghai\uFF09"],
-        ["cn-beijing", "\u534E\u5317 2\uFF08\u5317\u4EAC \xB7 cn-beijing\uFF09"],
-        ["cn-shenzhen", "\u534E\u5357 1\uFF08\u6DF1\u5733 \xB7 cn-shenzhen\uFF09"],
-        ["cn-hangzhou", "\u534E\u4E1C 1\uFF08\u676D\u5DDE \xB7 cn-hangzhou\uFF09"],
-        ["ap-southeast-1", "\u65B0\u52A0\u5761\uFF08ap-southeast-1\uFF09"]
-      ],
-      creds: [
-        { key: "ALIYUN_ACCESS_KEY_ID", label: "AccessKey ID", placeholder: "LTAI5t..." },
-        { key: "ALIYUN_ACCESS_KEY_SECRET", label: "AccessKey Secret", placeholder: "\u4EC5\u5199\u4FDD\u5B58\uFF0C\u4E0D\u56DE\u663E" }
-      ]
-    },
-    "tencent-tms": {
-      shortLabel: "\u817E\u8BAF\u4E91\u5929\u5FA1 TMS/IMS/AMS",
-      endpointPlaceholder: "https://tms.tencentcloudapi.com/",
-      docSummary: "\u8C03\u7528 *.tencentcloudapi.com\uFF08TC3-HMAC-SHA256 2020-12-29\uFF09\uFF1ATMS \u6587\u672C + IMS \u56FE\u7247 FileContent + AMS \u540C\u6B65\u97F3\u9891 CreateAudioModerationSyncTask\uFF1BVMS \u89C6\u9891\u4EC5\u5F02\u6B65 URL\uFF0C\u5185\u8054\u89C6\u9891\u4F1A\u663E\u5F0F\u62A5\u9519\u56DE\u9000\u3002",
-      regions: [
-        ["", "(\u9ED8\u8BA4 \xB7 ap-guangzhou)"],
-        ["ap-guangzhou", "\u534E\u5357\uFF08\u5E7F\u5DDE \xB7 ap-guangzhou\uFF09"],
-        ["ap-shanghai", "\u534E\u4E1C\uFF08\u4E0A\u6D77 \xB7 ap-shanghai\uFF09"],
-        ["ap-beijing", "\u534E\u5317\uFF08\u5317\u4EAC \xB7 ap-beijing\uFF09"],
-        ["ap-chengdu", "\u897F\u5357\uFF08\u6210\u90FD \xB7 ap-chengdu\uFF09"],
-        ["ap-hongkong", "\u6E2F\u6FB3\u53F0\uFF08\u4E2D\u56FD\u9999\u6E2F \xB7 ap-hongkong\uFF09"]
-      ],
-      creds: [
-        { key: "TENCENT_SECRET_ID", label: "SecretId", placeholder: "AKID..." },
-        { key: "TENCENT_SECRET_KEY", label: "SecretKey", placeholder: "\u4EC5\u5199\u4FDD\u5B58\uFF0C\u4E0D\u56DE\u663E" }
-      ]
-    },
-    "baidu-aip": {
-      shortLabel: "\u767E\u5EA6\u667A\u80FD\u4E91\u5185\u5BB9\u5BA1\u6838",
-      endpointPlaceholder: "https://aip.baidubce.com",
-      docSummary: "\u7ECF /oauth/2.0/token \u5355\u98DE\u7F13\u5B58\u6362\u53D6 Access Token \u540E\u8C03\u7528 text_censor/v2\u3001img_censor/v2\uFF08\u542B imgType\uFF09\u3001voice_censor/v3/user_defined\uFF1Bvideo_censor \u4EC5\u652F\u6301\u516C\u7F51 URL\uFF0C\u5185\u8054\u89C6\u9891\u4F1A\u663E\u5F0F\u62A5\u9519\u56DE\u9000\u3002",
-      regions: [],
-      creds: [
-        { key: "BAIDU_API_KEY", label: "API Key (Client ID)", placeholder: "\u767E\u5EA6\u5E94\u7528 API Key" },
-        { key: "BAIDU_SECRET_KEY", label: "Secret Key (Client Secret)", placeholder: "\u4EC5\u5199\u4FDD\u5B58\uFF0C\u4E0D\u56DE\u663E" }
-      ]
-    },
-    webhook: {
-      shortLabel: "\u81EA\u5B9A\u4E49 HTTPS Webhook",
-      endpointPlaceholder: "https://moderation.example.com/v1/inspect",
-      docSummary: "\u5411\u81EA\u5B9A\u4E49 HTTPS \u7AEF\u70B9 POST JSON \u5BA1\u8BA1\u8F7D\u8377\u5E76\u89E3\u6790 { decision, score, categories, reason }\uFF1BToken \u7559\u7A7A\u65F6\u4E0D\u9644\u5E26 Authorization \u5934\u3002",
-      regions: [],
-      creds: [
-        { key: "WEBHOOK_API_KEY", label: "Bearer / Webhook Token\uFF08\u53EF\u9009\uFF09", placeholder: "\u9700\u8981\u9274\u6743\u65F6\u586B\u5199 Bearer Token", optional: true }
-      ]
-    }
-  };
-  function getCloudProviderMeta(provider) {
-    return CLOUD_PROVIDER_META[provider] || CLOUD_PROVIDER_META["openai-compat"];
-  }
-  function getSavedSecretKeySet(unitId = "llm-moderation") {
-    const unit = (state.pluginSecretUnits || []).find((u) => u && u.unitId === unitId);
-    return new Set(Array.isArray(unit?.keys) ? unit.keys : []);
-  }
-  function collectPendingCloudCreds(provider) {
-    const meta = getCloudProviderMeta(provider);
-    const out = {};
-    for (const cred of meta.creds) {
-      const raw = state.draftCloudCreds?.[cred.key];
-      if (typeof raw === "string" && raw.trim().length > 0) {
-        out[cred.key] = raw.trim();
-      }
-    }
-    return out;
-  }
   async function savePluginSecretsAndRefresh(unitId, secrets) {
     const res = await client.api("/api/plugin-secrets/save", {
       method: "POST",
@@ -2336,795 +1706,9 @@
     }
     return res;
   }
-  function fallbackMatrixForProfile(profile) {
-    if (profile === "strict") {
-      return { cloudDown: "\u786C\u963B\u65AD (Fail-Closed)", inputDown: "\u786C\u963B\u65AD (Fail-Closed)", outputDown: "\u786C\u963B\u65AD (Fail-Closed)" };
-    }
-    if (profile === "balanced") {
-      return { cloudDown: "\u8F6C\u5C40\u90E8/\u963B\u65AD (Fail-Closed)", inputDown: "\u8F6C\u672C\u673A\u4EBA\u5DE5\u590D\u6838", outputDown: "\u5F3A\u5236 Fail-Closed \u963B\u65AD" };
-    }
-    return { cloudDown: "\u5E73\u6ED1\u964D\u7EA7\u81F3 Local Guard", inputDown: "\u8F6C\u672C\u673A\u4EBA\u5DE5\u590D\u6838", outputDown: "\u544A\u8B66\u5E76\u653E\u884C (\u5B9E\u9A8C\u5F39\u6027)" };
-  }
-  function normalizeComparableMod(raw) {
-    const src = raw || DEFAULT_MOD_CONFIG;
-    const lgKind = src.localGuard?.kind || "http";
-    const cnEnabled = Boolean(src.canary?.enabled || src.mode === "guard-plus-canary");
-    const cnKind = src.canary?.kind || "http";
-    return {
-      clientThreshold: src.injectionAlerts?.clientThreshold ?? 3,
-      globalThreshold: src.injectionAlerts?.globalThreshold ?? 10,
-      mode: src.mode || "local-only",
-      policyProfile: src.policyProfile || "experimental-resilient",
-      defaultScope: src.defaultScope || "combined",
-      cloudOptIn: Boolean(src.cloudOptIn),
-      cloudProvider: src.cloudProvider || "openai-compat",
-      cloudRegion: (src.cloudRegion || "").trim(),
-      cloudEndpoint: (src.cloudEndpoint || "").trim(),
-      lgKind,
-      lgModel: (src.localGuard?.model || "llama-guard-3").trim(),
-      lgEndpoint: ((src.localGuard?.endpoint || "").trim() || (lgKind === "ollama" ? "http://127.0.0.1:11434" : "")).replace(/\/+$/, ""),
-      lgThink: Boolean(src.localGuard?.think),
-      lgPrivate: Boolean(src.localGuard?.allowPrivateNetwork),
-      cnEnabled,
-      cnKind,
-      cnModel: (src.canary?.model || "qwen2.5-0.5b").trim(),
-      cnEndpoint: ((src.canary?.endpoint || "").trim() || (cnEnabled && cnKind === "ollama" ? "http://127.0.0.1:11434" : "")).replace(/\/+$/, ""),
-      cnPrivate: Boolean(src.canary?.allowPrivateNetwork)
-    };
-  }
-  function computeModerationDelta(savedRaw, draftRaw) {
-    const saved = normalizeComparableMod(savedRaw);
-    const draft = normalizeComparableMod(draftRaw);
-    const changed = /* @__PURE__ */ new Set();
-    const diffs = [];
-    const specs = [
-      ["clientThreshold", "\u5355\u5BA2\u6237\u7AEF\u544A\u8B66\u9608\u503C"],
-      ["globalThreshold", "\u5168\u5C40\u544A\u8B66\u9608\u503C"],
-      ["mode", "\u5BA1\u67E5\u6A21\u5F0F"],
-      ["policyProfile", "\u56DE\u9000\u7B56\u7565"],
-      ["defaultScope", "\u6821\u9A8C\u8303\u56F4"],
-      ["cloudOptIn", "\u4E91\u7AEF\u5916\u53D1\u8BB8\u53EF", (v) => v ? "\u5141\u8BB8\u5916\u53D1" : "\u7EAF\u672C\u5730\u95ED\u9501"],
-      ["cloudProvider", "\u4E91\u7AEF\u63A5\u53E3"],
-      ["cloudRegion", "\u4E91\u7AEF\u670D\u52A1\u5730\u57DF", (v) => v || "(\u9ED8\u8BA4\u5730\u57DF)"],
-      ["cloudEndpoint", "\u81EA\u5B9A\u4E49\u4E91\u7AEF\u7AEF\u70B9", (v) => v || "(\u9ED8\u8BA4\u5B98\u65B9\u57DF\u540D)"],
-      ["lgKind", "Guard \u5F15\u64CE"],
-      ["lgModel", "Guard \u6A21\u578B"],
-      ["lgEndpoint", "Guard \u7AEF\u70B9", (v) => v || "(\u5185\u7F6E\u79BB\u7EBF\u5F15\u64CE)"],
-      ["lgThink", "Guard \u601D\u8003\u94FE", (v) => v ? "\u601D\u8003\u5F00\u542F" : "think=false \u6781\u901F"],
-      ["lgPrivate", "Guard \u5C40\u57DF\u7F51\u653E\u884C", (v) => v ? "\u5F00\u653E\u5C40\u57DF\u7F51 HTTP" : "\u4EC5\u56DE\u73AF/HTTPS"],
-      ["cnEnabled", "Canary \u63A2\u9488", (v) => v ? "\u542F\u7528" : "\u5173\u95ED"],
-      ["cnKind", "Canary \u5F15\u64CE"],
-      ["cnModel", "Canary \u6A21\u578B"],
-      ["cnEndpoint", "Canary \u7AEF\u70B9", (v) => v || "(\u672A\u6307\u5B9A)"],
-      ["cnPrivate", "Canary \u5C40\u57DF\u7F51\u653E\u884C", (v) => v ? "\u5F00\u653E\u5C40\u57DF\u7F51 HTTP" : "\u4EC5\u56DE\u73AF/HTTPS"]
-    ];
-    for (const [key, label, fmt] of specs) {
-      if (saved[key] !== draft[key]) {
-        changed.add(key);
-        const formatVal = fmt || ((v) => String(v));
-        diffs.push({ key, label, from: formatVal(saved[key]), to: formatVal(draft[key]) });
-      }
-    }
-    return { saved, draft, changed, diffs };
-  }
   function clipText(str, max = 14) {
     const s = String(str || "");
     return s.length > max ? `${s.slice(0, max - 1)}\u2026` : s;
-  }
-  function renderModerationImpactPreview(savedRaw, draftRaw) {
-    const { saved, draft, changed, diffs } = computeModerationDelta(savedRaw, draftRaw);
-    const inputActive = draft.defaultScope === "combined" || draft.defaultScope === "input-only";
-    const savedInputActive = saved.defaultScope === "combined" || saved.defaultScope === "input-only";
-    const inputChanged = inputActive !== savedInputActive;
-    const outputActive = draft.defaultScope === "combined" || draft.defaultScope === "output-only";
-    const savedOutputActive = saved.defaultScope === "combined" || saved.defaultScope === "output-only";
-    const outputChanged = outputActive !== savedOutputActive;
-    const guardChanged = ["lgKind", "lgModel", "lgEndpoint", "lgThink", "lgPrivate"].some((k) => changed.has(k));
-    const canaryActive = draft.cnEnabled || draft.mode === "guard-plus-canary";
-    const savedCanaryActive = saved.cnEnabled || saved.mode === "guard-plus-canary";
-    const canaryChanged = canaryActive !== savedCanaryActive || ["cnKind", "cnModel", "cnEndpoint", "cnPrivate"].some((k) => changed.has(k));
-    const cloudRouteRequested = draft.mode === "cloud-first" || draft.mode === "hybrid-tiered";
-    const cloudLive = draft.cloudOptIn && cloudRouteRequested;
-    const savedCloudLive = saved.cloudOptIn && (saved.mode === "cloud-first" || saved.mode === "hybrid-tiered");
-    const cloudChanged = cloudLive !== savedCloudLive || changed.has("cloudOptIn") || cloudLive && (changed.has("cloudProvider") || changed.has("cloudRegion") || changed.has("cloudEndpoint"));
-    const providerMeta = getCloudProviderMeta(draft.cloudProvider);
-    const savedSecKeys = getSavedSecretKeySet("llm-moderation");
-    const cloudCredsMissing = providerMeta.creds.some((c) => !c.optional && !savedSecKeys.has(c.key));
-    const curMatrix = fallbackMatrixForProfile(draft.policyProfile);
-    const oldMatrix = fallbackMatrixForProfile(saved.policyProfile);
-    const schematicSvg = svgEl("svg", {
-      viewBox: "0 0 356 364",
-      class: "lw-svg-diagram",
-      role: "img",
-      "aria-label": "LLM \u5B89\u5168\u5BA1\u67E5\u5B9E\u65F6\u6570\u636E\u6D41\u62D3\u6251\u793A\u610F\u56FE"
-    }, [
-      svgEl("defs", {}, [
-        svgEl("marker", { id: "lw-arr", viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" }, [
-          svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "currentColor" })
-        ])
-      ]),
-      // Stage 1 -> Stage 2 Spine
-      svgEl("path", {
-        d: "M 158 34 L 196 34",
-        class: `lw-svg-wire ${inputActive ? "lw-svg-wire-active" : "lw-svg-wire-off"}`
-      }),
-      // Stage 2 -> Dispatch Hub
-      svgEl("path", {
-        d: "M 272 58 C 272 82, 178 76, 178 98",
-        class: "lw-svg-wire lw-svg-wire-active"
-      }),
-      // Dispatch Hub -> 3 Branch Fan-out
-      svgEl("path", {
-        d: "M 178 140 C 178 164, 58 158, 58 186",
-        class: "lw-svg-wire lw-svg-wire-active"
-      }),
-      svgEl("path", {
-        d: "M 178 140 L 178 186",
-        class: `lw-svg-wire ${canaryActive ? "lw-svg-wire-active" : "lw-svg-wire-off"}`
-      }),
-      svgEl("path", {
-        d: "M 178 140 C 178 164, 298 158, 298 186",
-        class: `lw-svg-wire ${cloudLive ? "lw-svg-wire-warn" : "lw-svg-wire-off"}`
-      }),
-      // 3 Branch Fan-in -> Output Stage
-      svgEl("path", {
-        d: "M 58 256 C 58 282, 178 278, 178 304",
-        class: `lw-svg-wire ${outputActive ? "lw-svg-wire-active" : "lw-svg-wire-off"}`
-      }),
-      svgEl("path", {
-        d: "M 178 256 L 178 304",
-        class: `lw-svg-wire ${canaryActive && outputActive ? "lw-svg-wire-active" : "lw-svg-wire-off"}`
-      }),
-      svgEl("path", {
-        d: "M 298 256 C 298 282, 178 278, 178 304",
-        class: `lw-svg-wire ${cloudLive && outputActive ? "lw-svg-wire-warn" : "lw-svg-wire-off"}`
-      }),
-      // Nodes
-      svgNodeBox({
-        x: 8,
-        y: 10,
-        w: 150,
-        h: 48,
-        title: "1. \u5165\u53C2\u53C2\u6570\u9884\u68C0",
-        sub: inputActive ? "Input \u5DF2\u7EB3\u7BA1" : "\u65C1\u8DEF\uFF08\u4EC5\u67E5\u8F93\u51FA\uFF09",
-        stateCls: inputActive ? "is-ok" : "is-off",
-        isDelta: inputChanged
-      }),
-      svgNodeBox({
-        x: 198,
-        y: 10,
-        w: 150,
-        h: 48,
-        title: "2. \u9632\u6CC4\u6F0F\u62A4\u680F",
-        sub: "R1\u2013R7 \xB7 order: 10",
-        stateCls: "is-ok"
-      }),
-      svgNodeBox({
-        x: 68,
-        y: 98,
-        w: 220,
-        h: 42,
-        title: "3. \u591A\u6A21\u6001\u5BA1\u67E5\u67A2\u7EBD (order: 50)",
-        sub: `${draft.mode} \xB7 ${draft.policyProfile}`,
-        stateCls: changed.has("mode") || changed.has("policyProfile") ? "is-warn" : "is-active",
-        isDelta: changed.has("mode")
-      }),
-      svgNodeBox({
-        x: 6,
-        y: 186,
-        w: 106,
-        h: 70,
-        title: "Local Guard",
-        sub: clipText(draft.lgModel, 13),
-        badge: `${draft.lgThink ? "\u601D\u8003" : "think=off"}\xB7${draft.lgPrivate ? "LAN" : "Local"}`,
-        stateCls: "is-active",
-        badgeCls: draft.lgPrivate ? "is-warn" : "is-ok",
-        isDelta: guardChanged
-      }),
-      svgNodeBox({
-        x: 125,
-        y: 186,
-        w: 106,
-        h: 70,
-        title: "Canary \u63A2\u9488",
-        sub: canaryActive ? clipText(draft.cnModel, 13) : "\u4F11\u7720\u65C1\u8DEF",
-        badge: canaryActive ? "Zero-Tool" : "\u672A\u542F\u7528",
-        stateCls: canaryActive ? "is-active" : "is-off",
-        badgeCls: canaryActive ? "" : "is-muted",
-        isDelta: canaryChanged
-      }),
-      svgNodeBox({
-        x: 244,
-        y: 186,
-        w: 106,
-        h: 70,
-        title: "\u4E91\u7AEF\u5B89\u5168 API",
-        sub: cloudLive ? clipText(draft.cloudProvider, 13) : cloudRouteRequested ? "\u7F3A OptIn" : "\u79BB\u7EBF\u95ED\u9501",
-        badge: cloudLive ? cloudCredsMissing ? "\u5F85\u586B API \u5BC6\u94A5" : "\u5916\u90E8\u5916\u53D1\u5F00\u542F" : "\u96F6\u51FA\u7AD9",
-        stateCls: cloudLive ? "is-warn" : "is-off",
-        badgeCls: cloudLive ? "is-warn" : "is-ok",
-        isDelta: cloudChanged
-      }),
-      svgNodeBox({
-        x: 48,
-        y: 304,
-        w: 260,
-        h: 52,
-        title: "4. \u8F93\u51FA\u590D\u68C0\u4E0E Holdback \u5C3E\u90E8\u6682\u7559",
-        sub: outputActive ? "\u5C40\u90E8\u8131\u654F / \u6D41\u5F0F\u963B\u65AD\u751F\u6548" : "\u65C1\u8DEF\uFF08\u4EC5\u5165\u53C2\u9884\u68C0\uFF09",
-        stateCls: outputActive ? "is-ok" : "is-off",
-        isDelta: outputChanged
-      })
-    ]);
-    return el("div", { class: "lw-stack-md", "aria-live": "polite" }, [
-      el("div", { class: "lw-section-head" }, [
-        el("div", {}, [
-          el("h3", { text: "\u7CFB\u7EDF\u8FD0\u884C\u5F62\u6001\u63A8\u6F14" }),
-          el("p", { text: diffs.length ? `${diffs.length} \u9879\u6539\u52A8\u5C06\u91CD\u5851\u9AD8\u4EAE\u94FE\u8DEF\u4E0E\u8282\u70B9` : "\u4E0E\u5F53\u524D\u5DF2\u4FDD\u5B58\u7EBF\u4E0A\u6001\u4E00\u81F4" })
-        ]),
-        diffs.length ? el("span", { class: "lw-delta-tag", text: "Delta \u63A8\u6F14\u4E2D" }) : el("span", { class: "lw-pill lw-pill-ok", text: "\u5DF2\u540C\u6B65" })
-      ]),
-      schematicSvg,
-      el("div", { class: "lw-aside-list" }, [
-        el("div", { class: `lw-aside-row ${curMatrix.cloudDown !== oldMatrix.cloudDown ? "is-delta" : ""}` }, [
-          el("span", { class: "lw-muted", text: "\u4E91\u7AEF\u6545\u969C\u515C\u5E95" }),
-          el("strong", { text: curMatrix.cloudDown })
-        ]),
-        el("div", { class: `lw-aside-row ${curMatrix.inputDown !== oldMatrix.inputDown ? "is-delta" : ""}` }, [
-          el("span", { class: "lw-muted", text: "\u5165\u53C2\u5BA1\u67E5\u6545\u969C" }),
-          el("strong", { text: curMatrix.inputDown })
-        ]),
-        el("div", { class: `lw-aside-row ${curMatrix.outputDown !== oldMatrix.outputDown ? "is-delta" : ""}` }, [
-          el("span", { class: "lw-muted", text: "\u8F93\u51FA\u5BA1\u67E5\u6545\u969C" }),
-          el("strong", { text: curMatrix.outputDown })
-        ])
-      ])
-    ]);
-  }
-  function renderModSaveBar(savedCfg, diffs, commitSaveConfig) {
-    if (diffs.length > 0) {
-      return el("div", { class: "lw-delta-bar" }, [
-        el("div", { class: "lw-stack-sm" }, [
-          el("strong", { text: `\u5F85\u5E94\u7528\u914D\u7F6E\u5DEE\u5F02 (${diffs.length} \u9879)` }),
-          el("div", { class: "lw-row" }, diffs.slice(0, 5).map((d) => el("span", {
-            class: "lw-pill lw-pill-warn lw-mono",
-            text: `${d.label}: ${d.from} \u2192 ${d.to}`
-          })))
-        ]),
-        el("div", { class: "lw-row" }, [
-          makeIconButton({
-            text: "\u8FD8\u539F",
-            iconName: "rotateCcw",
-            className: "lw-btn lw-btn-sm",
-            disabled: state.busy,
-            onClick: () => {
-              state.draftMod = structuredClone(savedCfg);
-              render();
-            }
-          }),
-          makeIconButton({
-            text: `\u4FDD\u5B58\u5E76\u70ED\u751F\u6548 (${diffs.length})`,
-            iconName: "check",
-            className: "lw-btn lw-btn-sm lw-btn-trust",
-            disabled: state.busy,
-            onClick: commitSaveConfig
-          })
-        ])
-      ]);
-    }
-    return el("div", { class: "lw-row lw-end" }, [
-      makeIconButton({
-        text: "\u4FDD\u5B58\u5BA1\u6838\u7B56\u7565\u914D\u7F6E",
-        iconName: "check",
-        className: "lw-btn lw-btn-trust",
-        disabled: state.busy,
-        onClick: commitSaveConfig
-      })
-    ]);
-  }
-  function syncModerationLiveRegions(savedCfg, commitSaveConfig) {
-    const cfg = getDraftModConfig();
-    const { changed, diffs } = computeModerationDelta(savedCfg, cfg);
-    const previewHost = root.querySelector("[data-mod-preview-slot]");
-    if (previewHost) {
-      clearNode(previewHost);
-      previewHost.append(renderModerationImpactPreview(savedCfg, cfg));
-    }
-    const saveHost = root.querySelector("[data-mod-savebar-slot]");
-    if (saveHost) {
-      clearNode(saveHost);
-      saveHost.append(renderModSaveBar(savedCfg, diffs, commitSaveConfig));
-    }
-    return changed;
-  }
-  function renderModerationPage() {
-    const cfg = getDraftModConfig();
-    const savedCfg = state.moderationConfig || DEFAULT_MOD_CONFIG;
-    const { changed, diffs } = computeModerationDelta(savedCfg, cfg);
-    const datalistId = "lw-ollama-models-datalist";
-    const modelChoices = /* @__PURE__ */ new Set();
-    for (const m of state.ollama?.models || []) modelChoices.add(m.name);
-    for (const rec of state.ollama?.recommendedModels || []) modelChoices.add(rec.id);
-    const cloudMeta = getCloudProviderMeta(cfg.cloudProvider);
-    const savedSecKeys = getSavedSecretKeySet("llm-moderation");
-    const cloudProvSel = makeSelect([
-      ["openai-compat", "OpenAI Moderation Compat (omni-moderation-latest)"],
-      ["aliyun-green", "\u963F\u91CC\u4E91\u5185\u5BB9\u5B89\u5168 2.0 (Green-CIP)"],
-      ["tencent-tms", "\u817E\u8BAF\u4E91\u5929\u5FA1 (TMS / IMS / AMS / VMS)"],
-      ["baidu-aip", "\u767E\u5EA6\u667A\u80FD\u4E91\u5185\u5BB9\u5BA1\u6838 (AIP V2 / V3)"],
-      ["webhook", "\u81EA\u5B9A\u4E49 HTTPS JSON Webhook"]
-    ], cfg.cloudProvider, (e) => {
-      const nextProv = e.target.value;
-      cfg.cloudProvider = nextProv;
-      const nextMeta = getCloudProviderMeta(nextProv);
-      const validRegions = new Set((nextMeta.regions || []).map(([val]) => val));
-      if (!validRegions.has(cfg.cloudRegion || "")) {
-        cfg.cloudRegion = "";
-      }
-      render();
-    }, { iconName: "cloud", isDelta: changed.has("cloudProvider") });
-    const cloudRegionSel = cloudMeta.regions.length > 0 ? makeSelect(cloudMeta.regions, cfg.cloudRegion || "", (e) => {
-      cfg.cloudRegion = e.target.value;
-      render();
-    }, { iconName: "globe", isDelta: changed.has("cloudRegion") }) : null;
-    const localKind = cfg.localGuard?.kind || "http";
-    const canaryKind = cfg.canary?.kind || "http";
-    const canaryActive = Boolean(cfg.canary?.enabled || cfg.mode === "guard-plus-canary");
-    const commitSaveConfig = () => runMutation(async () => {
-      const draft = getDraftModConfig();
-      if (draft.injectionAlerts && Object.values(draft.injectionAlerts).some((n) => !Number.isInteger(n) || n < 1 || n > 1e3)) {
-        throw new Error("\u544A\u8B66\u9608\u503C\u5FC5\u987B\u662F 1 \u81F3 1000 \u4E4B\u95F4\u7684\u6574\u6570\u3002");
-      }
-      const nextLocalKind = draft.localGuard?.kind || "http";
-      const nextLocalEp = (draft.localGuard?.endpoint || "").trim() || (nextLocalKind === "ollama" ? "http://127.0.0.1:11434" : null);
-      const nextCanaryKind = draft.canary?.kind || "http";
-      const nextCanaryEnabled = Boolean(draft.canary?.enabled || draft.mode === "guard-plus-canary");
-      const nextCanaryEp = (draft.canary?.endpoint || "").trim() || (nextCanaryEnabled && nextCanaryKind === "ollama" ? "http://127.0.0.1:11434" : null);
-      const payload = {
-        ...draft,
-        cloudRegion: (draft.cloudRegion || "").trim() || null,
-        cloudEndpoint: (draft.cloudEndpoint || "").trim() || null,
-        localGuard: {
-          ...draft.localGuard || {},
-          kind: nextLocalKind,
-          endpoint: nextLocalEp,
-          model: (draft.localGuard?.model || "").trim() || "llama-guard-3",
-          think: Boolean(draft.localGuard?.think),
-          allowPrivateNetwork: Boolean(draft.localGuard?.allowPrivateNetwork)
-        },
-        canary: {
-          ...draft.canary || {},
-          enabled: nextCanaryEnabled,
-          kind: nextCanaryKind,
-          endpoint: nextCanaryEp,
-          model: (draft.canary?.model || "").trim() || "qwen2.5-0.5b",
-          think: Boolean(draft.canary?.think),
-          allowPrivateNetwork: Boolean(draft.canary?.allowPrivateNetwork)
-        }
-      };
-      const pendingCreds = collectPendingCloudCreds(draft.cloudProvider);
-      const pendingKeys = Object.keys(pendingCreds);
-      for (const k of pendingKeys) state.draftCloudCreds[k] = "";
-      const res = await client.api("/api/moderation/config", { method: "POST", body: { config: payload } });
-      if (pendingKeys.length > 0) {
-        await savePluginSecretsAndRefresh("llm-moderation", pendingCreds);
-      }
-      if (res.config) {
-        state.moderationConfig = res.config;
-        state.draftMod = structuredClone(res.config);
-      }
-      setNotice(
-        pendingKeys.length > 0 ? `\u5DF2\u4FDD\u5B58\u5E76\u70ED\u751F\u6548\u5BA1\u6838\u7B56\u7565\uFF08${res.config.mode} / ${res.config.policyProfile}\uFF09\uFF0C\u5E76\u53EA\u5199\u5199\u5165 ${pendingKeys.join("\u3001")}\u3002` : `\u5DF2\u4FDD\u5B58\u5E76\u70ED\u751F\u6548\u5BA1\u6838\u7B56\u7565\uFF08${res.config.mode} / ${res.config.policyProfile}\uFF09\u3002`
-      );
-    });
-    const makeLiveInput = ({ type = "text", list, value, placeholder, changeKey, onAssign }) => el("input", {
-      type,
-      ...list ? { list } : {},
-      class: `lw-input lw-mono ${changed.has(changeKey) ? "is-delta" : ""}`,
-      value: value || "",
-      placeholder,
-      onInput: (e) => {
-        onAssign(e.target.value);
-        syncModerationLiveRegions(savedCfg, commitSaveConfig);
-      }
-    });
-    const localModelInput = makeLiveInput({
-      list: datalistId,
-      value: cfg.localGuard?.model,
-      placeholder: "llama-guard3:1b \u6216 qwen3.5:9b",
-      changeKey: "lgModel",
-      onAssign: (v) => {
-        cfg.localGuard = { ...cfg.localGuard || {}, model: v };
-      }
-    });
-    const localEpInput = makeLiveInput({
-      type: "url",
-      value: cfg.localGuard?.endpoint,
-      placeholder: "http://127.0.0.1:11434 (Ollama \u9ED8\u8BA4\u56DE\u73AF\u6216\u53D7\u4FE1\u4EFB\u5C40\u57DF\u7F51)",
-      changeKey: "lgEndpoint",
-      onAssign: (v) => {
-        cfg.localGuard = { ...cfg.localGuard || {}, endpoint: v };
-      }
-    });
-    const canaryModelInput = makeLiveInput({
-      list: datalistId,
-      value: cfg.canary?.model,
-      placeholder: "qwen2.5:0.5b \u6216 qwen3:0.6b",
-      changeKey: "cnModel",
-      onAssign: (v) => {
-        cfg.canary = { ...cfg.canary || {}, model: v };
-      }
-    });
-    const canaryEpInput = makeLiveInput({
-      type: "url",
-      value: cfg.canary?.endpoint,
-      placeholder: "http://127.0.0.1:11434 (Zero-Tool \u91D1\u4E1D\u96C0\u63A2\u9488)",
-      changeKey: "cnEndpoint",
-      onAssign: (v) => {
-        cfg.canary = { ...cfg.canary || {}, endpoint: v };
-      }
-    });
-    const cloudEpInput = makeLiveInput({
-      type: "url",
-      value: cfg.cloudEndpoint,
-      placeholder: cloudMeta.endpointPlaceholder,
-      changeKey: "cloudEndpoint",
-      onAssign: (v) => {
-        cfg.cloudEndpoint = v;
-      }
-    });
-    const allReqCredsSaved = cloudMeta.creds.every((c) => c.optional || savedSecKeys.has(c.key));
-    const pendingCredBatch = collectPendingCloudCreds(cfg.cloudProvider);
-    const pendingCredCount = Object.keys(pendingCredBatch).length;
-    const saveCredBtn = makeIconButton({
-      text: pendingCredCount > 0 ? `\u53EA\u5199\u4FDD\u5B58 ${pendingCredCount} \u9879\u4E91\u7AEF\u5BC6\u94A5` : "\u53EA\u5199\u4FDD\u5B58\u4E91\u7AEF API \u5BC6\u94A5",
-      iconName: "key",
-      className: `lw-btn lw-btn-sm ${pendingCredCount > 0 ? "lw-btn-primary" : ""}`,
-      disabled: state.busy,
-      onClick: () => {
-        const batch = collectPendingCloudCreds(cfg.cloudProvider);
-        const keys = Object.keys(batch);
-        if (keys.length === 0) {
-          setError(`\u8BF7\u5148\u586B\u5199 ${cloudMeta.shortLabel} \u7684 API \u5BC6\u94A5\u540E\u518D\u70B9\u51FB\u4FDD\u5B58\u3002`);
-          return;
-        }
-        for (const k of keys) state.draftCloudCreds[k] = "";
-        void runMutation(async () => {
-          await savePluginSecretsAndRefresh("llm-moderation", batch);
-          setNotice(`\u5DF2\u53EA\u5199\u52A0\u5BC6\u4FDD\u5B58 ${cloudMeta.shortLabel} \u5BC6\u94A5\uFF1A${keys.join("\u3001")}\uFF08\u540E\u7AEF\u4E0D\u56DE\u663E\u660E\u6587\uFF09\u3002`);
-        });
-      }
-    });
-    const refreshCredButtonState = () => {
-      const cnt = Object.keys(collectPendingCloudCreds(cfg.cloudProvider)).length;
-      const span = saveCredBtn.querySelector("span");
-      if (span) span.textContent = cnt > 0 ? `\u53EA\u5199\u4FDD\u5B58 ${cnt} \u9879\u4E91\u7AEF\u5BC6\u94A5` : "\u53EA\u5199\u4FDD\u5B58\u4E91\u7AEF API \u5BC6\u94A5";
-      saveCredBtn.className = `lw-btn lw-btn-sm ${cnt > 0 ? "lw-btn-primary" : ""}`;
-    };
-    const credFields = cloudMeta.creds.map((cred) => {
-      const isSaved = savedSecKeys.has(cred.key);
-      const inputNode = el("input", {
-        type: "password",
-        autocomplete: "new-password",
-        class: "lw-input lw-mono",
-        value: state.draftCloudCreds[cred.key] || "",
-        placeholder: isSaved ? "\u5DF2\u5B89\u5168\u5199\u5165\uFF0C\u8F93\u5165\u65B0\u503C\u53EF\u8986\u76D6\u66F4\u65B0" : cred.placeholder,
-        "data-cloud-cred-key": cred.key,
-        onInput: (e) => {
-          state.draftCloudCreds[cred.key] = e.target.value;
-          refreshCredButtonState();
-        }
-      });
-      const toggleBtn = el("button", {
-        type: "button",
-        class: "lw-secret-toggle",
-        text: "\u663E\u793A",
-        onClick: () => {
-          const show = inputNode.type === "password";
-          inputNode.type = show ? "text" : "password";
-          toggleBtn.textContent = show ? "\u9690\u85CF" : "\u663E\u793A";
-        }
-      });
-      const labelNode = el("span", { class: "lw-row lw-between", style: "width:100%" }, [
-        el("span", {}, [
-          el("span", { text: cred.label }),
-          el("span", { text: " " }),
-          el("code", { class: "lw-tag-inline", text: cred.key })
-        ]),
-        el("span", {
-          class: `lw-tag-status ${isSaved ? "is-ok" : cred.optional ? "" : "is-warn"}`,
-          text: isSaved ? "\u5DF2\u5199\u5165\uFF08\u4E0D\u56DE\u663E\uFF09" : cred.optional ? "\u53EF\u9009" : "\u672A\u8BBE\u7F6E"
-        })
-      ]);
-      return makeField(labelNode, el("div", { class: "lw-secret-input-wrap" }, [inputNode, toggleBtn]), {
-        fullWidth: cloudMeta.creds.length === 1
-      });
-    });
-    const ollamaCount = Array.isArray(state.ollama?.models) ? state.ollama.models.length : 0;
-    const tabBar = el("div", { class: "lw-view-tabs", role: "tablist" }, [
-      el("button", {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(state.modTab === "routing"),
-        class: `lw-view-tab ${state.modTab === "routing" ? "is-active" : ""}`,
-        onClick: () => {
-          state.modTab = "routing";
-          render();
-        }
-      }, [
-        makeIcon("layers"),
-        el("span", { text: "\u7B56\u7565\u8DEF\u7531\u4E0E\u5B9E\u65F6\u63A8\u6F14" }),
-        diffs.length > 0 ? el("span", { class: "lw-delta-tag", text: String(diffs.length) }) : null
-      ]),
-      el("button", {
-        type: "button",
-        role: "tab",
-        "aria-selected": String(state.modTab === "ollama"),
-        class: `lw-view-tab ${state.modTab === "ollama" ? "is-active" : ""}`,
-        onClick: () => {
-          state.modTab = "ollama";
-          if (!state.ollama && !state.ollamaLoading) void loadOllamaStatus({ silent: true });
-          render();
-        }
-      }, [
-        makeIcon("cpu"),
-        el("span", { text: "Ollama \u672C\u5730\u8FD0\u884C\u65F6\u4E0E\u6A21\u578B" }),
-        el("span", { class: `lw-pill ${state.ollama?.running ? "lw-pill-ok" : ""}`, text: state.ollama?.running ? `${ollamaCount} \u6A21\u578B` : "\u5F85\u63A2\u6D4B" })
-      ])
-    ]);
-    const routingSplit = el("div", { class: "lw-doc-split" }, [
-      el("div", { class: "lw-doc-main" }, [
-        el("section", { class: "lw-section" }, [
-          el("div", { class: "lw-section-head" }, [
-            el("div", {}, [
-              el("h3", { text: "1. \u5BA1\u67E5\u6A21\u5F0F\u4E0E\u6545\u969C\u56DE\u9000\u9884\u8BBE" }),
-              el("p", { text: "\u9009\u62E9\u8DEF\u7531\u6A21\u5F0F\u4E0E\u5F02\u5E38\u7B56\u7565\uFF1B\u53F3\u4FA7\u67B6\u6784\u56FE\u5B9E\u65F6\u95EA\u70C1\u6807\u6CE8\u5373\u5C06\u53D8\u66F4\u7684\u8282\u70B9\u4E0E\u8FDE\u63A5\u3002" })
-            ])
-          ]),
-          makeField("\u5185\u5BB9\u5BA1\u67E5\u6A21\u5F0F (mode)", makeOptionCards({
-            value: cfg.mode,
-            savedValue: savedCfg.mode,
-            options: [
-              { value: "local-only", title: "\u6A21\u5F0F 1 \xB7 \u7EAF\u672C\u5730 Guard", icon: "shieldCheck", badge: "\u96F6\u5916\u53D1", badgeTone: "ok", desc: "\u4EC5\u7531\u672C\u673A / \u5C40\u57DF\u7F51 Guard \u6A21\u578B\u6216\u786E\u5B9A\u6027\u89C4\u5219\u88C1\u51B3\uFF0C\u7EDD\u4E0D\u89E6\u53D1\u5916\u90E8\u7F51\u7EDC\u3002" },
-              { value: "guard-plus-canary", title: "\u6A21\u5F0F 2 \xB7 Guard + Canary \u9632\u8BF1\u5BFC", icon: "radar", badge: "\u6DF1\u5EA6\u63A2\u6D4B", badgeTone: "info", desc: "\u53CC\u6A21\u578B\u8054\u52A8\uFF1A\u4E3B Guard \u62E6\u622A\u660E\u663E\u8FDD\u89C4\uFF0CZero-Tool \u63A2\u9488\u6355\u83B7\u95F4\u63A5\u6CE8\u5165\u8BF1\u5BFC\u3002" },
-              { value: "cloud-first", title: "\u6A21\u5F0F 3 \xB7 \u4E91\u7AEF\u5B89\u5168 API \u4F18\u5148", icon: "cloud", badge: "\u9700 OptIn", badgeTone: "warn", desc: "\u4F18\u5148\u9001\u5F80\u4E91\u5382\u5546\u591A\u6A21\u6001\u5B89\u5168\u63A5\u53E3\uFF0C\u6545\u969C\u540E\u56DE\u9000\u81F3\u672C\u5730\u6A21\u578B\u6216\u4EBA\u5DE5\u590D\u6838\u3002" },
-              { value: "hybrid-tiered", title: "\u6DF7\u5408\u5206\u7EA7\u8DEF\u7531 (Hybrid Tiered)", icon: "layers", badge: "\u7070\u533A\u5347\u7EA7", badgeTone: "info", desc: "\u672C\u5730\u6781\u901F\u8FC7\u6EE4\uFF0C\u4EC5\u5C06\u7070\u533A\u6837\u672C\u5347\u7EA7\u9001\u5F80\u4E91\u7AEF\u6216\u4EBA\u5DE5\u5BA1\u6838\uFF0C\u517C\u987E\u6027\u80FD\u4E0E\u9690\u79C1\u3002" }
-            ],
-            onSelect: (v) => {
-              cfg.mode = v;
-              render();
-            }
-          })),
-          makeField("\u6545\u969C\u56DE\u9000\u7B56\u7565\u9884\u8BBE (policyProfile)", makeSegmentedChoice({
-            value: cfg.policyProfile,
-            savedValue: savedCfg.policyProfile,
-            options: [
-              { value: "experimental-resilient", label: "\u5B9E\u9A8C\u5F39\u6027 (Resilient)", icon: "bolt" },
-              { value: "balanced", label: "\u5747\u8861\u9632\u7EBF (Balanced)", icon: "shield" },
-              { value: "strict", label: "\u4E25\u683C\u95ED\u9501 (Strict)", icon: "lock" }
-            ],
-            onSelect: (v) => {
-              cfg.policyProfile = v;
-              render();
-            }
-          }))
-        ]),
-        el("section", { class: "lw-section" }, [
-          el("div", { class: "lw-section-head" }, [
-            el("div", {}, [
-              el("h3", { text: "2. \u6821\u9A8C\u8303\u56F4\u4E0E\u4E91\u7AEF\u5916\u53D1\u6388\u6743" }),
-              el("p", { text: "\u63A7\u5236\u5DE5\u5177\u53C2\u6570/\u8F93\u51FA\u7684\u62E6\u622A\u8303\u56F4\uFF0C\u4EE5\u53CA\u662F\u5426\u5141\u8BB8\u5411\u6240\u9009\u4E91\u7AEF\u63A5\u53E3\u53D1\u9001\u5BA1\u8BA1\u8F7D\u8377\u3002" })
-            ])
-          ]),
-          makeField("\u9ED8\u8BA4\u6821\u9A8C\u8303\u56F4 (defaultScope)", makeSegmentedChoice({
-            value: cfg.defaultScope,
-            savedValue: savedCfg.defaultScope,
-            options: [
-              { value: "combined", label: "\u53CC\u5411\u5173\u8054 (combined)", icon: "layers" },
-              { value: "input-only", label: "\u4EC5\u5165\u53C2\u9884\u68C0", icon: "shield" },
-              { value: "output-only", label: "\u4EC5\u8F93\u51FA/\u6D41\u5F0F", icon: "bolt" }
-            ],
-            onSelect: (v) => {
-              cfg.defaultScope = v;
-              render();
-            }
-          })),
-          el("div", { class: "lw-form-grid" }, [
-            makeField("\u4E91\u7AEF\u5BA1\u6838\u5382\u5546 (cloudProvider)", cloudProvSel),
-            ...cloudRegionSel ? [
-              makeField("\u4E91\u7AEF\u670D\u52A1\u5730\u57DF (cloudRegion)", cloudRegionSel),
-              makeField("\u4E91\u7AEF\u81EA\u5B9A\u4E49 HTTPS \u7AEF\u70B9\uFF08\u53EF\u9009\uFF09", cloudEpInput, { fullWidth: true })
-            ] : [makeField("\u4E91\u7AEF\u81EA\u5B9A\u4E49 HTTPS \u7AEF\u70B9\uFF08\u53EF\u9009\uFF09", cloudEpInput)]
-          ]),
-          el("div", { class: "lw-doc-callout", text: cloudMeta.docSummary }),
-          el("div", { class: "lw-cred-strip" }, [
-            el("div", { class: "lw-cred-head" }, [
-              el("div", {}, [
-                el("div", { class: "lw-cred-title", text: `${cloudMeta.shortLabel} API \u51ED\u636E\uFF08\u547D\u540D\u7A7A\u95F4 llm-moderation\uFF09` }),
-                el("div", { class: "lw-switch-sub", text: "\u4EC5\u5199\u52A0\u5BC6\u5B58\u5165\u53D7\u4FDD\u62A4\u51ED\u636E\u5E93\uFF1B\u53EF\u72EC\u7ACB\u70B9\u51FB\u4FDD\u5B58\uFF0C\u4E5F\u53EF\u968F\u4E0B\u65B9\u7B56\u7565\u4FDD\u5B58\u4E00\u5E76\u5199\u5165\u3002" })
-              ]),
-              el("span", {
-                class: `lw-pill ${allReqCredsSaved ? "lw-pill-ok" : "lw-pill-warn"}`,
-                text: allReqCredsSaved ? "\u51ED\u636E\u5DF2\u5C31\u7EEA\uFF08\u4EC5\u5199\u4E0D\u56DE\u663E\uFF09" : "\u5F85\u586B\u5199 API \u5BC6\u94A5"
-              })
-            ]),
-            el("div", { class: "lw-form-grid" }, credFields),
-            el("div", { class: "lw-row lw-between" }, [
-              el("span", { class: "lw-switch-sub", text: "\u63D0\u4EA4\u81F3 POST /api/plugin-secrets/save\uFF0C\u4EC5\u7531\u8FDB\u7A0B\u5916\u5BA1\u67E5\u5F15\u64CE\u9274\u6743\u4F7F\u7528\u3002" }),
-              saveCredBtn
-            ])
-          ]),
-          el("div", { class: "lw-setting-list" }, [
-            makeSwitchCard({
-              checked: Boolean(cfg.cloudOptIn),
-              onChange: (next) => {
-                cfg.cloudOptIn = next;
-                render();
-              },
-              title: "\u5168\u5C40\u5F00\u542F\u4E91\u7AEF\u5185\u5BB9\u5B89\u5168 API \u5916\u53D1\u8BB8\u53EF\uFF08cloudOptIn\uFF09",
-              subtitle: "\u5F00\u542F\u4E14\u4F7F\u7528\u4E91\u7AEF/\u6DF7\u5408\u6A21\u5F0F\u65F6\uFF0C\u5DF2\u7EB3\u5165\u7B56\u7565\u7684\u5DE5\u5177\u5165\u53C2\u53CA\u8F93\u51FA\u5C06\u53D1\u9001\u81F3\u6240\u9009\u4E91\u5382\u5546",
-              pillText: cfg.cloudOptIn ? "\u5916\u53D1\u5DF2\u653E\u884C" : "\u4EC5\u672C\u5730\u95ED\u73AF",
-              pillTone: cfg.cloudOptIn ? "warn" : "info",
-              iconName: "cloud",
-              isDelta: changed.has("cloudOptIn")
-            })
-          ])
-        ]),
-        el("section", { class: "lw-section" }, [
-          el("div", { class: "lw-section-head" }, [
-            el("div", {}, [
-              el("h3", { text: "3. Local Guard & Canary \u63A8\u7406\u5F15\u64CE" }),
-              el("p", { text: "\u9700\u5B89\u88C5\u6216\u62C9\u53D6\u6A21\u578B\u8BF7\u5207\u6362\u4E0A\u65B9\u300COllama \u672C\u5730\u8FD0\u884C\u65F6\u4E0E\u6A21\u578B\u300D\u6807\u7B7E\u9875\uFF1BLAN HTTP \u9ED8\u8BA4\u9694\u79BB\u5143\u6570\u636E\u4E0E\u516C\u7F51\u660E\u6587\u3002" })
-            ]),
-            makeIconButton({
-              text: `\u7BA1\u7406 Ollama \u6A21\u578B (${ollamaCount})`,
-              iconName: "cpu",
-              className: "lw-btn lw-btn-sm",
-              onClick: () => {
-                state.modTab = "ollama";
-                if (!state.ollama && !state.ollamaLoading) void loadOllamaStatus({ silent: true });
-                render();
-              }
-            })
-          ]),
-          makeField("\u672C\u5730 Guard \u5F15\u64CE\u7C7B\u578B (localGuard.kind)", makeSegmentedChoice({
-            value: localKind,
-            savedValue: savedCfg.localGuard?.kind || "http",
-            options: [
-              { value: "ollama", label: "Ollama \u539F\u751F (/api/chat)", icon: "cpu" },
-              { value: "http", label: "OpenAI-Compat HTTP", icon: "server" },
-              { value: "managed-python", label: "\u6258\u7BA1 Python \u89C4\u5219\u5F15\u64CE", icon: "terminal" }
-            ],
-            onSelect: (nextKind) => {
-              const prevEp = (cfg.localGuard?.endpoint || "").trim();
-              cfg.localGuard = {
-                ...cfg.localGuard || {},
-                kind: nextKind,
-                ...nextKind === "ollama" && !prevEp ? { endpoint: "http://127.0.0.1:11434" } : {}
-              };
-              render();
-            }
-          })),
-          el("div", { class: "lw-form-grid" }, [
-            makeField("\u672C\u5730 Guard \u6A21\u578B\u540D (localGuard.model)", localModelInput),
-            makeField("\u672C\u5730 Guard \u7AEF\u70B9 URL (localGuard.endpoint)", localEpInput)
-          ]),
-          el("div", { class: "lw-setting-list" }, [
-            makeSwitchCard({
-              checked: cfg.localGuard?.think !== true,
-              onChange: (next) => {
-                cfg.localGuard = { ...cfg.localGuard || {}, think: !next };
-                render();
-              },
-              title: "\u5173\u95ED Guard \u601D\u8003\u94FE\u8F93\u51FA\uFF08Ollama \u53D1\u9001 think=false\uFF09",
-              subtitle: "\u4E3A Qwen3 / DeepSeek-R1 \u7B49\u63A8\u7406\u6A21\u578B\u7701\u53BB\u6570\u79D2\u5197\u4F59\u601D\u8003\u5EF6\u65F6",
-              pillText: cfg.localGuard?.think !== true ? "think=false" : "\u601D\u8003\u94FE\u5F00\u542F",
-              pillTone: cfg.localGuard?.think !== true ? "info" : "warn",
-              iconName: "bolt",
-              isDelta: changed.has("lgThink")
-            }),
-            makeSwitchCard({
-              checked: Boolean(cfg.localGuard?.allowPrivateNetwork),
-              onChange: (next) => {
-                cfg.localGuard = { ...cfg.localGuard || {}, allowPrivateNetwork: next };
-                render();
-              },
-              title: "\u5141\u8BB8 Guard \u8BBF\u95EE\u53D7\u4FE1\u4EFB\u79C1\u6709\u5C40\u57DF\u7F51 HTTP \u8282\u70B9",
-              subtitle: "\u9002\u914D\u5185\u7F51\u72EC\u7ACB GPU \u670D\u52A1\u5668\uFF1B\u6301\u7EED\u963B\u65AD 169.254.169.254 \u4E91\u5143\u6570\u636E\u4E0E\u516C\u7F51\u660E\u6587 HTTP",
-              pillText: cfg.localGuard?.allowPrivateNetwork ? "\u5C40\u57DF\u7F51 HTTP" : "\u4EC5\u56DE\u73AF/HTTPS",
-              pillTone: cfg.localGuard?.allowPrivateNetwork ? "warn" : "info",
-              iconName: "server",
-              isDelta: changed.has("lgPrivate")
-            }),
-            makeSwitchCard({
-              checked: canaryActive,
-              onChange: (next) => {
-                cfg.canary = { ...cfg.canary || {}, enabled: next };
-                render();
-              },
-              title: "\u542F\u7528\u5F31\u5C0F\u6A21\u578B Canary \u9632\u8BF1\u5BFC\u63A2\u9488 (canary.enabled)",
-              subtitle: "\u5411\u8F7B\u91CF\u63A2\u9488\u6A21\u578B\u5355\u72EC\u9001\u5165\u65E0\u5DE5\u5177\u8BD5\u63A2\u8D1F\u8F7D\uFF0C\u76D1\u6D4B\u662F\u5426\u88AB\u8BF1\u5BFC\u5410\u51FA\u8D8A\u6743\u8C03\u7528",
-              pillText: canaryActive ? "\u5DF2\u5C31\u7EEA" : "\u4F11\u7720",
-              pillTone: canaryActive ? "info" : "info",
-              iconName: "radar",
-              isDelta: changed.has("cnEnabled")
-            })
-          ]),
-          makeField("Canary \u5F15\u64CE\u7C7B\u578B (canary.kind)", makeSegmentedChoice({
-            value: canaryKind,
-            savedValue: savedCfg.canary?.kind || "http",
-            options: [
-              { value: "ollama", label: "Ollama \u539F\u751F (/api/chat)", icon: "cpu" },
-              { value: "http", label: "OpenAI-Compat HTTP", icon: "server" }
-            ],
-            onSelect: (nextKind) => {
-              const prevEp = (cfg.canary?.endpoint || "").trim();
-              cfg.canary = {
-                ...cfg.canary || {},
-                kind: nextKind,
-                ...nextKind === "ollama" && !prevEp ? { endpoint: "http://127.0.0.1:11434" } : {}
-              };
-              render();
-            }
-          })),
-          el("div", { class: "lw-form-grid" }, [
-            makeField("Canary \u6A21\u578B\u540D (canary.model)", canaryModelInput),
-            makeField("Canary \u7AEF\u70B9 URL (canary.endpoint)", canaryEpInput)
-          ]),
-          el("div", { class: "lw-setting-list" }, [
-            makeSwitchCard({
-              checked: Boolean(cfg.canary?.allowPrivateNetwork),
-              onChange: (next) => {
-                cfg.canary = { ...cfg.canary || {}, allowPrivateNetwork: next };
-                render();
-              },
-              title: "\u5141\u8BB8 Canary \u8BBF\u95EE\u53D7\u4FE1\u4EFB\u79C1\u6709\u5C40\u57DF\u7F51 HTTP \u8282\u70B9",
-              subtitle: "\u4ECD\u5F3A\u5236\u62E6\u622A 169.254.169.254 \u4E91\u5143\u6570\u636E\u4E0E\u516C\u7F51\u660E\u6587 HTTP",
-              pillText: cfg.canary?.allowPrivateNetwork ? "\u5C40\u57DF\u7F51 HTTP" : "\u4EC5\u56DE\u73AF/HTTPS",
-              pillTone: cfg.canary?.allowPrivateNetwork ? "warn" : "info",
-              iconName: "server",
-              isDelta: changed.has("cnPrivate")
-            })
-          ]),
-          el("h3", { text: "\u6CE8\u5165\u544A\u8B66\u9608\u503C" }),
-          el("p", { class: "lw-muted", text: "\u6309\u6700\u8FD1 10 \u5206\u949F\u5185\u547D\u4E2D\u7684\u72EC\u7ACB\u8BF7\u6C42\u6570\u89E6\u53D1\u3002\u4E24\u4E2A\u9608\u503C\u53EF\u5206\u522B\u8BBE\u7F6E\u4E3A 1 \u81F3 1000\u3002" }),
-          el("div", { class: "lw-field-grid" }, [
-            ["clientThreshold", "\u5355\u5BA2\u6237\u7AEF\u544A\u8B66\u9608\u503C", 3],
-            ["globalThreshold", "\u5168\u5C40\u544A\u8B66\u9608\u503C", 10]
-          ].map(([field, label, fallback]) => el("label", { class: "lw-field" }, [
-            el("span", { class: "lw-field-label", text: label }),
-            el("input", {
-              id: "lw-" + field,
-              type: "number",
-              class: "lw-input",
-              min: "1",
-              max: "1000",
-              step: "1",
-              value: String(cfg.injectionAlerts?.[field] ?? fallback),
-              onInput: (event) => {
-                cfg.injectionAlerts = { ...cfg.injectionAlerts, [field]: event.target.valueAsNumber };
-                syncModerationLiveRegions(savedCfg, commitSaveConfig);
-              }
-            })
-          ]))),
-          el("div", { "data-mod-savebar-slot": "1" }, [renderModSaveBar(savedCfg, diffs, commitSaveConfig)])
-        ])
-      ]),
-      el("aside", { class: "lw-doc-aside" }, [
-        el("div", { "data-mod-preview-slot": "1" }, [renderModerationImpactPreview(savedCfg, cfg)])
-      ])
-    ]);
-    return el("div", { class: "lw-stack-md" }, [
-      makePageHeader("\u5185\u5BB9\u5BA1\u67E5", "\u914D\u7F6E\u672C\u5730\u4E0E\u4E91\u7AEF\u6A21\u578B\u7684\u5BA1\u67E5\u987A\u5E8F\u548C\u5F02\u5E38\u5904\u7406\u65B9\u5F0F\u3002"),
-      el("datalist", { id: datalistId }, [...modelChoices].map((name) => el("option", { value: name }))),
-      renderInjectionAlerts(state.snapshot?.injectionAlerts, state.selectedInjectionAlert, (id) => {
-        state.selectedInjectionAlert = id;
-        render();
-        document.getElementById("injection-alert-picker")?.focus();
-      }),
-      tabBar,
-      state.modTab === "ollama" ? renderOllamaManagerCard() : routingSplit
-    ]);
   }
   function renderSecretsPage() {
     const units = state.pluginSecretUnits || [];
@@ -3133,7 +1717,7 @@
       type: "text",
       class: "lw-input lw-mono",
       value: state.draftSecret.unitId,
-      placeholder: "llm-moderation",
+      placeholder: "extension-unit",
       onInput: (e) => {
         state.draftSecret.unitId = e.target.value;
       }
@@ -3142,7 +1726,7 @@
       type: "text",
       class: "lw-input lw-mono",
       value: state.draftSecret.key,
-      placeholder: "\u5982 OPENAI_API_KEY",
+      placeholder: "\u5982 SERVICE_API_KEY",
       onInput: (e) => {
         state.draftSecret.key = e.target.value;
       }
@@ -3167,12 +1751,6 @@
         secToggleBtn.textContent = show ? "\u9690\u85CF" : "\u663E\u793A";
       }
     });
-    const presets = [
-      ["llm-moderation", "OPENAI_API_KEY"],
-      ["llm-moderation", "ALIYUN_ACCESS_KEY_ID"],
-      ["llm-moderation", "TENCENT_SECRET_ID"],
-      ["llm-moderation", "BAIDU_API_KEY"]
-    ];
     const unitRows = units.map((u) => el("div", { class: "lw-hairline-row" }, [
       el("div", { class: "lw-switch-main" }, [
         makeIcon("key"),
@@ -3241,27 +1819,8 @@
           el("div", { class: "lw-section-head" }, [
             el("div", {}, [
               el("h3", { text: "\u5199\u5165\u63D2\u4EF6\u53EA\u5199\u5BC6\u94A5" }),
-              el("p", { text: "\u9002\u7528\u4E8E\u5168\u90E8\u8FDB\u7A0B\u5916\u6269\u5C55\u5355\u5143\uFF1B\u5982\u4EC5\u914D\u7F6E\u4E91\u7AEF\u5BA1\u6838\u5BC6\u94A5\uFF0C\u4E5F\u53EF\u76F4\u63A5\u5728\u300CLLM \u5BA1\u67E5\u7B56\u7565\u300D\u9875\u5185\u5206\u5382\u5546\u586B\u5199\u3002" })
-            ]),
-            makeIconButton({
-              text: "\u524D\u5F80 LLM \u7B56\u7565\u914D\u4E91\u7AEF\u5BC6\u94A5",
-              iconName: "shieldCheck",
-              className: "lw-btn lw-btn-sm",
-              onClick: () => navigate("moderation")
-            })
-          ]),
-          el("div", { class: "lw-row" }, [
-            el("span", { class: "lw-muted", text: "\u5E38\u7528\u6A21\u677F\uFF1A" }),
-            ...presets.map(([uid, k]) => el("button", {
-              type: "button",
-              class: "lw-btn lw-btn-sm lw-mono",
-              text: `${k}`,
-              onClick: () => {
-                state.draftSecret.unitId = uid;
-                state.draftSecret.key = k;
-                render();
-              }
-            }))
+              el("p", { text: "\u9002\u7528\u4E8E\u5168\u90E8\u8FDB\u7A0B\u5916\u6269\u5C55\u5355\u5143\uFF0C\u6309\u5355\u5143\u547D\u540D\u7A7A\u95F4\u767B\u8BB0\u3002" })
+            ])
           ]),
           el("div", { class: "lw-form-grid-3" }, [
             makeField("\u6269\u5C55\u5355\u5143 ID", secUnitInput),
@@ -3818,28 +2377,6 @@
       bodyExample: { id: "docs_mcp" },
       params: [{ name: "id", type: "string", required: true, description: "\u5DF2\u914D\u7F6E\u7684 MCP \u670D\u52A1 ID" }],
       bounds: ["\u540C ID \u5E76\u53D1\u63A2\u6D4B\u8FD4\u56DE 409", "\u5168\u76D8\u5E76\u53D1\u8D85\u8FC7\u4E0A\u9650\u8FD4\u56DE 429"]
-    },
-    {
-      id: "moderation-config-get",
-      method: "GET",
-      path: "/api/moderation/config",
-      group: "LLM \u5BA1\u67E5",
-      title: "\u83B7\u53D6\u5185\u5BB9\u5BA1\u67E5\u8DEF\u7531\u7B56\u7565\u914D\u7F6E",
-      summary: "\u8BFB\u53D6\u6A21\u5F0F\u3001\u56DE\u9000\u9884\u8BBE\u3001\u672C\u5730 Ollama Guard\u3001Canary \u91D1\u4E1D\u96C0\u63A2\u9488\u4E0E\u4E91\u5382\u5546\u63A5\u5165\u5B57\u6BB5\u3002",
-      canTryGet: true,
-      params: [],
-      bounds: ["\u4E91\u7AEF API \u5BC6\u94A5\u5B58\u653E\u5728\u72EC\u7ACB plugin-secrets\uFF0C\u4E0D\u968F\u914D\u7F6E\u8FD4\u56DE"]
-    },
-    {
-      id: "ollama-status",
-      method: "GET",
-      path: "/api/moderation/ollama/status",
-      group: "LLM \u5BA1\u67E5",
-      title: "\u63A2\u6D4B Ollama \u5B89\u88C5\u72B6\u6001\u3001\u8FD0\u884C\u6001\u4E0E\u6A21\u578B\u5217\u8868",
-      summary: "\u6309 SSRF \u8FB9\u754C\u6821\u9A8C endpoint \u540E\u62C9\u53D6 /api/tags\u3001/api/ps \u4E0E\u6D3B\u8DC3\u62C9\u53D6\u4EFB\u52A1\u8FDB\u5EA6\u3002",
-      canTryGet: true,
-      params: [{ name: "endpoint", type: "query", required: false, description: "\u9ED8\u8BA4 http://127.0.0.1:11434" }],
-      bounds: ["\u62D2\u7EDD\u4E91\u5143\u6570\u636E IP (169.254.169.254 \u7B49)"]
     },
     {
       id: "approvals-approve",
@@ -5402,7 +3939,6 @@ ${sampleBodyStr}` : curlSnippet })
     if (state.page === "approvals") return renderApprovalsPage();
     if (state.page === "capabilities") return renderCapabilitiesPage();
     if (state.page === "fencing") return renderFencingPage();
-    if (state.page === "moderation") return renderModerationPage();
     if (state.page === "secrets") return renderSecretsPage();
     if (state.page === "panels") return renderPanelsPage();
     if (state.page === "audit") return renderAuditPage();
@@ -5416,7 +3952,7 @@ ${sampleBodyStr}` : curlSnippet })
     const prevScrollTop = prevPre ? prevPre.scrollTop : 0;
     const prevScrollLeft = prevPre ? prevPre.scrollLeft : 0;
     const navFocus = document.activeElement?.closest(".lw-nav-item")?.dataset.navId;
-    const focusId = document.activeElement?.closest("button[id], #lw-page-title, #lw-clientThreshold, #lw-globalThreshold, #injection-alert-picker")?.id;
+    const focusId = document.activeElement?.closest("button[id], #lw-page-title")?.id;
     const sidebarScroll = root.querySelector(".lw-sidebar")?.scrollTop;
     clearNode(root);
     const children = [];
@@ -5431,13 +3967,6 @@ ${sampleBodyStr}` : curlSnippet })
       const contentInner = el("div", { class: "lw-content-inner" });
       if (state.error) contentInner.append(el("div", { class: "lw-banner lw-banner-err", role: "alert", text: state.error }));
       if (state.notice) contentInner.append(el("div", { class: "lw-banner lw-banner-ok", role: "status", text: state.notice }));
-      const activeAlerts = state.snapshot?.injectionAlerts?.activeCount;
-      if (activeAlerts > 0 && state.page !== "moderation") {
-        contentInner.append(el("div", { class: "lw-banner lw-row lw-between" }, [
-          el("span", { text: `\u6709 ${activeAlerts} \u6761\u63D0\u793A\u8BCD\u6CE8\u5165\u544A\u8B66\u8FBE\u5230\u9608\u503C` }),
-          makeIconButton({ text: "\u67E5\u770B\u544A\u8B66", onClick: () => navigate("moderation") })
-        ]));
-      }
       contentInner.append(renderActivePage());
       const backdrop = el("div", {
         class: `lw-sidebar-backdrop ${state.mobileNavOpen ? "open" : ""}`,

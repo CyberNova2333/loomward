@@ -2,8 +2,6 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { createInjectionAlertStore } from '../../../local/injection-alerts.mjs';
-import { readModerationConfigSync } from '../../../local/moderation-config.mjs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -71,15 +69,12 @@ export async function startLoomWardDaemon({
   enableMcpHub = true,
   mcpHub = null,
   mcpHubBlockedOrigins = [],
-  enableLlmModeration = false,
-  llmModeration = null,
   consoleConfig = null,
   timeoutMs,
 } = {}) {
   const resolvedRoot = path.resolve(rootDir);
   const frozenRpm = await loadOrBuildFrozenRpm(resolvedRoot, rpm, requireFrozenRpm);
 
-  const injectionAlerts = createInjectionAlertStore({ stateDir, workspaceRoots });
   let kernelControl = null;
   const effectiveConsoleConfig = consoleConfig
     ? {
@@ -167,34 +162,6 @@ export async function startLoomWardDaemon({
       });
     }
 
-    if (enableLlmModeration) {
-      const modContractPath = path.join(resolvedRoot, 'plugins/llm-moderation/src/contract.mjs');
-      const modEntryPath = path.join(resolvedRoot, 'plugins/llm-moderation/src/index.mjs');
-      const { contract: modContract } = await import(pathToFileURL(modContractPath).href);
-      await control.mountExtensionUnit({
-        contract: modContract,
-        load: () => import(pathToFileURL(modEntryPath).href),
-        config: {
-          stateDir,
-          workspaceRoots,
-          blockedOrigins: effectiveBlockedOrigins,
-          ...(llmModeration && typeof llmModeration === 'object' ? llmModeration : {}),
-          recordInjection: (event, limits) => {
-            try { injectionAlerts.record(event, limits); }
-            catch { void record('injection_alert_store_failed', { outcome: 'write_failed' }); }
-          },
-          readStoredConfig: () => readModerationConfigSync(stateDir, {
-            workspaceRoots, blockedOrigins: effectiveBlockedOrigins, fallback: null,
-          }),
-        },
-        trust: {
-          signed: true,
-          trustLevel: 'official',
-          autoApproveTrusted: true,
-        },
-      });
-    }
-
     dispatch = control.getService('host:dispatch');
     const platform = control.getService('host:platform');
     localIngress = platform?.ingresses?.local ?? null;
@@ -204,7 +171,6 @@ export async function startLoomWardDaemon({
     if (localIngress) await localIngress.start();
     if (relayIngress && relay?.autoStart !== false) await relayIngress.start();
   } catch (error) {
-    injectionAlerts.close();
     await control.stop().catch(() => {});
     throw error;
   }
@@ -219,7 +185,7 @@ export async function startLoomWardDaemon({
         localIngress ? localIngress.stop() : Promise.resolve(),
         relayIngress ? relayIngress.stop() : Promise.resolve(),
       ]);
-      try { await control.stop(); } finally { injectionAlerts.close(); }
+      await control.stop();
     },
   });
 }

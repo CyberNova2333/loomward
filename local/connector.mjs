@@ -494,9 +494,6 @@ async function main() {
       allowOutbound: config.sandbox.allowOutbound === true,
       relay: { origin: config.origin, bridgeToken: secrets.bridgeToken },
       mcpHubBlockedOrigins: ['localhost', '127.0.0.1', '[::1]'].map(host => `http://${host}:${port}`),
-      enableLlmModeration: await fs.stat(path.join(stateDir, 'moderation', 'config.json')).then(
-        () => true, error => { if (error.code !== 'ENOENT') throw error; return false; },
-      ),
       record: (event, fields) => reporter.record(event, fields),
       status: (online, options) => reporter.status(online, options),
     });

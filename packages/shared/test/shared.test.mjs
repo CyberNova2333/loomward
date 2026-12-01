@@ -29,7 +29,6 @@ import {
   validateConsolePanelDecl,
   validateContentInspectVerdict,
   validateContractDecl,
-  validateModerationConfig,
   withDeadline,
 } from '../src/index.mjs';
 
@@ -215,7 +214,7 @@ test('ImplSlot and MechanismSlot enforce authorization, report release, and trac
 
 test('panel-schema and content-guard contracts validate declarative panels and input/output moderation verdicts', () => {
   const decl = validateConsolePanelDecl({
-    id: 'llm-moderation',
+    id: 'external-inspector',
     title: 'LLM 内容审核引擎',
     subtitle: '独立进程外内容风控与合规审核',
     category: 'moderation',
@@ -477,7 +476,7 @@ test('ContentInspect v2 validates multimodal packets, stream stages, inducement 
   assert.equal(classifyIpLiteral('93.184.216.34'), 'public');
   assert.equal(assertSafeIntegrationOrigin('https://api.example.com'), 'https://api.example.com');
   assert.throws(() => assertSafeIntegrationOrigin('https://[::ffff:127.0.0.1]'), /loopback/);
-  assert.equal(assertValidPluginNamespace('llm-moderation'), 'llm-moderation');
+  assert.equal(assertValidPluginNamespace('external-inspector'), 'external-inspector');
   assert.throws(() => assertValidPluginNamespace('../escape'), TypeError);
   assert.equal(assertValidPluginSecretKey('OPENAI_API_KEY'), 'OPENAI_API_KEY');
   assert.throws(() => assertValidPluginSecretKey('lowercase_key'), TypeError);
@@ -541,7 +540,7 @@ test('ContentInspect v2 validates multimodal packets, stream stages, inducement 
   assert.deepEqual(redactedReply.result.structuredContent.redactedIndices, [1]);
 });
 
-test('assertSafeEndpointUrl & validateModerationConfig support Ollama defaults and opt-in LAN HTTP while still blocking metadata/public HTTP', () => {
+test('assertSafeEndpointUrl supports opt-in LAN HTTP while blocking metadata/public HTTP', () => {
   assert.throws(
     () => assertSafeEndpointUrl('http://192.168.1.50:11434', { allowLoopbackHttp: true, allowPrivateNetwork: false }),
     /SSRF|private|loopback/i,
@@ -559,45 +558,4 @@ test('assertSafeEndpointUrl & validateModerationConfig support Ollama defaults a
     /SSRF|https|public/i,
   );
 
-  const ollamaDefaulted = validateModerationConfig({
-    localGuard: { kind: 'ollama', model: 'qwen3.5:9b' },
-  });
-  assert.equal(ollamaDefaulted.localGuard.kind, 'ollama');
-  assert.equal(ollamaDefaulted.localGuard.endpoint, 'http://127.0.0.1:11434/');
-  assert.equal(ollamaDefaulted.localGuard.model, 'qwen3.5:9b');
-  assert.equal(ollamaDefaulted.localGuard.think, false);
-  assert.equal(ollamaDefaulted.localGuard.allowPrivateNetwork, false);
-
-  assert.throws(
-    () => validateModerationConfig({
-      localGuard: { kind: 'ollama', endpoint: 'http://192.168.1.50:11434', allowPrivateNetwork: false },
-    }),
-  );
-
-  const lanApproved = validateModerationConfig({
-    mode: 'guard-plus-canary',
-    localGuard: {
-      kind: 'ollama',
-      endpoint: 'http://192.168.1.50:11434',
-      model: 'llama-guard3:8b',
-      think: false,
-      allowPrivateNetwork: true,
-    },
-    canary: {
-      enabled: true,
-      kind: 'ollama',
-      model: 'qwen3:0.6b',
-      allowPrivateNetwork: true,
-    },
-  });
-  assert.equal(lanApproved.localGuard.endpoint, 'http://192.168.1.50:11434/');
-  assert.equal(lanApproved.localGuard.allowPrivateNetwork, true);
-  assert.equal(lanApproved.canary.endpoint, 'http://127.0.0.1:11434/');
-  assert.equal(lanApproved.canary.think, false);
-
-  assert.throws(
-    () => validateModerationConfig({
-      localGuard: { kind: 'ollama', endpoint: 'http://169.254.169.254/latest', allowPrivateNetwork: true },
-    }),
-  );
 });

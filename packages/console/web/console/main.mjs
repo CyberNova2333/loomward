@@ -12,60 +12,18 @@ import {
   svgEl,
 } from '../shared/client.mjs';
 
-import { renderInjectionAlerts } from './injection-alerts.mjs';
 
 const client = createOriginClient({ storageKey: 'loomward_console_tab_token' });
 const theme = initThemeToggle();
 const root = document.getElementById('app');
 
-const DEFAULT_MOD_CONFIG = {
-  enabled: true,
-  mode: 'local-only',
-  policyProfile: 'experimental-resilient',
-  defaultScope: 'combined',
-  cloudOptIn: false,
-  cloudProvider: 'openai-compat',
-  cloudRegion: '',
-  cloudEndpoint: '',
-  localGuard: {
-    kind: 'ollama',
-    endpoint: 'http://127.0.0.1:11434',
-    model: 'llama-guard3:1b',
-    think: false,
-    allowPrivateNetwork: false,
-  },
-  canary: {
-    enabled: false,
-    kind: 'ollama',
-    endpoint: 'http://127.0.0.1:11434',
-    model: 'qwen2.5:0.5b',
-    think: false,
-    allowPrivateNetwork: false,
-    shadowMode: true,
-  },
-};
-
 const state = {
   auth: null,
   snapshot: null,
-  moderationConfig: null,
-  selectedInjectionAlert: null,
-  draftMod: null,
-  ollama: null,
-  ollamaLoading: false,
-  ollamaError: '',
-  ollamaEndpointInput: '',
-  ollamaAllowPrivate: false,
-  ollamaPullTag: '',
-  ollamaInstallConfirm: false,
-  ollamaTestResult: null,
-  ollamaPollTimer: null,
   draftAuth: { setupToken: '', password: '', passkeyLabel: '' },
-  draftSecret: { unitId: 'llm-moderation', key: '', value: '' },
-  draftCloudCreds: {},
+  draftSecret: { unitId: '', key: '', value: '' },
   pluginSecretUnits: null,
   page: 'overview',
-  modTab: 'routing',
   mobileNavOpen: false,
   overviewTopologyOpen: false,
   toolFilter: 'all',
@@ -140,9 +98,6 @@ function navigate(pageId, opts = {}) {
     state.selectedToolName = opts.selectedToolName;
     state.toolCatalogMode = 'mcp';
   }
-  if (pageId === 'moderation' && state.auth?.authenticated && !state.ollama && !state.ollamaLoading) {
-    void loadOllamaStatus({ silent: true });
-  }
   if (pageId === 'fencing' && state.auth?.authenticated && !state.fencingData && !state.fencingLoading) {
     void loadFencingConfig({ silent: true });
   }
@@ -151,15 +106,7 @@ function navigate(pageId, opts = {}) {
   window.scrollTo(0, 0);
 }
 
-function stopOllamaPolling() {
-  if (state.ollamaPollTimer) {
-    clearTimeout(state.ollamaPollTimer);
-    state.ollamaPollTimer = null;
-  }
-}
-
 function stopLiveResources() {
-  stopOllamaPolling();
   if (state.stopSse) {
     state.stopSse();
     state.stopSse = null;
@@ -246,43 +193,6 @@ async function runMutation(fn) {
   }
 }
 
-function scheduleOllamaPolling(jobs) {
-  stopOllamaPolling();
-  if (!state.auth?.authenticated) return;
-  if (Array.isArray(jobs) && jobs.some(j => j.status === 'pulling')) {
-    state.ollamaPollTimer = setTimeout(() => {
-      void loadOllamaStatus({ silent: true });
-    }, 1500);
-  }
-}
-
-async function loadOllamaStatus({ endpoint, allowPrivateNetwork, silent = false } = {}) {
-  if (!state.auth?.authenticated) return null;
-  const fallbackEp = (state.draftMod?.localGuard?.endpoint || state.moderationConfig?.localGuard?.endpoint || 'http://127.0.0.1:11434').trim();
-  const targetEp = String(endpoint ?? (state.ollamaEndpointInput || fallbackEp)).trim();
-  const allowPriv = Boolean(allowPrivateNetwork ?? state.ollamaAllowPrivate);
-  const qs = new URLSearchParams();
-  if (targetEp) qs.set('endpoint', targetEp);
-  if (allowPriv) qs.set('allowPrivateNetwork', '1');
-  if (!silent) state.ollamaLoading = true;
-  state.ollamaError = '';
-  if (!silent) render();
-  try {
-    const res = await client.api(`/api/moderation/ollama/status?${qs.toString()}`);
-    state.ollama = res;
-    if (!state.ollamaEndpointInput && res?.endpoint) state.ollamaEndpointInput = res.endpoint;
-    scheduleOllamaPolling(res?.pullJobs);
-    return res;
-  } catch (err) {
-    state.ollamaError = err?.message || 'Ollama 运行时探测失败';
-    if (!silent) setError(state.ollamaError);
-    return null;
-  } finally {
-    state.ollamaLoading = false;
-    render();
-  }
-}
-
 async function loadFencingConfig({ silent = false } = {}) {
   if (!state.auth?.authenticated) return null;
   if (!silent) state.fencingLoading = true;
@@ -307,46 +217,27 @@ async function refreshAuthState() {
   const auth = await client.api('/api/auth/state');
   state.auth = auth;
   if (auth.authenticated) {
-    const [snap, modRes, secRes, fenceRes] = await Promise.all([
+    const [snap, secRes, fenceRes] = await Promise.all([
       client.api('/api/status'),
-      client.api('/api/moderation/config').catch(() => null),
       client.api('/api/plugin-secrets/meta').catch(() => null),
       client.api('/api/fencing/config').catch(() => null),
     ]);
     state.snapshot = snap;
     state.liveKernelEvents = Array.isArray(snap?.channelEvents) ? [...snap.channelEvents].reverse() : [];
-    if (modRes?.config) {
-      state.moderationConfig = modRes.config;
-      if (!state.draftMod) state.draftMod = structuredClone(modRes.config);
-      if (!state.ollamaEndpointInput && modRes.config.localGuard?.endpoint) {
-        state.ollamaEndpointInput = modRes.config.localGuard.endpoint;
-      }
-      if (modRes.config.localGuard?.allowPrivateNetwork !== undefined) {
-        state.ollamaAllowPrivate = Boolean(modRes.config.localGuard.allowPrivateNetwork);
-      }
-    }
     if (Array.isArray(secRes?.units)) state.pluginSecretUnits = secRes.units;
     if (fenceRes?.config) {
       state.fencingData = fenceRes;
       if (!state.fencingDraft) state.fencingDraft = structuredClone(fenceRes.config);
     }
     startLiveStream();
-    void loadOllamaStatus({ silent: true });
   } else {
     stopLiveResources();
     state.snapshot = null;
-    state.moderationConfig = null;
-    state.draftMod = null;
     state.fencingData = null;
     state.fencingDraft = null;
     state.fencingDryResult = null;
     state.fencingDoctorResult = null;
     state.fencingRefreshResult = null;
-    state.ollama = null;
-    state.ollamaError = '';
-    state.ollamaTestResult = null;
-    state.ollamaInstallConfirm = false;
-    state.draftCloudCreds = {};
     state.pluginSecretUnits = null;
     state.liveKernelEvents = [];
     state.mobileNavOpen = false;
@@ -779,36 +670,6 @@ function makeSwitchCard({
   ]);
 }
 
-function makeOptionCards({ options, value, savedValue, onSelect }) {
-  return el('div', {
-    class: 'lw-radio-list',
-    role: 'radiogroup',
-  }, options.map(opt => {
-    const selected = value === opt.value;
-    const isDelta = selected && savedValue !== undefined && savedValue !== value;
-    return el('button', {
-      type: 'button',
-      role: 'radio',
-      'aria-checked': String(selected),
-      class: `lw-radio-item ${selected ? 'is-selected' : ''} ${isDelta ? 'is-delta' : ''}`,
-      onClick: () => onSelect?.(opt.value),
-    }, [
-      el('div', { class: 'lw-radio-left' }, [
-        makeIcon(opt.icon),
-        el('div', {}, [
-          el('div', { class: 'lw-radio-title', text: opt.title }),
-          el('div', { class: 'lw-radio-desc', text: opt.desc }),
-        ]),
-      ]),
-      el('div', { class: 'lw-radio-right' }, [
-        isDelta
-          ? el('span', { class: 'lw-delta-tag', text: '将变更' })
-          : (opt.badge ? el('span', { class: `lw-pill ${opt.badgeTone ? `lw-pill-${opt.badgeTone}` : ''}`, text: opt.badge }) : null),
-      ]),
-    ]);
-  }));
-}
-
 function makeSegmentedChoice({ options, value, savedValue, disabled = false, onSelect }) {
   return el('div', { class: 'lw-seg', role: 'radiogroup' }, options.map(opt => {
     const selected = value === opt.value;
@@ -843,7 +704,6 @@ const NAV_GROUPS = [
   { title: '策略与权限', pages: [
     { id: 'capabilities', label: '能力与服务', icon: 'sliders' },
     { id: 'fencing', label: '安全围栏', icon: 'shield' },
-    { id: 'moderation', label: '内容审查', icon: 'shieldCheck' },
     { id: 'secrets', label: '插件密钥', icon: 'key' },
   ] },
   { title: '工具与扩展', pages: [
@@ -920,8 +780,6 @@ function renderSidebar() {
           onClick: () => navigate(item.id),
         }, [
           makeIcon(item.icon), el('span', { text: item.label }),
-          item.id === 'moderation' && state.snapshot?.injectionAlerts?.activeCount > 0
-            ? el('span', { class: 'lw-nav-badge', 'aria-label': '活动注入告警', text: String(state.snapshot.injectionAlerts.activeCount) }) : null,
           item.id === 'approvals' && pending > 0 ? el('span', { class: 'lw-nav-badge', text: String(pending) }) : null,
           item.id === 'fencing' && cacheStatus && cacheStatus !== 'fresh'
             ? el('span', { class: 'lw-nav-badge', 'aria-label': '围栏缓存需要检查', title: '围栏缓存需要检查', text: '!' }) : null,
@@ -1097,11 +955,9 @@ function renderOverviewPage() {
   const pending = approvals?.pendingCount;
   const units = kernel?.units;
   const roots = kernel?.roots;
-  const mod = state.moderationConfig;
   const unknown = '未上报';
   const mount = { readonly: '只读', readwrite: '可读写', locked: '已锁定' }[cap?.mountMode] || unknown;
   const relay = daemon?.online === true ? '在线' : daemon?.online === false ? '离线' : unknown;
-  const reviewMode = { 'local-only': '仅本地', 'cloud-first': '云端优先', 'hybrid-tiered': '分层审查' }[mod?.mode] || mod?.mode || unknown;
 
   function statusCard(label, value, hint, icon, tone, pageId) {
     return el('button', { type: 'button', tabindex: '0', class: 'lw-status-card', onClick: () => navigate(pageId) }, [
@@ -1174,7 +1030,7 @@ function renderOverviewPage() {
       el('div', { class: 'lw-flow-hub' }, [makeIcon('shield'), el('strong', { text: 'LoomWard 宿主' })]),
       el('div', { class: 'lw-flow-branches' }, [
         flowNode('sandbox', 'Docker 沙箱', mount, 'terminal', 'capabilities'),
-        flowNode('moderation', '内容审查', mod?.enabled === false ? '已关闭' : reviewMode, 'shieldCheck', 'moderation'),
+        flowNode('fencing', '安全围栏', snap?.antileak?.status || '查看策略', 'shieldCheck', 'fencing'),
         flowNode('extensions', '进程外扩展', units ? units.length + ' 个单元' : unknown, 'layers', 'panels'),
       ]),
     ]),
@@ -1636,480 +1492,6 @@ function renderCapabilitiesPage() {
   ]);
 }
 
-function getDraftModConfig() {
-  if (!state.draftMod) {
-    state.draftMod = structuredClone(state.moderationConfig || DEFAULT_MOD_CONFIG);
-  }
-  return state.draftMod;
-}
-
-function applyOllamaModelChoice(role, modelName, endpoint, allowPrivateNetwork) {
-  const cfg = getDraftModConfig();
-  const normalizedEp = (endpoint || '').trim() || 'http://127.0.0.1:11434';
-  if (role === 'canary') {
-    cfg.canary = {
-      ...(cfg.canary || {}),
-      enabled: true,
-      kind: 'ollama',
-      endpoint: normalizedEp,
-      model: modelName,
-      allowPrivateNetwork: Boolean(allowPrivateNetwork),
-      think: cfg.canary?.think ?? false,
-    };
-    setNotice(`已将 Canary 探测模型设为 ${modelName}（${normalizedEp}），请点击下方「保存审核策略配置」生效。`);
-    return;
-  }
-  cfg.localGuard = {
-    ...(cfg.localGuard || {}),
-    kind: 'ollama',
-    endpoint: normalizedEp,
-    model: modelName,
-    allowPrivateNetwork: Boolean(allowPrivateNetwork),
-    think: cfg.localGuard?.think ?? false,
-  };
-  setNotice(`已将本地 Guard 模型设为 ${modelName}（${normalizedEp}），请点击下方「保存审核策略配置」生效。`);
-}
-
-function renderOllamaManagerCard() {
-  const ol = state.ollama;
-  const activeEp = state.ollamaEndpointInput || ol?.endpoint || 'http://127.0.0.1:11434';
-  const installedNames = new Set((ol?.models || []).map(m => m.name));
-  const loadedNames = new Set(
-    (ol?.loadedModels || []).map(x => (typeof x === 'string' ? x : (x?.name || x?.model || ''))).filter(Boolean),
-  );
-
-  const probeInput = el('input', {
-    type: 'url',
-    class: 'lw-input lw-mono',
-    value: activeEp,
-    placeholder: 'http://127.0.0.1:11434 或受信任局域网 GPU 地址',
-    onInput: e => { state.ollamaEndpointInput = e.target.value; },
-  });
-
-  const allowPrivChk = el('input', {
-    type: 'checkbox',
-    onChange: e => { state.ollamaAllowPrivate = e.target.checked; },
-  });
-  allowPrivChk.checked = Boolean(state.ollamaAllowPrivate);
-
-  const pullInput = el('input', {
-    type: 'text',
-    class: 'lw-input lw-mono',
-    value: state.ollamaPullTag,
-    placeholder: '输入模型标签，如 llama-guard3:1b、shieldgemma:2b、qwen3:0.6b',
-    onInput: e => { state.ollamaPullTag = e.target.value; },
-  });
-
-  const recModels = Array.isArray(ol?.recommendedModels) ? ol.recommendedModels : [];
-  const pullJobs = Array.isArray(ol?.pullJobs) ? ol.pullJobs : [];
-
-  const headerActions = [
-    makeIconButton({
-      text: state.ollamaLoading ? '探测中...' : '刷新探测',
-      iconName: 'refresh',
-      className: 'lw-btn lw-btn-sm',
-      disabled: state.busy || state.ollamaLoading,
-      onClick: () => { void loadOllamaStatus(); },
-    }),
-  ];
-
-  if (ol && ol.installed && !ol.running) {
-    headerActions.push(makeIconButton({
-      text: '启动本地 Ollama',
-      iconName: 'play',
-      className: 'lw-btn lw-btn-sm lw-btn-trust',
-      disabled: state.busy,
-      onClick: () => runMutation(async () => {
-        const res = await client.api('/api/moderation/ollama/start', {
-          method: 'POST',
-          body: { endpoint: activeEp },
-        });
-        await loadOllamaStatus({ endpoint: res.endpoint || activeEp, silent: true });
-        setNotice(res.alreadyRunning ? `Ollama 已运行中（${res.version || ''}）。` : `已启动本地 Ollama（PID ${res.pid || '-'}）。`);
-      }),
-    }));
-  }
-
-  if (!ol || !ol.installed) {
-    headerActions.push(makeIconButton({
-      text: '一键安装 Ollama',
-      iconName: 'download',
-      className: 'lw-btn lw-btn-sm lw-btn-trust',
-      disabled: state.busy,
-      onClick: () => {
-        state.ollamaInstallConfirm = !state.ollamaInstallConfirm;
-        render();
-      },
-    }));
-  }
-
-  const bodyChildren = [
-    el('div', { class: 'lw-stack-md' }, [
-      el('div', { class: 'lw-ollama-probe-row' }, [
-        probeInput,
-        makeIconButton({
-          text: '探测端点',
-          iconName: 'radar',
-          className: 'lw-btn lw-btn-sm',
-          disabled: state.busy || state.ollamaLoading,
-          onClick: () => { void loadOllamaStatus({ endpoint: state.ollamaEndpointInput, allowPrivateNetwork: state.ollamaAllowPrivate }); },
-        }),
-      ]),
-      makeSwitchCard({
-        checked: Boolean(state.ollamaAllowPrivate),
-        onChange: next => {
-          state.ollamaAllowPrivate = next;
-          render();
-        },
-        title: '探测受信任私有局域网 HTTP Ollama（如 192.168.x.x:11434 GPU 节点）',
-        subtitle: '仅在当前面板探针开放内网 IP 访问，对 169.254.169.254 与公网明文 HTTP 持续硬阻断',
-        pillText: state.ollamaAllowPrivate ? '已放行局域网探针' : '仅回环 / HTTPS',
-        pillTone: state.ollamaAllowPrivate ? 'warn' : 'info',
-        iconName: 'server',
-      }),
-    ]),
-  ];
-
-  if (state.ollamaInstallConfirm) {
-    bodyChildren.push(el('div', { class: 'lw-ollama-confirm' }, [
-      el('div', {
-        text: '确认在当前宿主机安装 Ollama 二进制？安装脚本仅继承受限 PATH/HOME 等安全环境变量（已剥离 LoomWard 凭据）。',
-      }),
-      el('div', { class: 'lw-row lw-end' }, [
-        makeIconButton({
-          text: '取消',
-          iconName: 'rotateCcw',
-          className: 'lw-btn lw-btn-sm',
-          disabled: state.busy,
-          onClick: () => { state.ollamaInstallConfirm = false; render(); },
-        }),
-        makeIconButton({
-          text: '确认执行安装',
-          iconName: 'check',
-          className: 'lw-btn lw-btn-sm lw-btn-trust',
-          disabled: state.busy,
-          onClick: () => runMutation(async () => {
-            const res = await client.api('/api/moderation/ollama/install', {
-              method: 'POST',
-              body: { confirmInstall: true },
-            });
-            state.ollamaInstallConfirm = false;
-            await loadOllamaStatus({ endpoint: activeEp, silent: true });
-            setNotice(res.alreadyInstalled
-              ? `检测到本机已安装 Ollama：${res.binaryPath}`
-              : `Ollama 安装完成：${res.binaryPath || '已就绪'}`);
-          }),
-        }),
-      ]),
-    ]));
-  }
-
-  if (state.ollamaError || ol?.error) {
-    bodyChildren.push(el('div', {
-      class: 'lw-banner lw-banner-err',
-      role: 'alert',
-      text: state.ollamaError || ol.error,
-    }));
-  }
-
-  if (state.ollamaTestResult) {
-    const tr = state.ollamaTestResult;
-    bodyChildren.push(el('div', {
-      class: 'lw-banner lw-banner-ok',
-      role: 'status',
-      text: `推理测试成功 · ${tr.model} · 耗时 ${tr.latencyMs} ms · 返回预览：${tr.replyPreview || '(empty)'}`,
-    }));
-  }
-
-  const draftGuardModel = getDraftModConfig()?.localGuard?.model || '';
-  const draftCanaryModel = getDraftModConfig()?.canary?.model || '';
-  const models = Array.isArray(ol?.models) ? ol.models : [];
-  bodyChildren.push(el('section', { class: 'lw-section' }, [
-    el('div', { class: 'lw-section-head' }, [
-      el('div', {}, [
-        el('h3', { text: `已安装模型 (${models.length})` }),
-        el('p', { text: '点击指派将直接填入 Guard 或 Canary 路由表单，并可在当前端点实时测速。' }),
-      ]),
-    ]),
-    models.length
-      ? el('div', { class: 'lw-table-wrap' }, [
-          el('table', { class: 'lw-table' }, [
-            el('thead', {}, [el('tr', {}, [
-              el('th', { text: '模型标识' }),
-              el('th', { text: '参数 / 大小' }),
-              el('th', { text: '运行态与特性' }),
-              el('th', { text: '指派与测速' }),
-            ])]),
-            el('tbody', {}, models.map(m => {
-              const isLoaded = loadedNames.has(m.name);
-              const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
-              const isGuardSelected = draftGuardModel === m.name;
-              const isCanarySelected = draftCanaryModel === m.name;
-              return el('tr', {}, [
-                el('td', { class: 'lw-mono', text: m.name }),
-                el('td', { class: 'lw-mono', text: [m.parameterSize, m.sizeLabel].filter(Boolean).join(' · ') || '-' }),
-                el('td', {}, [
-                  el('div', { class: 'lw-row' }, [
-                    isLoaded ? el('span', { class: 'lw-pill lw-pill-ok', text: 'VRAM 常驻' }) : null,
-                    ...caps.slice(0, 3).map(cap => el('span', {
-                      class: `lw-pill ${cap === 'thinking' ? 'lw-pill-warn' : ''}`,
-                      text: cap === 'thinking' ? 'thinking (默认关闭)' : cap,
-                    })),
-                  ]),
-                ]),
-                el('td', {}, [
-                  el('div', { class: 'lw-btn-group' }, [
-                    makeIconButton({
-                      text: isGuardSelected ? 'Guard 已选' : '设为 Guard',
-                      iconName: 'shieldCheck',
-                      className: `lw-btn lw-btn-sm ${isGuardSelected ? 'is-active' : ''}`,
-                      disabled: state.busy,
-                      onClick: () => applyOllamaModelChoice('guard', m.name, activeEp, state.ollamaAllowPrivate),
-                    }),
-                    makeIconButton({
-                      text: isCanarySelected ? 'Canary 已选' : '设为 Canary',
-                      iconName: 'radar',
-                      className: `lw-btn lw-btn-sm ${isCanarySelected ? 'is-active' : ''}`,
-                      disabled: state.busy,
-                      onClick: () => applyOllamaModelChoice('canary', m.name, activeEp, state.ollamaAllowPrivate),
-                    }),
-                    makeIconButton({
-                      text: '测速',
-                      iconName: 'bolt',
-                      className: 'lw-btn lw-btn-sm',
-                      disabled: state.busy,
-                      onClick: () => runMutation(async () => {
-                        const res = await client.api('/api/moderation/ollama/test', {
-                          method: 'POST',
-                          body: {
-                            model: m.name,
-                            endpoint: activeEp,
-                            allowPrivateNetwork: Boolean(state.ollamaAllowPrivate),
-                            think: false,
-                          },
-                        });
-                        state.ollamaTestResult = res;
-                        setNotice(`Ollama 测速通过：${res.model} (${res.latencyMs} ms)`);
-                      }),
-                    }),
-                  ]),
-                ]),
-              ]);
-            })),
-          ]),
-        ])
-      : el('div', { class: 'lw-empty-state', text: ol?.running ? '当前 Ollama 尚无已拉取模型，请在下方拉取安全 Guard / Canary 模型。' : 'Ollama 未连接或未启动，可点击右上角启动或一键安装。' }),
-  ]));
-
-  if (pullJobs.length > 0) {
-    bodyChildren.push(el('section', { class: 'lw-section' }, [
-      el('div', { class: 'lw-section-head' }, [el('h3', { text: '模型拉取任务' })]),
-      el('div', { class: 'lw-setting-list' }, pullJobs.map(job => {
-        const pct = Number.isFinite(job.percent) ? Math.max(0, Math.min(100, job.percent)) : 0;
-        return el('div', { class: 'lw-ollama-rec-row' }, [
-          el('div', { class: 'lw-ollama-rec-info' }, [
-            el('div', { class: 'lw-row lw-between' }, [
-              el('span', { class: 'lw-mono', text: job.model }),
-              el('span', {
-                class: `lw-pill ${job.status === 'completed' ? 'lw-pill-ok' : job.status === 'failed' ? 'lw-pill-err' : 'lw-pill-warn'}`,
-                text: `${job.status}${pct > 0 ? ` ${pct}%` : ''}`,
-              }),
-            ]),
-            el('div', { class: 'lw-progress-track' }, [
-              el('div', { class: 'lw-progress-bar', style: `width:${job.status === 'completed' ? 100 : pct}%` }),
-            ]),
-            job.error || job.detail ? el('span', { class: 'lw-muted', text: job.error || job.detail }) : null,
-          ]),
-        ]);
-      })),
-    ]));
-  }
-
-  bodyChildren.push(el('section', { class: 'lw-section' }, [
-    el('div', { class: 'lw-section-head' }, [
-      el('div', {}, [
-        el('h3', { text: '拉取与一键接入安全模型' }),
-        el('p', { text: '支持输入任意 Ollama 模型标签拉取，或一键拉取预设安全分类与 Canary 小模型。' }),
-      ]),
-    ]),
-    el('div', { class: 'lw-ollama-probe-row' }, [
-      pullInput,
-      makeIconButton({
-        text: '拉取自定义模型',
-        iconName: 'download',
-        className: 'lw-btn lw-btn-sm lw-btn-trust',
-        disabled: state.busy,
-        onClick: () => runMutation(async () => {
-          const tag = (state.ollamaPullTag || '').trim();
-          if (!tag) throw new Error('请输入要拉取的 Ollama 模型标签。');
-          await client.api('/api/moderation/ollama/pull', {
-            method: 'POST',
-            body: {
-              model: tag,
-              endpoint: activeEp,
-              allowPrivateNetwork: Boolean(state.ollamaAllowPrivate),
-            },
-          });
-          state.ollamaPullTag = '';
-          await loadOllamaStatus({ endpoint: activeEp, silent: true });
-          setNotice(`已提交 Ollama 模型拉取任务：${tag}`);
-        }),
-      }),
-    ]),
-    recModels.length > 0
-      ? el('div', { class: 'lw-setting-list' }, recModels.map(rec => {
-        const hasExact = installedNames.has(rec.id) || installedNames.has(`${rec.id}:latest`);
-        const targetRole = rec.role === 'canary' ? 'canary' : 'guard';
-        return el('div', { class: 'lw-ollama-rec-row' }, [
-          el('div', { class: 'lw-ollama-rec-info' }, [
-            el('div', { class: 'lw-row' }, [
-              el('span', { class: 'lw-mono', text: rec.id }),
-              el('span', { class: `lw-pill ${rec.role === 'canary' ? 'lw-pill-info' : 'lw-pill-ok'}`, text: `${rec.role === 'canary' ? 'Canary' : 'Guard'} · ${rec.sizeLabel}` }),
-            ]),
-            el('span', { class: 'lw-switch-sub', text: rec.desc }),
-          ]),
-          makeIconButton({
-            text: hasExact ? `设为默认 ${targetRole === 'canary' ? 'Canary' : 'Guard'}` : `一键拉取 (${rec.sizeLabel})`,
-            iconName: hasExact ? 'check' : 'download',
-            className: `lw-btn lw-btn-sm ${hasExact ? '' : 'lw-btn-trust'}`,
-            disabled: state.busy,
-            onClick: () => {
-              if (hasExact) {
-                applyOllamaModelChoice(targetRole, installedNames.has(rec.id) ? rec.id : `${rec.id}:latest`, activeEp, state.ollamaAllowPrivate);
-                return;
-              }
-              void runMutation(async () => {
-                await client.api('/api/moderation/ollama/pull', {
-                  method: 'POST',
-                  body: {
-                    model: rec.id,
-                    endpoint: activeEp,
-                    allowPrivateNetwork: Boolean(state.ollamaAllowPrivate),
-                  },
-                });
-                await loadOllamaStatus({ endpoint: activeEp, silent: true });
-                setNotice(`开始拉取推荐安全模型：${rec.id}`);
-              });
-            },
-          }),
-        ]);
-      }))
-      : null,
-  ]));
-
-  const statusText = ol?.running
-    ? `在线 · Ollama ${ol.version || ol.binaryVersion || ''}`.trim()
-    : (ol?.installed ? `本机已安装 (${ol.binaryVersion || '待启动'})` : '未检测到本地运行时');
-
-  return el('div', { class: 'lw-stack-md' }, [
-    el('section', { class: 'lw-section' }, [
-      el('div', { class: 'lw-section-head' }, [
-        el('div', {}, [
-          el('h3', { text: '本地模型运行时 · Ollama' }),
-          el('p', {
-            text: ol?.binaryPath
-              ? `已发现可执行文件：${ol.binaryPath}（支持 /api/tags 自动发现、原生多模态与 think=false 低延迟审查）`
-              : '支持受控安装/启动本机 Ollama、拉取安全模型，或连接受信任局域网 GPU 节点。',
-          }),
-        ]),
-        el('div', { class: 'lw-row' }, [
-          el('span', { class: `lw-pill ${ol?.running ? 'lw-pill-ok' : ol?.installed ? 'lw-pill-warn' : 'lw-pill-info'}`, text: statusText }),
-          ...headerActions,
-        ]),
-      ]),
-      ...bodyChildren.slice(0, 1),
-      ...bodyChildren.slice(1, bodyChildren.length - (pullJobs.length > 0 ? 3 : 2)),
-    ]),
-    ...bodyChildren.slice(bodyChildren.length - (pullJobs.length > 0 ? 3 : 2)),
-  ]);
-}
-
-const CLOUD_PROVIDER_META = {
-  'openai-compat': {
-    shortLabel: 'OpenAI Moderation',
-    endpointPlaceholder: 'https://api.openai.com/v1/moderations',
-    docSummary: '调用 OpenAI POST /v1/moderations（model=omni-moderation-latest）；支持文本与非 SVG 图片 base64 data URI（官方上限 20 MB），内联纯音频/视频将显式报错回退。',
-    regions: [],
-    creds: [
-      { key: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-...（仅写保存，不回显）' },
-    ],
-  },
-  'aliyun-green': {
-    shortLabel: '阿里云内容安全 2.0',
-    endpointPlaceholder: 'https://green-cip.cn-shanghai.aliyuncs.com/',
-    docSummary: '调用 green-cip.{region}.aliyuncs.com（ACS3-HMAC-SHA256 + form-urlencoded TextModerationPlus）；图片/音视频内联二进制需 DescribeUploadToken 预传 OSS，直传裸字节会显式报错回退。',
-    regions: [
-      ['', '(默认 · cn-shanghai)'],
-      ['cn-shanghai', '华东 2（上海 · cn-shanghai）'],
-      ['cn-beijing', '华北 2（北京 · cn-beijing）'],
-      ['cn-shenzhen', '华南 1（深圳 · cn-shenzhen）'],
-      ['cn-hangzhou', '华东 1（杭州 · cn-hangzhou）'],
-      ['ap-southeast-1', '新加坡（ap-southeast-1）'],
-    ],
-    creds: [
-      { key: 'ALIYUN_ACCESS_KEY_ID', label: 'AccessKey ID', placeholder: 'LTAI5t...' },
-      { key: 'ALIYUN_ACCESS_KEY_SECRET', label: 'AccessKey Secret', placeholder: '仅写保存，不回显' },
-    ],
-  },
-  'tencent-tms': {
-    shortLabel: '腾讯云天御 TMS/IMS/AMS',
-    endpointPlaceholder: 'https://tms.tencentcloudapi.com/',
-    docSummary: '调用 *.tencentcloudapi.com（TC3-HMAC-SHA256 2020-12-29）：TMS 文本 + IMS 图片 FileContent + AMS 同步音频 CreateAudioModerationSyncTask；VMS 视频仅异步 URL，内联视频会显式报错回退。',
-    regions: [
-      ['', '(默认 · ap-guangzhou)'],
-      ['ap-guangzhou', '华南（广州 · ap-guangzhou）'],
-      ['ap-shanghai', '华东（上海 · ap-shanghai）'],
-      ['ap-beijing', '华北（北京 · ap-beijing）'],
-      ['ap-chengdu', '西南（成都 · ap-chengdu）'],
-      ['ap-hongkong', '港澳台（中国香港 · ap-hongkong）'],
-    ],
-    creds: [
-      { key: 'TENCENT_SECRET_ID', label: 'SecretId', placeholder: 'AKID...' },
-      { key: 'TENCENT_SECRET_KEY', label: 'SecretKey', placeholder: '仅写保存，不回显' },
-    ],
-  },
-  'baidu-aip': {
-    shortLabel: '百度智能云内容审核',
-    endpointPlaceholder: 'https://aip.baidubce.com',
-    docSummary: '经 /oauth/2.0/token 单飞缓存换取 Access Token 后调用 text_censor/v2、img_censor/v2（含 imgType）、voice_censor/v3/user_defined；video_censor 仅支持公网 URL，内联视频会显式报错回退。',
-    regions: [],
-    creds: [
-      { key: 'BAIDU_API_KEY', label: 'API Key (Client ID)', placeholder: '百度应用 API Key' },
-      { key: 'BAIDU_SECRET_KEY', label: 'Secret Key (Client Secret)', placeholder: '仅写保存，不回显' },
-    ],
-  },
-  webhook: {
-    shortLabel: '自定义 HTTPS Webhook',
-    endpointPlaceholder: 'https://moderation.example.com/v1/inspect',
-    docSummary: '向自定义 HTTPS 端点 POST JSON 审计载荷并解析 { decision, score, categories, reason }；Token 留空时不附带 Authorization 头。',
-    regions: [],
-    creds: [
-      { key: 'WEBHOOK_API_KEY', label: 'Bearer / Webhook Token（可选）', placeholder: '需要鉴权时填写 Bearer Token', optional: true },
-    ],
-  },
-};
-
-function getCloudProviderMeta(provider) {
-  return CLOUD_PROVIDER_META[provider] || CLOUD_PROVIDER_META['openai-compat'];
-}
-
-function getSavedSecretKeySet(unitId = 'llm-moderation') {
-  const unit = (state.pluginSecretUnits || []).find(u => u && u.unitId === unitId);
-  return new Set(Array.isArray(unit?.keys) ? unit.keys : []);
-}
-
-function collectPendingCloudCreds(provider) {
-  const meta = getCloudProviderMeta(provider);
-  const out = {};
-  for (const cred of meta.creds) {
-    const raw = state.draftCloudCreds?.[cred.key];
-    if (typeof raw === 'string' && raw.trim().length > 0) {
-      out[cred.key] = raw.trim();
-    }
-  }
-  return out;
-}
-
 async function savePluginSecretsAndRefresh(unitId, secrets) {
   const res = await client.api('/api/plugin-secrets/save', {
     method: 'POST',
@@ -2122,765 +1504,9 @@ async function savePluginSecretsAndRefresh(unitId, secrets) {
   return res;
 }
 
-function fallbackMatrixForProfile(profile) {
-  if (profile === 'strict') {
-    return { cloudDown: '硬阻断 (Fail-Closed)', inputDown: '硬阻断 (Fail-Closed)', outputDown: '硬阻断 (Fail-Closed)' };
-  }
-  if (profile === 'balanced') {
-    return { cloudDown: '转局部/阻断 (Fail-Closed)', inputDown: '转本机人工复核', outputDown: '强制 Fail-Closed 阻断' };
-  }
-  return { cloudDown: '平滑降级至 Local Guard', inputDown: '转本机人工复核', outputDown: '告警并放行 (实验弹性)' };
-}
-
-function normalizeComparableMod(raw) {
-  const src = raw || DEFAULT_MOD_CONFIG;
-  const lgKind = src.localGuard?.kind || 'http';
-  const cnEnabled = Boolean(src.canary?.enabled || src.mode === 'guard-plus-canary');
-  const cnKind = src.canary?.kind || 'http';
-  return {
-    clientThreshold: src.injectionAlerts?.clientThreshold ?? 3,
-    globalThreshold: src.injectionAlerts?.globalThreshold ?? 10,
-    mode: src.mode || 'local-only',
-    policyProfile: src.policyProfile || 'experimental-resilient',
-    defaultScope: src.defaultScope || 'combined',
-    cloudOptIn: Boolean(src.cloudOptIn),
-    cloudProvider: src.cloudProvider || 'openai-compat',
-    cloudRegion: (src.cloudRegion || '').trim(),
-    cloudEndpoint: (src.cloudEndpoint || '').trim(),
-    lgKind,
-    lgModel: (src.localGuard?.model || 'llama-guard-3').trim(),
-    lgEndpoint: ((src.localGuard?.endpoint || '').trim() || (lgKind === 'ollama' ? 'http://127.0.0.1:11434' : '')).replace(/\/+$/, ''),
-    lgThink: Boolean(src.localGuard?.think),
-    lgPrivate: Boolean(src.localGuard?.allowPrivateNetwork),
-    cnEnabled,
-    cnKind,
-    cnModel: (src.canary?.model || 'qwen2.5-0.5b').trim(),
-    cnEndpoint: ((src.canary?.endpoint || '').trim() || (cnEnabled && cnKind === 'ollama' ? 'http://127.0.0.1:11434' : '')).replace(/\/+$/, ''),
-    cnPrivate: Boolean(src.canary?.allowPrivateNetwork),
-  };
-}
-
-function computeModerationDelta(savedRaw, draftRaw) {
-  const saved = normalizeComparableMod(savedRaw);
-  const draft = normalizeComparableMod(draftRaw);
-  const changed = new Set();
-  const diffs = [];
-  const specs = [
-    ['clientThreshold', '单客户端告警阈值'],
-    ['globalThreshold', '全局告警阈值'],
-    ['mode', '审查模式'],
-    ['policyProfile', '回退策略'],
-    ['defaultScope', '校验范围'],
-    ['cloudOptIn', '云端外发许可', v => (v ? '允许外发' : '纯本地闭锁')],
-    ['cloudProvider', '云端接口'],
-    ['cloudRegion', '云端服务地域', v => v || '(默认地域)'],
-    ['cloudEndpoint', '自定义云端端点', v => v || '(默认官方域名)'],
-    ['lgKind', 'Guard 引擎'],
-    ['lgModel', 'Guard 模型'],
-    ['lgEndpoint', 'Guard 端点', v => v || '(内置离线引擎)'],
-    ['lgThink', 'Guard 思考链', v => (v ? '思考开启' : 'think=false 极速')],
-    ['lgPrivate', 'Guard 局域网放行', v => (v ? '开放局域网 HTTP' : '仅回环/HTTPS')],
-    ['cnEnabled', 'Canary 探针', v => (v ? '启用' : '关闭')],
-    ['cnKind', 'Canary 引擎'],
-    ['cnModel', 'Canary 模型'],
-    ['cnEndpoint', 'Canary 端点', v => v || '(未指定)'],
-    ['cnPrivate', 'Canary 局域网放行', v => (v ? '开放局域网 HTTP' : '仅回环/HTTPS')],
-  ];
-  for (const [key, label, fmt] of specs) {
-    if (saved[key] !== draft[key]) {
-      changed.add(key);
-      const formatVal = fmt || (v => String(v));
-      diffs.push({ key, label, from: formatVal(saved[key]), to: formatVal(draft[key]) });
-    }
-  }
-  return { saved, draft, changed, diffs };
-}
-
 function clipText(str, max = 14) {
   const s = String(str || '');
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
-}
-
-function renderModerationImpactPreview(savedRaw, draftRaw) {
-  const { saved, draft, changed, diffs } = computeModerationDelta(savedRaw, draftRaw);
-  const inputActive = draft.defaultScope === 'combined' || draft.defaultScope === 'input-only';
-  const savedInputActive = saved.defaultScope === 'combined' || saved.defaultScope === 'input-only';
-  const inputChanged = inputActive !== savedInputActive;
-  const outputActive = draft.defaultScope === 'combined' || draft.defaultScope === 'output-only';
-  const savedOutputActive = saved.defaultScope === 'combined' || saved.defaultScope === 'output-only';
-  const outputChanged = outputActive !== savedOutputActive;
-
-  const guardChanged = ['lgKind', 'lgModel', 'lgEndpoint', 'lgThink', 'lgPrivate'].some(k => changed.has(k));
-  const canaryActive = draft.cnEnabled || draft.mode === 'guard-plus-canary';
-  const savedCanaryActive = saved.cnEnabled || saved.mode === 'guard-plus-canary';
-  const canaryChanged = canaryActive !== savedCanaryActive || ['cnKind', 'cnModel', 'cnEndpoint', 'cnPrivate'].some(k => changed.has(k));
-
-  const cloudRouteRequested = draft.mode === 'cloud-first' || draft.mode === 'hybrid-tiered';
-  const cloudLive = draft.cloudOptIn && cloudRouteRequested;
-  const savedCloudLive = saved.cloudOptIn && (saved.mode === 'cloud-first' || saved.mode === 'hybrid-tiered');
-  const cloudChanged = cloudLive !== savedCloudLive
-    || changed.has('cloudOptIn')
-    || (cloudLive && (changed.has('cloudProvider') || changed.has('cloudRegion') || changed.has('cloudEndpoint')));
-  const providerMeta = getCloudProviderMeta(draft.cloudProvider);
-  const savedSecKeys = getSavedSecretKeySet('llm-moderation');
-  const cloudCredsMissing = providerMeta.creds.some(c => !c.optional && !savedSecKeys.has(c.key));
-
-  const curMatrix = fallbackMatrixForProfile(draft.policyProfile);
-  const oldMatrix = fallbackMatrixForProfile(saved.policyProfile);
-
-  const schematicSvg = svgEl('svg', {
-    viewBox: '0 0 356 364',
-    class: 'lw-svg-diagram',
-    role: 'img',
-    'aria-label': 'LLM 安全审查实时数据流拓扑示意图',
-  }, [
-    svgEl('defs', {}, [
-      svgEl('marker', { id: 'lw-arr', viewBox: '0 0 10 10', refX: '8', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' }, [
-        svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'currentColor' }),
-      ]),
-    ]),
-    // Stage 1 -> Stage 2 Spine
-    svgEl('path', {
-      d: 'M 158 34 L 196 34',
-      class: `lw-svg-wire ${inputActive ? 'lw-svg-wire-active' : 'lw-svg-wire-off'}`,
-    }),
-    // Stage 2 -> Dispatch Hub
-    svgEl('path', {
-      d: 'M 272 58 C 272 82, 178 76, 178 98',
-      class: 'lw-svg-wire lw-svg-wire-active',
-    }),
-    // Dispatch Hub -> 3 Branch Fan-out
-    svgEl('path', {
-      d: 'M 178 140 C 178 164, 58 158, 58 186',
-      class: 'lw-svg-wire lw-svg-wire-active',
-    }),
-    svgEl('path', {
-      d: 'M 178 140 L 178 186',
-      class: `lw-svg-wire ${canaryActive ? 'lw-svg-wire-active' : 'lw-svg-wire-off'}`,
-    }),
-    svgEl('path', {
-      d: 'M 178 140 C 178 164, 298 158, 298 186',
-      class: `lw-svg-wire ${cloudLive ? 'lw-svg-wire-warn' : 'lw-svg-wire-off'}`,
-    }),
-    // 3 Branch Fan-in -> Output Stage
-    svgEl('path', {
-      d: 'M 58 256 C 58 282, 178 278, 178 304',
-      class: `lw-svg-wire ${outputActive ? 'lw-svg-wire-active' : 'lw-svg-wire-off'}`,
-    }),
-    svgEl('path', {
-      d: 'M 178 256 L 178 304',
-      class: `lw-svg-wire ${canaryActive && outputActive ? 'lw-svg-wire-active' : 'lw-svg-wire-off'}`,
-    }),
-    svgEl('path', {
-      d: 'M 298 256 C 298 282, 178 278, 178 304',
-      class: `lw-svg-wire ${cloudLive && outputActive ? 'lw-svg-wire-warn' : 'lw-svg-wire-off'}`,
-    }),
-    // Nodes
-    svgNodeBox({
-      x: 8, y: 10, w: 150, h: 48,
-      title: '1. 入参参数预检',
-      sub: inputActive ? 'Input 已纳管' : '旁路（仅查输出）',
-      stateCls: inputActive ? 'is-ok' : 'is-off',
-      isDelta: inputChanged,
-    }),
-    svgNodeBox({
-      x: 198, y: 10, w: 150, h: 48,
-      title: '2. 防泄漏护栏',
-      sub: 'R1–R7 · order: 10',
-      stateCls: 'is-ok',
-    }),
-    svgNodeBox({
-      x: 68, y: 98, w: 220, h: 42,
-      title: '3. 多模态审查枢纽 (order: 50)',
-      sub: `${draft.mode} · ${draft.policyProfile}`,
-      stateCls: changed.has('mode') || changed.has('policyProfile') ? 'is-warn' : 'is-active',
-      isDelta: changed.has('mode'),
-    }),
-    svgNodeBox({
-      x: 6, y: 186, w: 106, h: 70,
-      title: 'Local Guard',
-      sub: clipText(draft.lgModel, 13),
-      badge: `${draft.lgThink ? '思考' : 'think=off'}·${draft.lgPrivate ? 'LAN' : 'Local'}`,
-      stateCls: 'is-active',
-      badgeCls: draft.lgPrivate ? 'is-warn' : 'is-ok',
-      isDelta: guardChanged,
-    }),
-    svgNodeBox({
-      x: 125, y: 186, w: 106, h: 70,
-      title: 'Canary 探针',
-      sub: canaryActive ? clipText(draft.cnModel, 13) : '休眠旁路',
-      badge: canaryActive ? 'Zero-Tool' : '未启用',
-      stateCls: canaryActive ? 'is-active' : 'is-off',
-      badgeCls: canaryActive ? '' : 'is-muted',
-      isDelta: canaryChanged,
-    }),
-    svgNodeBox({
-      x: 244, y: 186, w: 106, h: 70,
-      title: '云端安全 API',
-      sub: cloudLive ? clipText(draft.cloudProvider, 13) : (cloudRouteRequested ? '缺 OptIn' : '离线闭锁'),
-      badge: cloudLive ? (cloudCredsMissing ? '待填 API 密钥' : '外部外发开启') : '零出站',
-      stateCls: cloudLive ? 'is-warn' : 'is-off',
-      badgeCls: cloudLive ? 'is-warn' : 'is-ok',
-      isDelta: cloudChanged,
-    }),
-    svgNodeBox({
-      x: 48, y: 304, w: 260, h: 52,
-      title: '4. 输出复检与 Holdback 尾部暂留',
-      sub: outputActive ? '局部脱敏 / 流式阻断生效' : '旁路（仅入参预检）',
-      stateCls: outputActive ? 'is-ok' : 'is-off',
-      isDelta: outputChanged,
-    }),
-  ]);
-
-  return el('div', { class: 'lw-stack-md', 'aria-live': 'polite' }, [
-    el('div', { class: 'lw-section-head' }, [
-      el('div', {}, [
-        el('h3', { text: '系统运行形态推演' }),
-        el('p', { text: diffs.length ? `${diffs.length} 项改动将重塑高亮链路与节点` : '与当前已保存线上态一致' }),
-      ]),
-      diffs.length
-        ? el('span', { class: 'lw-delta-tag', text: 'Delta 推演中' })
-        : el('span', { class: 'lw-pill lw-pill-ok', text: '已同步' }),
-    ]),
-    schematicSvg,
-    el('div', { class: 'lw-aside-list' }, [
-      el('div', { class: `lw-aside-row ${curMatrix.cloudDown !== oldMatrix.cloudDown ? 'is-delta' : ''}` }, [
-        el('span', { class: 'lw-muted', text: '云端故障兜底' }),
-        el('strong', { text: curMatrix.cloudDown }),
-      ]),
-      el('div', { class: `lw-aside-row ${curMatrix.inputDown !== oldMatrix.inputDown ? 'is-delta' : ''}` }, [
-        el('span', { class: 'lw-muted', text: '入参审查故障' }),
-        el('strong', { text: curMatrix.inputDown }),
-      ]),
-      el('div', { class: `lw-aside-row ${curMatrix.outputDown !== oldMatrix.outputDown ? 'is-delta' : ''}` }, [
-        el('span', { class: 'lw-muted', text: '输出审查故障' }),
-        el('strong', { text: curMatrix.outputDown }),
-      ]),
-    ]),
-  ]);
-}
-
-function renderModSaveBar(savedCfg, diffs, commitSaveConfig) {
-  if (diffs.length > 0) {
-    return el('div', { class: 'lw-delta-bar' }, [
-      el('div', { class: 'lw-stack-sm' }, [
-        el('strong', { text: `待应用配置差异 (${diffs.length} 项)` }),
-        el('div', { class: 'lw-row' }, diffs.slice(0, 5).map(d => el('span', {
-          class: 'lw-pill lw-pill-warn lw-mono',
-          text: `${d.label}: ${d.from} → ${d.to}`,
-        }))),
-      ]),
-      el('div', { class: 'lw-row' }, [
-        makeIconButton({
-          text: '还原',
-          iconName: 'rotateCcw',
-          className: 'lw-btn lw-btn-sm',
-          disabled: state.busy,
-          onClick: () => {
-            state.draftMod = structuredClone(savedCfg);
-            render();
-          },
-        }),
-        makeIconButton({
-          text: `保存并热生效 (${diffs.length})`,
-          iconName: 'check',
-          className: 'lw-btn lw-btn-sm lw-btn-trust',
-          disabled: state.busy,
-          onClick: commitSaveConfig,
-        }),
-      ]),
-    ]);
-  }
-  return el('div', { class: 'lw-row lw-end' }, [
-    makeIconButton({
-      text: '保存审核策略配置',
-      iconName: 'check',
-      className: 'lw-btn lw-btn-trust',
-      disabled: state.busy,
-      onClick: commitSaveConfig,
-    }),
-  ]);
-}
-
-function syncModerationLiveRegions(savedCfg, commitSaveConfig) {
-  const cfg = getDraftModConfig();
-  const { changed, diffs } = computeModerationDelta(savedCfg, cfg);
-  const previewHost = root.querySelector('[data-mod-preview-slot]');
-  if (previewHost) {
-    clearNode(previewHost);
-    previewHost.append(renderModerationImpactPreview(savedCfg, cfg));
-  }
-  const saveHost = root.querySelector('[data-mod-savebar-slot]');
-  if (saveHost) {
-    clearNode(saveHost);
-    saveHost.append(renderModSaveBar(savedCfg, diffs, commitSaveConfig));
-  }
-  return changed;
-}
-
-function renderModerationPage() {
-  const cfg = getDraftModConfig();
-  const savedCfg = state.moderationConfig || DEFAULT_MOD_CONFIG;
-  const { changed, diffs } = computeModerationDelta(savedCfg, cfg);
-  const datalistId = 'lw-ollama-models-datalist';
-  const modelChoices = new Set();
-  for (const m of state.ollama?.models || []) modelChoices.add(m.name);
-  for (const rec of state.ollama?.recommendedModels || []) modelChoices.add(rec.id);
-
-  const cloudMeta = getCloudProviderMeta(cfg.cloudProvider);
-  const savedSecKeys = getSavedSecretKeySet('llm-moderation');
-
-  const cloudProvSel = makeSelect([
-    ['openai-compat', 'OpenAI Moderation Compat (omni-moderation-latest)'],
-    ['aliyun-green', '阿里云内容安全 2.0 (Green-CIP)'],
-    ['tencent-tms', '腾讯云天御 (TMS / IMS / AMS / VMS)'],
-    ['baidu-aip', '百度智能云内容审核 (AIP V2 / V3)'],
-    ['webhook', '自定义 HTTPS JSON Webhook'],
-  ], cfg.cloudProvider, e => {
-    const nextProv = e.target.value;
-    cfg.cloudProvider = nextProv;
-    const nextMeta = getCloudProviderMeta(nextProv);
-    const validRegions = new Set((nextMeta.regions || []).map(([val]) => val));
-    if (!validRegions.has(cfg.cloudRegion || '')) {
-      cfg.cloudRegion = '';
-    }
-    render();
-  }, { iconName: 'cloud', isDelta: changed.has('cloudProvider') });
-
-  const cloudRegionSel = cloudMeta.regions.length > 0
-    ? makeSelect(cloudMeta.regions, cfg.cloudRegion || '', e => {
-      cfg.cloudRegion = e.target.value;
-      render();
-    }, { iconName: 'globe', isDelta: changed.has('cloudRegion') })
-    : null;
-
-  const localKind = cfg.localGuard?.kind || 'http';
-  const canaryKind = cfg.canary?.kind || 'http';
-  const canaryActive = Boolean(cfg.canary?.enabled || cfg.mode === 'guard-plus-canary');
-
-  const commitSaveConfig = () => runMutation(async () => {
-    const draft = getDraftModConfig();
-    if (draft.injectionAlerts && Object.values(draft.injectionAlerts).some(n => !Number.isInteger(n) || n < 1 || n > 1000)) {
-      throw new Error('告警阈值必须是 1 至 1000 之间的整数。');
-    }
-    const nextLocalKind = draft.localGuard?.kind || 'http';
-    const nextLocalEp = (draft.localGuard?.endpoint || '').trim() || (nextLocalKind === 'ollama' ? 'http://127.0.0.1:11434' : null);
-    const nextCanaryKind = draft.canary?.kind || 'http';
-    const nextCanaryEnabled = Boolean(draft.canary?.enabled || draft.mode === 'guard-plus-canary');
-    const nextCanaryEp = (draft.canary?.endpoint || '').trim() || (nextCanaryEnabled && nextCanaryKind === 'ollama' ? 'http://127.0.0.1:11434' : null);
-    const payload = {
-      ...draft,
-      cloudRegion: (draft.cloudRegion || '').trim() || null,
-      cloudEndpoint: (draft.cloudEndpoint || '').trim() || null,
-      localGuard: {
-        ...(draft.localGuard || {}),
-        kind: nextLocalKind,
-        endpoint: nextLocalEp,
-        model: (draft.localGuard?.model || '').trim() || 'llama-guard-3',
-        think: Boolean(draft.localGuard?.think),
-        allowPrivateNetwork: Boolean(draft.localGuard?.allowPrivateNetwork),
-      },
-      canary: {
-        ...(draft.canary || {}),
-        enabled: nextCanaryEnabled,
-        kind: nextCanaryKind,
-        endpoint: nextCanaryEp,
-        model: (draft.canary?.model || '').trim() || 'qwen2.5-0.5b',
-        think: Boolean(draft.canary?.think),
-        allowPrivateNetwork: Boolean(draft.canary?.allowPrivateNetwork),
-      },
-    };
-    const pendingCreds = collectPendingCloudCreds(draft.cloudProvider);
-    const pendingKeys = Object.keys(pendingCreds);
-    for (const k of pendingKeys) state.draftCloudCreds[k] = '';
-    const res = await client.api('/api/moderation/config', { method: 'POST', body: { config: payload } });
-    if (pendingKeys.length > 0) {
-      await savePluginSecretsAndRefresh('llm-moderation', pendingCreds);
-    }
-    if (res.config) {
-      state.moderationConfig = res.config;
-      state.draftMod = structuredClone(res.config);
-    }
-    setNotice(
-      pendingKeys.length > 0
-        ? `已保存并热生效审核策略（${res.config.mode} / ${res.config.policyProfile}），并只写写入 ${pendingKeys.join('、')}。`
-        : `已保存并热生效审核策略（${res.config.mode} / ${res.config.policyProfile}）。`
-    );
-  });
-
-  const makeLiveInput = ({ type = 'text', list, value, placeholder, changeKey, onAssign }) => el('input', {
-    type,
-    ...(list ? { list } : {}),
-    class: `lw-input lw-mono ${changed.has(changeKey) ? 'is-delta' : ''}`,
-    value: value || '',
-    placeholder,
-    onInput: e => {
-      onAssign(e.target.value);
-      syncModerationLiveRegions(savedCfg, commitSaveConfig);
-    },
-  });
-
-  const localModelInput = makeLiveInput({
-    list: datalistId,
-    value: cfg.localGuard?.model,
-    placeholder: 'llama-guard3:1b 或 qwen3.5:9b',
-    changeKey: 'lgModel',
-    onAssign: v => { cfg.localGuard = { ...(cfg.localGuard || {}), model: v }; },
-  });
-  const localEpInput = makeLiveInput({
-    type: 'url',
-    value: cfg.localGuard?.endpoint,
-    placeholder: 'http://127.0.0.1:11434 (Ollama 默认回环或受信任局域网)',
-    changeKey: 'lgEndpoint',
-    onAssign: v => { cfg.localGuard = { ...(cfg.localGuard || {}), endpoint: v }; },
-  });
-  const canaryModelInput = makeLiveInput({
-    list: datalistId,
-    value: cfg.canary?.model,
-    placeholder: 'qwen2.5:0.5b 或 qwen3:0.6b',
-    changeKey: 'cnModel',
-    onAssign: v => { cfg.canary = { ...(cfg.canary || {}), model: v }; },
-  });
-  const canaryEpInput = makeLiveInput({
-    type: 'url',
-    value: cfg.canary?.endpoint,
-    placeholder: 'http://127.0.0.1:11434 (Zero-Tool 金丝雀探针)',
-    changeKey: 'cnEndpoint',
-    onAssign: v => { cfg.canary = { ...(cfg.canary || {}), endpoint: v }; },
-  });
-  const cloudEpInput = makeLiveInput({
-    type: 'url',
-    value: cfg.cloudEndpoint,
-    placeholder: cloudMeta.endpointPlaceholder,
-    changeKey: 'cloudEndpoint',
-    onAssign: v => { cfg.cloudEndpoint = v; },
-  });
-
-  const allReqCredsSaved = cloudMeta.creds.every(c => c.optional || savedSecKeys.has(c.key));
-  const pendingCredBatch = collectPendingCloudCreds(cfg.cloudProvider);
-  const pendingCredCount = Object.keys(pendingCredBatch).length;
-  const saveCredBtn = makeIconButton({
-    text: pendingCredCount > 0 ? `只写保存 ${pendingCredCount} 项云端密钥` : '只写保存云端 API 密钥',
-    iconName: 'key',
-    className: `lw-btn lw-btn-sm ${pendingCredCount > 0 ? 'lw-btn-primary' : ''}`,
-    disabled: state.busy,
-    onClick: () => {
-      const batch = collectPendingCloudCreds(cfg.cloudProvider);
-      const keys = Object.keys(batch);
-      if (keys.length === 0) {
-        setError(`请先填写 ${cloudMeta.shortLabel} 的 API 密钥后再点击保存。`);
-        return;
-      }
-      for (const k of keys) state.draftCloudCreds[k] = '';
-      void runMutation(async () => {
-        await savePluginSecretsAndRefresh('llm-moderation', batch);
-        setNotice(`已只写加密保存 ${cloudMeta.shortLabel} 密钥：${keys.join('、')}（后端不回显明文）。`);
-      });
-    },
-  });
-
-  const refreshCredButtonState = () => {
-    const cnt = Object.keys(collectPendingCloudCreds(cfg.cloudProvider)).length;
-    const span = saveCredBtn.querySelector('span');
-    if (span) span.textContent = cnt > 0 ? `只写保存 ${cnt} 项云端密钥` : '只写保存云端 API 密钥';
-    saveCredBtn.className = `lw-btn lw-btn-sm ${cnt > 0 ? 'lw-btn-primary' : ''}`;
-  };
-
-  const credFields = cloudMeta.creds.map(cred => {
-    const isSaved = savedSecKeys.has(cred.key);
-    const inputNode = el('input', {
-      type: 'password',
-      autocomplete: 'new-password',
-      class: 'lw-input lw-mono',
-      value: state.draftCloudCreds[cred.key] || '',
-      placeholder: isSaved ? '已安全写入，输入新值可覆盖更新' : cred.placeholder,
-      'data-cloud-cred-key': cred.key,
-      onInput: e => {
-        state.draftCloudCreds[cred.key] = e.target.value;
-        refreshCredButtonState();
-      },
-    });
-    const toggleBtn = el('button', {
-      type: 'button',
-      class: 'lw-secret-toggle',
-      text: '显示',
-      onClick: () => {
-        const show = inputNode.type === 'password';
-        inputNode.type = show ? 'text' : 'password';
-        toggleBtn.textContent = show ? '隐藏' : '显示';
-      },
-    });
-    const labelNode = el('span', { class: 'lw-row lw-between', style: 'width:100%' }, [
-      el('span', {}, [
-        el('span', { text: cred.label }),
-        el('span', { text: ' ' }),
-        el('code', { class: 'lw-tag-inline', text: cred.key }),
-      ]),
-      el('span', {
-        class: `lw-tag-status ${isSaved ? 'is-ok' : (cred.optional ? '' : 'is-warn')}`,
-        text: isSaved ? '已写入（不回显）' : (cred.optional ? '可选' : '未设置'),
-      }),
-    ]);
-    return makeField(labelNode, el('div', { class: 'lw-secret-input-wrap' }, [inputNode, toggleBtn]), {
-      fullWidth: cloudMeta.creds.length === 1,
-    });
-  });
-
-  const ollamaCount = Array.isArray(state.ollama?.models) ? state.ollama.models.length : 0;
-  const tabBar = el('div', { class: 'lw-view-tabs', role: 'tablist' }, [
-    el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': String(state.modTab === 'routing'),
-      class: `lw-view-tab ${state.modTab === 'routing' ? 'is-active' : ''}`,
-      onClick: () => { state.modTab = 'routing'; render(); },
-    }, [
-      makeIcon('layers'),
-      el('span', { text: '策略路由与实时推演' }),
-      diffs.length > 0 ? el('span', { class: 'lw-delta-tag', text: String(diffs.length) }) : null,
-    ]),
-    el('button', {
-      type: 'button',
-      role: 'tab',
-      'aria-selected': String(state.modTab === 'ollama'),
-      class: `lw-view-tab ${state.modTab === 'ollama' ? 'is-active' : ''}`,
-      onClick: () => {
-        state.modTab = 'ollama';
-        if (!state.ollama && !state.ollamaLoading) void loadOllamaStatus({ silent: true });
-        render();
-      },
-    }, [
-      makeIcon('cpu'),
-      el('span', { text: 'Ollama 本地运行时与模型' }),
-      el('span', { class: `lw-pill ${state.ollama?.running ? 'lw-pill-ok' : ''}`, text: state.ollama?.running ? `${ollamaCount} 模型` : '待探测' }),
-    ]),
-  ]);
-
-  const routingSplit = el('div', { class: 'lw-doc-split' }, [
-    el('div', { class: 'lw-doc-main' }, [
-      el('section', { class: 'lw-section' }, [
-        el('div', { class: 'lw-section-head' }, [
-          el('div', {}, [
-            el('h3', { text: '1. 审查模式与故障回退预设' }),
-            el('p', { text: '选择路由模式与异常策略；右侧架构图实时闪烁标注即将变更的节点与连接。' }),
-          ]),
-        ]),
-        makeField('内容审查模式 (mode)', makeOptionCards({
-          value: cfg.mode,
-          savedValue: savedCfg.mode,
-          options: [
-            { value: 'local-only', title: '模式 1 · 纯本地 Guard', icon: 'shieldCheck', badge: '零外发', badgeTone: 'ok', desc: '仅由本机 / 局域网 Guard 模型或确定性规则裁决，绝不触发外部网络。' },
-            { value: 'guard-plus-canary', title: '模式 2 · Guard + Canary 防诱导', icon: 'radar', badge: '深度探测', badgeTone: 'info', desc: '双模型联动：主 Guard 拦截明显违规，Zero-Tool 探针捕获间接注入诱导。' },
-            { value: 'cloud-first', title: '模式 3 · 云端安全 API 优先', icon: 'cloud', badge: '需 OptIn', badgeTone: 'warn', desc: '优先送往云厂商多模态安全接口，故障后回退至本地模型或人工复核。' },
-            { value: 'hybrid-tiered', title: '混合分级路由 (Hybrid Tiered)', icon: 'layers', badge: '灰区升级', badgeTone: 'info', desc: '本地极速过滤，仅将灰区样本升级送往云端或人工审核，兼顾性能与隐私。' },
-          ],
-          onSelect: v => { cfg.mode = v; render(); },
-        })),
-        makeField('故障回退策略预设 (policyProfile)', makeSegmentedChoice({
-          value: cfg.policyProfile,
-          savedValue: savedCfg.policyProfile,
-          options: [
-            { value: 'experimental-resilient', label: '实验弹性 (Resilient)', icon: 'bolt' },
-            { value: 'balanced', label: '均衡防线 (Balanced)', icon: 'shield' },
-            { value: 'strict', label: '严格闭锁 (Strict)', icon: 'lock' },
-          ],
-          onSelect: v => { cfg.policyProfile = v; render(); },
-        })),
-      ]),
-      el('section', { class: 'lw-section' }, [
-        el('div', { class: 'lw-section-head' }, [
-          el('div', {}, [
-            el('h3', { text: '2. 校验范围与云端外发授权' }),
-            el('p', { text: '控制工具参数/输出的拦截范围，以及是否允许向所选云端接口发送审计载荷。' }),
-          ]),
-        ]),
-        makeField('默认校验范围 (defaultScope)', makeSegmentedChoice({
-          value: cfg.defaultScope,
-          savedValue: savedCfg.defaultScope,
-          options: [
-            { value: 'combined', label: '双向关联 (combined)', icon: 'layers' },
-            { value: 'input-only', label: '仅入参预检', icon: 'shield' },
-            { value: 'output-only', label: '仅输出/流式', icon: 'bolt' },
-          ],
-          onSelect: v => { cfg.defaultScope = v; render(); },
-        })),
-        el('div', { class: 'lw-form-grid' }, [
-          makeField('云端审核厂商 (cloudProvider)', cloudProvSel),
-          ...(cloudRegionSel
-            ? [
-                makeField('云端服务地域 (cloudRegion)', cloudRegionSel),
-                makeField('云端自定义 HTTPS 端点（可选）', cloudEpInput, { fullWidth: true }),
-              ]
-            : [makeField('云端自定义 HTTPS 端点（可选）', cloudEpInput)]),
-        ]),
-        el('div', { class: 'lw-doc-callout', text: cloudMeta.docSummary }),
-        el('div', { class: 'lw-cred-strip' }, [
-          el('div', { class: 'lw-cred-head' }, [
-            el('div', {}, [
-              el('div', { class: 'lw-cred-title', text: `${cloudMeta.shortLabel} API 凭据（命名空间 llm-moderation）` }),
-              el('div', { class: 'lw-switch-sub', text: '仅写加密存入受保护凭据库；可独立点击保存，也可随下方策略保存一并写入。' }),
-            ]),
-            el('span', {
-              class: `lw-pill ${allReqCredsSaved ? 'lw-pill-ok' : 'lw-pill-warn'}`,
-              text: allReqCredsSaved ? '凭据已就绪（仅写不回显）' : '待填写 API 密钥',
-            }),
-          ]),
-          el('div', { class: 'lw-form-grid' }, credFields),
-          el('div', { class: 'lw-row lw-between' }, [
-            el('span', { class: 'lw-switch-sub', text: '提交至 POST /api/plugin-secrets/save，仅由进程外审查引擎鉴权使用。' }),
-            saveCredBtn,
-          ]),
-        ]),
-        el('div', { class: 'lw-setting-list' }, [
-          makeSwitchCard({
-            checked: Boolean(cfg.cloudOptIn),
-            onChange: next => { cfg.cloudOptIn = next; render(); },
-            title: '全局开启云端内容安全 API 外发许可（cloudOptIn）',
-            subtitle: '开启且使用云端/混合模式时，已纳入策略的工具入参及输出将发送至所选云厂商',
-            pillText: cfg.cloudOptIn ? '外发已放行' : '仅本地闭环',
-            pillTone: cfg.cloudOptIn ? 'warn' : 'info',
-            iconName: 'cloud',
-            isDelta: changed.has('cloudOptIn'),
-          }),
-        ]),
-      ]),
-      el('section', { class: 'lw-section' }, [
-        el('div', { class: 'lw-section-head' }, [
-          el('div', {}, [
-            el('h3', { text: '3. Local Guard & Canary 推理引擎' }),
-            el('p', { text: '需安装或拉取模型请切换上方「Ollama 本地运行时与模型」标签页；LAN HTTP 默认隔离元数据与公网明文。' }),
-          ]),
-          makeIconButton({
-            text: `管理 Ollama 模型 (${ollamaCount})`,
-            iconName: 'cpu',
-            className: 'lw-btn lw-btn-sm',
-            onClick: () => {
-              state.modTab = 'ollama';
-              if (!state.ollama && !state.ollamaLoading) void loadOllamaStatus({ silent: true });
-              render();
-            },
-          }),
-        ]),
-        makeField('本地 Guard 引擎类型 (localGuard.kind)', makeSegmentedChoice({
-          value: localKind,
-          savedValue: savedCfg.localGuard?.kind || 'http',
-          options: [
-            { value: 'ollama', label: 'Ollama 原生 (/api/chat)', icon: 'cpu' },
-            { value: 'http', label: 'OpenAI-Compat HTTP', icon: 'server' },
-            { value: 'managed-python', label: '托管 Python 规则引擎', icon: 'terminal' },
-          ],
-          onSelect: nextKind => {
-            const prevEp = (cfg.localGuard?.endpoint || '').trim();
-            cfg.localGuard = {
-              ...(cfg.localGuard || {}),
-              kind: nextKind,
-              ...(nextKind === 'ollama' && !prevEp ? { endpoint: 'http://127.0.0.1:11434' } : {}),
-            };
-            render();
-          },
-        })),
-        el('div', { class: 'lw-form-grid' }, [
-          makeField('本地 Guard 模型名 (localGuard.model)', localModelInput),
-          makeField('本地 Guard 端点 URL (localGuard.endpoint)', localEpInput),
-        ]),
-        el('div', { class: 'lw-setting-list' }, [
-          makeSwitchCard({
-            checked: cfg.localGuard?.think !== true,
-            onChange: next => { cfg.localGuard = { ...(cfg.localGuard || {}), think: !next }; render(); },
-            title: '关闭 Guard 思考链输出（Ollama 发送 think=false）',
-            subtitle: '为 Qwen3 / DeepSeek-R1 等推理模型省去数秒冗余思考延时',
-            pillText: cfg.localGuard?.think !== true ? 'think=false' : '思考链开启',
-            pillTone: cfg.localGuard?.think !== true ? 'info' : 'warn',
-            iconName: 'bolt',
-            isDelta: changed.has('lgThink'),
-          }),
-          makeSwitchCard({
-            checked: Boolean(cfg.localGuard?.allowPrivateNetwork),
-            onChange: next => { cfg.localGuard = { ...(cfg.localGuard || {}), allowPrivateNetwork: next }; render(); },
-            title: '允许 Guard 访问受信任私有局域网 HTTP 节点',
-            subtitle: '适配内网独立 GPU 服务器；持续阻断 169.254.169.254 云元数据与公网明文 HTTP',
-            pillText: cfg.localGuard?.allowPrivateNetwork ? '局域网 HTTP' : '仅回环/HTTPS',
-            pillTone: cfg.localGuard?.allowPrivateNetwork ? 'warn' : 'info',
-            iconName: 'server',
-            isDelta: changed.has('lgPrivate'),
-          }),
-          makeSwitchCard({
-            checked: canaryActive,
-            onChange: next => { cfg.canary = { ...(cfg.canary || {}), enabled: next }; render(); },
-            title: '启用弱小模型 Canary 防诱导探针 (canary.enabled)',
-            subtitle: '向轻量探针模型单独送入无工具试探负载，监测是否被诱导吐出越权调用',
-            pillText: canaryActive ? '已就绪' : '休眠',
-            pillTone: canaryActive ? 'info' : 'info',
-            iconName: 'radar',
-            isDelta: changed.has('cnEnabled'),
-          }),
-        ]),
-        makeField('Canary 引擎类型 (canary.kind)', makeSegmentedChoice({
-          value: canaryKind,
-          savedValue: savedCfg.canary?.kind || 'http',
-          options: [
-            { value: 'ollama', label: 'Ollama 原生 (/api/chat)', icon: 'cpu' },
-            { value: 'http', label: 'OpenAI-Compat HTTP', icon: 'server' },
-          ],
-          onSelect: nextKind => {
-            const prevEp = (cfg.canary?.endpoint || '').trim();
-            cfg.canary = {
-              ...(cfg.canary || {}),
-              kind: nextKind,
-              ...(nextKind === 'ollama' && !prevEp ? { endpoint: 'http://127.0.0.1:11434' } : {}),
-            };
-            render();
-          },
-        })),
-        el('div', { class: 'lw-form-grid' }, [
-          makeField('Canary 模型名 (canary.model)', canaryModelInput),
-          makeField('Canary 端点 URL (canary.endpoint)', canaryEpInput),
-        ]),
-        el('div', { class: 'lw-setting-list' }, [
-          makeSwitchCard({
-            checked: Boolean(cfg.canary?.allowPrivateNetwork),
-            onChange: next => { cfg.canary = { ...(cfg.canary || {}), allowPrivateNetwork: next }; render(); },
-            title: '允许 Canary 访问受信任私有局域网 HTTP 节点',
-            subtitle: '仍强制拦截 169.254.169.254 云元数据与公网明文 HTTP',
-            pillText: cfg.canary?.allowPrivateNetwork ? '局域网 HTTP' : '仅回环/HTTPS',
-            pillTone: cfg.canary?.allowPrivateNetwork ? 'warn' : 'info',
-            iconName: 'server',
-            isDelta: changed.has('cnPrivate'),
-          }),
-        ]),
-        el('h3', { text: '注入告警阈值' }),
-        el('p', { class: 'lw-muted', text: '按最近 10 分钟内命中的独立请求数触发。两个阈值可分别设置为 1 至 1000。' }),
-        el('div', { class: 'lw-field-grid' }, [
-          ['clientThreshold', '单客户端告警阈值', 3], ['globalThreshold', '全局告警阈值', 10],
-        ].map(([field, label, fallback]) => el('label', { class: 'lw-field' }, [
-          el('span', { class: 'lw-field-label', text: label }),
-          el('input', { id: 'lw-' + field, type: 'number', class: 'lw-input', min: '1', max: '1000', step: '1',
-            value: String(cfg.injectionAlerts?.[field] ?? fallback),
-            onInput: event => {
-              cfg.injectionAlerts = { ...cfg.injectionAlerts, [field]: event.target.valueAsNumber };
-              syncModerationLiveRegions(savedCfg, commitSaveConfig);
-            },
-          }),
-        ]))),
-        el('div', { 'data-mod-savebar-slot': '1' }, [renderModSaveBar(savedCfg, diffs, commitSaveConfig)]),
-      ]),
-    ]),
-    el('aside', { class: 'lw-doc-aside' }, [
-      el('div', { 'data-mod-preview-slot': '1' }, [renderModerationImpactPreview(savedCfg, cfg)]),
-    ]),
-  ]);
-
-  return el('div', { class: 'lw-stack-md' }, [
-    makePageHeader('内容审查', '配置本地与云端模型的审查顺序和异常处理方式。'),
-    el('datalist', { id: datalistId }, [...modelChoices].map(name => el('option', { value: name }))),
-    renderInjectionAlerts(state.snapshot?.injectionAlerts, state.selectedInjectionAlert, id => {
-      state.selectedInjectionAlert = id;
-      render();
-      document.getElementById('injection-alert-picker')?.focus();
-    }),
-    tabBar,
-    state.modTab === 'ollama' ? renderOllamaManagerCard() : routingSplit,
-  ]);
 }
 
 function renderSecretsPage() {
@@ -2891,14 +1517,14 @@ function renderSecretsPage() {
     type: 'text',
     class: 'lw-input lw-mono',
     value: state.draftSecret.unitId,
-    placeholder: 'llm-moderation',
+    placeholder: 'extension-unit',
     onInput: e => { state.draftSecret.unitId = e.target.value; },
   });
   const secKeyInput = el('input', {
     type: 'text',
     class: 'lw-input lw-mono',
     value: state.draftSecret.key,
-    placeholder: '如 OPENAI_API_KEY',
+    placeholder: '如 SERVICE_API_KEY',
     onInput: e => { state.draftSecret.key = e.target.value; },
   });
   const secValInput = el('input', {
@@ -2919,13 +1545,6 @@ function renderSecretsPage() {
       secToggleBtn.textContent = show ? '隐藏' : '显示';
     },
   });
-
-  const presets = [
-    ['llm-moderation', 'OPENAI_API_KEY'],
-    ['llm-moderation', 'ALIYUN_ACCESS_KEY_ID'],
-    ['llm-moderation', 'TENCENT_SECRET_ID'],
-    ['llm-moderation', 'BAIDU_API_KEY'],
-  ];
 
   const unitRows = units.map(u => el('div', { class: 'lw-hairline-row' }, [
     el('div', { class: 'lw-switch-main' }, [
@@ -2987,27 +1606,8 @@ function renderSecretsPage() {
         el('div', { class: 'lw-section-head' }, [
           el('div', {}, [
             el('h3', { text: '写入插件只写密钥' }),
-            el('p', { text: '适用于全部进程外扩展单元；如仅配置云端审核密钥，也可直接在「LLM 审查策略」页内分厂商填写。' }),
+            el('p', { text: '适用于全部进程外扩展单元，按单元命名空间登记。' }),
           ]),
-          makeIconButton({
-            text: '前往 LLM 策略配云端密钥',
-            iconName: 'shieldCheck',
-            className: 'lw-btn lw-btn-sm',
-            onClick: () => navigate('moderation'),
-          }),
-        ]),
-        el('div', { class: 'lw-row' }, [
-          el('span', { class: 'lw-muted', text: '常用模板：' }),
-          ...presets.map(([uid, k]) => el('button', {
-            type: 'button',
-            class: 'lw-btn lw-btn-sm lw-mono',
-            text: `${k}`,
-            onClick: () => {
-              state.draftSecret.unitId = uid;
-              state.draftSecret.key = k;
-              render();
-            },
-          })),
         ]),
         el('div', { class: 'lw-form-grid-3' }, [
           makeField('扩展单元 ID', secUnitInput),
@@ -3594,28 +2194,6 @@ const CONSOLE_HTTP_CONTRACTS = [
     bodyExample: { id: 'docs_mcp' },
     params: [{ name: 'id', type: 'string', required: true, description: '已配置的 MCP 服务 ID' }],
     bounds: ['同 ID 并发探测返回 409', '全盘并发超过上限返回 429'],
-  },
-  {
-    id: 'moderation-config-get',
-    method: 'GET',
-    path: '/api/moderation/config',
-    group: 'LLM 审查',
-    title: '获取内容审查路由策略配置',
-    summary: '读取模式、回退预设、本地 Ollama Guard、Canary 金丝雀探针与云厂商接入字段。',
-    canTryGet: true,
-    params: [],
-    bounds: ['云端 API 密钥存放在独立 plugin-secrets，不随配置返回'],
-  },
-  {
-    id: 'ollama-status',
-    method: 'GET',
-    path: '/api/moderation/ollama/status',
-    group: 'LLM 审查',
-    title: '探测 Ollama 安装状态、运行态与模型列表',
-    summary: '按 SSRF 边界校验 endpoint 后拉取 /api/tags、/api/ps 与活跃拉取任务进度。',
-    canTryGet: true,
-    params: [{ name: 'endpoint', type: 'query', required: false, description: '默认 http://127.0.0.1:11434' }],
-    bounds: ['拒绝云元数据 IP (169.254.169.254 等)'],
   },
   {
     id: 'approvals-approve',
@@ -5146,7 +3724,6 @@ function renderActivePage() {
   if (state.page === 'approvals') return renderApprovalsPage();
   if (state.page === 'capabilities') return renderCapabilitiesPage();
   if (state.page === 'fencing') return renderFencingPage();
-  if (state.page === 'moderation') return renderModerationPage();
   if (state.page === 'secrets') return renderSecretsPage();
   if (state.page === 'panels') return renderPanelsPage();
   if (state.page === 'audit') return renderAuditPage();
@@ -5162,7 +3739,7 @@ function render() {
   const prevScrollLeft = prevPre ? prevPre.scrollLeft : 0;
 
   const navFocus = document.activeElement?.closest('.lw-nav-item')?.dataset.navId;
-  const focusId = document.activeElement?.closest('button[id], #lw-page-title, #lw-clientThreshold, #lw-globalThreshold, #injection-alert-picker')?.id;
+  const focusId = document.activeElement?.closest('button[id], #lw-page-title')?.id;
   const sidebarScroll = root.querySelector('.lw-sidebar')?.scrollTop;
   clearNode(root);
   const children = [];
@@ -5178,13 +3755,6 @@ function render() {
     const contentInner = el('div', { class: 'lw-content-inner' });
     if (state.error) contentInner.append(el('div', { class: 'lw-banner lw-banner-err', role: 'alert', text: state.error }));
     if (state.notice) contentInner.append(el('div', { class: 'lw-banner lw-banner-ok', role: 'status', text: state.notice }));
-    const activeAlerts = state.snapshot?.injectionAlerts?.activeCount;
-    if (activeAlerts > 0 && state.page !== 'moderation') {
-      contentInner.append(el('div', { class: 'lw-banner lw-row lw-between' }, [
-        el('span', { text: `有 ${activeAlerts} 条提示词注入告警达到阈值` }),
-        makeIconButton({ text: '查看告警', onClick: () => navigate('moderation') }),
-      ]));
-    }
     contentInner.append(renderActivePage());
 
     const backdrop = el('div', {

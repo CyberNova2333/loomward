@@ -50,10 +50,10 @@ To ensure a saturated control receipt cache or failed `docker rm -f` never preve
 
 ### ADR-05: Cordis 4 Microkernel Guard, Single-Origin Unified Console & Zero-Coupling Out-of-Process Extensions
 
-To consolidate anti-leak guardrails, the decision ledger, third-party MCP aggregation, standalone project adapters (`CloudForge` / `ModelBridge`), and multimodal LLM content moderation without weakening host security or forcing multi-port browser popups:
+To consolidate anti-leak guardrails, the decision ledger, third-party MCP aggregation and standalone project adapters (`CloudForge` / `ModelBridge`) without weakening host security or forcing multi-port browser popups:
 
 - `@loomward/kernel` enforces frozen Root Plugin Manifests (`rpm.json`, generated identically across POSIX and Windows installers via `scripts/generate-rpm.mjs`), blocks non-root access to closed `vault:backend@1`, enforces mechanical package layering (`pnpm run layering`), forbids `replace` hooks on `tool:invoke@1` and `tool:stream@1`, and applies monotonic `blocked` / `forceApproval` latches across hooks.
-- `@loomward/console` unifies management and telemetry onto a **single-origin loopback console (`127.0.0.1:18797`)** guarded by WebAuthn PassKey / strong password auth, per-tab session isolation, strict same-origin CSP, SSE real-time telemetry, a private `0600` `control.sock` metadata bus, and zero-JS schema-validated declarative `console:panel@1` views alongside exact two-step approval, kill switches, write-only plugin secret storage, and moderation policy controls.
+- `@loomward/console` unifies management and telemetry onto a **single-origin loopback console (`127.0.0.1:18797`)** guarded by WebAuthn PassKey / strong password auth, per-tab session isolation, strict same-origin CSP, SSE real-time telemetry, a private `0600` `control.sock` metadata bus, and zero-JS schema-validated declarative `console:panel@1` views alongside exact two-step approval, kill switches, and write-only plugin secret storage.
 - Every extension in `plugins/*` declares `executionBoundary: "out-of-process"`, binding only to versioned `@loomward/shared` contracts (`ContentInspect`, `plugin:secrets@1`, `console:panel@1`) with zero edits to `@loomward/console` or `@loomward/host`.
 
 ### Upgrade Checklist
