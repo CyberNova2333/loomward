@@ -1,10 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import fs from 'node:fs';
+import path from 'node:path';
 import { validateConsolePanelDecl } from '@loomward/shared';
-import { createDecisionsServiceClient } from './service-manager.mjs';
+import {
+  VALID_TOPIC_ID_RE,
+  createDecisionsServiceClient,
+  isValidTopicId,
+} from './service-manager.mjs';
 
 export { contract } from './contract.mjs';
-export { createDecisionsServiceClient } from './service-manager.mjs';
+export {
+  VALID_TOPIC_ID_RE,
+  createDecisionsServiceClient,
+  isValidTopicId,
+} from './service-manager.mjs';
+
+const SERVICE_DIR = path.resolve(import.meta.dirname, '..', 'service');
+
+function isRegularFileSync(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function hasStandaloneDashboardHtml(webDir = null) {
+  if (typeof webDir === 'string' && webDir.trim()) {
+    return isRegularFileSync(path.join(path.resolve(webDir.trim()), 'dashboard.html'));
+  }
+  return (
+    isRegularFileSync(path.join(SERVICE_DIR, 'core', 'web', 'dashboard.html'))
+    || isRegularFileSync(path.join(SERVICE_DIR, 'web', 'dashboard.html'))
+  );
+}
 
 export const name = 'plugin-decisions';
 
@@ -211,8 +241,15 @@ export async function apply(ctx, config = {}) {
                 `v${item.version ?? 1}`,
               ]),
             },
-            notices: [{ tone: 'info', text: '托管模式下台账写入须经 LoomWard 本机审批工具链；独立看板页面仅供只读浏览。' }],
-            links: [{ label: '打开独立决策台账（只读）', href: url }],
+            notices: [{
+              tone: 'info',
+              text: hasStandaloneDashboardHtml(config.webDir)
+                ? '托管模式下台账写入须经 LoomWard 本机审批工具链；独立看板页面仅供只读浏览。'
+                : '托管模式下台账写入须经 LoomWard 本机审批工具链；当前未打包独立前端页面，请在本面板或审批工具链中只读观测。',
+            }],
+            links: hasStandaloneDashboardHtml(config.webDir)
+              ? [{ label: '打开独立决策台账（只读）', href: url }]
+              : [],
           };
         } catch {
           return {

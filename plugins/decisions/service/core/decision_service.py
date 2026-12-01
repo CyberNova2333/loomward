@@ -606,7 +606,7 @@ class DecisionService:
                     self._sync_disk_from_db_row(topic_id, latest_row)
                 elif existing_disk_text is not None:
                     try:
-                        md_file.write_text(existing_disk_text, encoding="utf-8")
+                        self._atomic_write_bytes(md_file, existing_disk_text.encode("utf-8"))
                     except Exception:
                         pass
                 raise

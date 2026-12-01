@@ -8,7 +8,15 @@ import { spawn } from 'node:child_process';
 
 const SERVICE_ROOT = path.resolve(import.meta.dirname, '..', 'service');
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const VALID_TOPIC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+// Aligned with service/core/contracts.py:validate_portable_id
+export const VALID_TOPIC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const WINDOWS_RESERVED_TOPIC_ID_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+export function isValidTopicId(topicId) {
+  return typeof topicId === 'string'
+    && VALID_TOPIC_ID_RE.test(topicId)
+    && !WINDOWS_RESERVED_TOPIC_ID_RE.test(topicId);
+}
 
 function formatLoopbackHostForUrl(host) {
   const trimmed = String(host || '').trim();
@@ -325,7 +333,7 @@ export function createDecisionsServiceClient({
 
   async function exportContext({ module: mod, topicId, pathKeyword } = {}, opts = {}) {
     if (topicId !== undefined && topicId !== null && topicId !== '') {
-      if (typeof topicId !== 'string' || !VALID_TOPIC_ID_RE.test(topicId) || topicId === '.' || topicId === '..') {
+      if (!isValidTopicId(topicId)) {
         throw new Error('Invalid topic_id for exportContext.');
       }
     }
@@ -355,20 +363,20 @@ export function createDecisionsServiceClient({
       ...(requestId ? { request_id: requestId } : {}),
     };
     if (action === 'save') {
-      if (typeof topicId !== 'string' || !VALID_TOPIC_ID_RE.test(topicId) || topicId === '.' || topicId === '..') {
+      if (!isValidTopicId(topicId)) {
         throw new Error('Valid topic_id is required when action="save".');
       }
       return requestJson(`/api/topic/${encodeURIComponent(topicId)}/save`, { method: 'POST', body, ...opts });
     }
     if (action === 'create') {
       if (topicId !== undefined && topicId !== null && topicId !== '') {
-        if (typeof topicId !== 'string' || !VALID_TOPIC_ID_RE.test(topicId) || topicId === '.' || topicId === '..') {
+        if (!isValidTopicId(topicId)) {
           throw new Error('Invalid topic_id for action="create".');
         }
         if (body.id === undefined) body.id = topicId;
       }
       if (body.id !== undefined && body.id !== null && body.id !== '') {
-        if (typeof body.id !== 'string' || !VALID_TOPIC_ID_RE.test(body.id) || body.id === '.' || body.id === '..') {
+        if (!isValidTopicId(body.id)) {
           throw new Error('Invalid payload.id for action="create".');
         }
       }

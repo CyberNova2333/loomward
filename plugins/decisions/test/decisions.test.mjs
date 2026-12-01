@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SlotError, VAULT_SLOT } from '@loomward/shared';
-import { contract, createDecisionsServiceClient } from '../src/index.mjs';
+import { contract, createDecisionsServiceClient, hasStandaloneDashboardHtml, isValidTopicId } from '../src/index.mjs';
 import { startLoomWardDaemon } from '../../../packages/host/src/daemon.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -88,6 +88,13 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
   });
   t.after(() => daemon.stop());
 
+  const serviceClient = createDecisionsServiceClient({
+    spawnService: true,
+    configPath,
+    host: '127.0.0.1',
+    port: 0,
+  });
+
   let pluginCtx;
   await daemon.control.mountExtensionUnit({
     contract,
@@ -102,11 +109,8 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
       };
     },
     config: {
-      spawnService: true,
+      client: serviceClient,
       eagerStart: true,
-      configPath,
-      host: '127.0.0.1',
-      port: 0,
     },
     trust: { autoApproveTrusted: true, trustLevel: 'official', signed: true },
   });
@@ -185,20 +189,22 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
   const exported = await callApproved('mcp__decisions__export_context', { topic_id: 'adr-001' }, 'dec_ctx');
   assert.ok(JSON.stringify(exported.result.structuredContent).includes('adr-001'));
 
-  // 5. Declarative console:panel@1 reflects live SQLite topic inventory, workflow_state, & loopback link!
+  // 5. Declarative console:panel@1 reflects live SQLite topic inventory & workflow_state;
+  //    omits standalone /dashboard.html external link when web/dashboard.html is not bundled.
   const consoleSvc = daemon.control.getService('console:loopback');
   const panel = await consoleSvc.panelCollector.collectById('decisions');
   assert.equal(panel.id, 'decisions');
   assert.equal(panel.status, 'ok');
   assert.ok(panel.summary.some(s => s.label === '决策议题' && s.value === '1'));
   assert.equal(panel.table.rows[0][2], 'decided');
-  assert.equal(panel.links.length, 1);
-  assert.match(panel.links[0].href, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(panel.links.length, 0);
+  const serviceBaseUrl = serviceClient.getBaseUrl();
+  assert.match(serviceBaseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
 
   // 6. R4-H1: any other local process POSTing directly to the managed loopback ledger without the
   // per-process service token is rejected (writes cannot bypass LoomWard's exact local approval).
   const directStatus = await new Promise((resolve, reject) => {
-    const target = new URL('/api/topic/create', panel.links[0].href);
+    const target = new URL('/api/topic/create', serviceBaseUrl);
     const payload = JSON.stringify({ id: 'rogue-topic', title: 'Bypass approval' });
     const req = http.request({
       hostname: target.hostname,
@@ -227,7 +233,7 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
       assert.equal(JSON.stringify(checkAfterLink).includes('TOP_SECRET_SYMLINK_PAYLOAD'), false);
 
       const topicGetRes = await new Promise((resolve, reject) => {
-        const target = new URL('/api/topic/symlink-leak', panel.links[0].href);
+        const target = new URL('/api/topic/symlink-leak', serviceBaseUrl);
         const req = http.get(target, res => {
           const chunks = [];
           res.on('data', c => chunks.push(c));
@@ -618,4 +624,124 @@ print('DECISIONS_PY_R9_OK')
 `;
   const pyOut = execFileSync('python3', ['-c', pySuite], { encoding: 'utf8' });
   assert.match(pyOut, /DECISIONS_PY_R9_OK/);
+});
+
+test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id alignment, and atomic md_file rollback on VersionConflictError', async t => {
+  const { execFileSync } = await import('node:child_process');
+  const { stateDir, workspace, configPath } = await makeTempFixture(t);
+  const ledgerRoot = path.dirname(configPath);
+
+  // 1. Standalone dashboard link only exposed when web/dashboard.html actually exists.
+  assert.equal(hasStandaloneDashboardHtml(), false);
+  const fakeWebDir = path.join(ledgerRoot, 'custom-web');
+  await fs.mkdir(fakeWebDir, { recursive: true, mode: 0o700 });
+  assert.equal(hasStandaloneDashboardHtml(fakeWebDir), false);
+  await fs.writeFile(path.join(fakeWebDir, 'dashboard.html'), '<!doctype html><title>Ledger</title>', { mode: 0o600 });
+  assert.equal(hasStandaloneDashboardHtml(fakeWebDir), true);
+
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+    enableMcpHub: false,
+    enableAntileak: false,
+    sandboxRuntime: {
+      async handleRpc(body) {
+        if (body.method === 'tools/list') return { jsonrpc: '2.0', id: body.id ?? null, result: { tools: [] } };
+        return { jsonrpc: '2.0', id: body.id ?? null, result: { content: [{ type: 'text', text: 'ok' }] } };
+      },
+      async close() {},
+    },
+  });
+  t.after(() => daemon.stop());
+
+  await daemon.control.mountExtensionUnit({
+    contract,
+    load: async () => import(pathToFileURL(path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs')).href),
+    config: {
+      spawnService: true,
+      eagerStart: true,
+      configPath,
+      webDir: fakeWebDir,
+      host: '127.0.0.1',
+      port: 0,
+    },
+    trust: { autoApproveTrusted: true, trustLevel: 'official', signed: true },
+  });
+  const consoleSvc = daemon.control.getService('console:loopback');
+  const panelWithWeb = await consoleSvc.panelCollector.collectById('decisions');
+  assert.equal(panelWithWeb.links.length, 1);
+  assert.match(panelWithWeb.links[0].href, /^http:\/\/127\.0\.0\.1:\d+$/);
+
+  // 2. Node isValidTopicId matches Python contracts.validate_portable_id across dots, length 128/129, and Windows reserved names.
+  const validIds = ['adr-001', '_draft_1', 'A'.repeat(128), 'topic_2026-12-01'];
+  const invalidIds = ['', '.', '..', 'adr.001', 'a/b', 'CON', 'nul', 'COM1', 'lpt9', 'A'.repeat(129)];
+  for (const id of validIds) {
+    assert.equal(isValidTopicId(id), true, `Expected valid topic_id: ${id}`);
+  }
+  for (const id of invalidIds) {
+    assert.equal(isValidTopicId(id), false, `Expected invalid topic_id: ${id}`);
+  }
+
+  // Cross-verify against Python validate_portable_id AND test atomic rollback of md_file on VersionConflictError.
+  const pySuite = `
+import os, sys
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, ${JSON.stringify(path.join(REPO_ROOT, 'plugins/decisions/service'))})
+from core.config import load_config
+from core.contracts import validate_portable_id
+from core.db import VersionConflictError
+from core.decision_service import DecisionService
+
+for tid in ${JSON.stringify(validIds)}:
+    assert validate_portable_id(tid) == tid
+for tid in ${JSON.stringify(invalidIds)}:
+    try:
+        validate_portable_id(tid)
+        raise AssertionError(f'Python should reject {tid!r}')
+    except ValueError:
+        pass
+
+cfg = load_config(Path(${JSON.stringify(configPath)}))
+svc = DecisionService(cfg)
+svc.create_topic({
+    'id': 'adr-atomic-rb',
+    'title': 'Atomic Rollback Test',
+    'workflow_state': 'discussing',
+    'implementation_state': 'not_started',
+    'new_user_opinion': 'initial opinion',
+})
+md_file = cfg.decisions_dir / 'adr-atomic-rb.md'
+orig_bytes = md_file.read_bytes()
+
+# Simulate VersionConflictError during upsert_topic where md_file was swapped to a symlink before rollback:
+# _atomic_write_bytes must replace the symlink atomically without writing through to canary!
+if os.name == 'posix':
+    canary = Path(${JSON.stringify(stateDir)}) / 'md-rollback-canary.txt'
+    canary.write_bytes(b'CANARY_DO_NOT_OVERWRITE')
+
+    def conflict_and_symlink(*args, **kwargs):
+        if md_file.exists() or md_file.is_symlink():
+            md_file.unlink()
+        os.symlink(canary, md_file)
+        raise VersionConflictError(1, 1, 'adr-atomic-rb')
+
+    with mock.patch.object(svc.db, 'upsert_topic', side_effect=conflict_and_symlink):
+        try:
+            svc.save_topic('adr-atomic-rb', {'title': 'Conflicting Title', 'new_user_opinion': 'update'}, expected_version=1)
+            raise AssertionError('Expected VersionConflictError')
+        except VersionConflictError:
+            pass
+
+    assert canary.read_bytes() == b'CANARY_DO_NOT_OVERWRITE', canary.read_bytes()
+    assert not md_file.is_symlink()
+    assert md_file.read_bytes() == orig_bytes
+
+print('DECISIONS_WAVE_B_OK')
+`;
+  const pyOut = execFileSync('python3', ['-c', pySuite], { encoding: 'utf8' });
+  assert.match(pyOut, /DECISIONS_WAVE_B_OK/);
 });
