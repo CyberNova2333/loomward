@@ -5,14 +5,22 @@ import {
   buildContentInspectRequest,
   validateConsolePanelDecl,
 } from '@loomward/shared';
-import { MAX_INPUT_BYTES, createAntileakEngineRunner } from './runner.mjs';
+import {
+  MAX_INPUT_BYTES,
+  createAntileakEngineRunner,
+  createPolicyResolver,
+} from './runner.mjs';
 
 export { contract } from './contract.mjs';
-export { createAntileakEngineRunner } from './runner.mjs';
+export {
+  DEFAULT_EXEMPT_TOOLS,
+  classifyViolationFromStderr,
+  createAntileakEngineRunner,
+  createPolicyResolver,
+} from './runner.mjs';
 
 export const name = 'plugin-antileak';
 
-const DEFAULT_EXEMPT_TOOLS = new Set(['computer_context', 'command_status', 'stop_command']);
 const MAX_RECENT_BLOCKS = 20;
 const MAX_EXTRACT_DEPTH = 32;
 
@@ -110,9 +118,18 @@ export function apply(ctx, config = {}) {
   const runner = config.runner ?? createAntileakEngineRunner({
     pythonPath: config.pythonPath,
     policyPath: config.policyPath,
+    stateDir: config.stateDir,
     cachePath,
     timeoutMs: config.timeoutMs ?? 5000,
   });
+  const fallbackPolicyResolver = typeof runner.getExemptTools === 'function'
+    ? null
+    : createPolicyResolver({ stateDir: config.stateDir, policyPath: config.policyPath });
+  const getExemptTools = () => (
+    typeof runner.getExemptTools === 'function'
+      ? runner.getExemptTools()
+      : fallbackPolicyResolver.getExemptTools()
+  );
 
   const stats = {
     inspected: 0,
@@ -140,7 +157,7 @@ export function apply(ctx, config = {}) {
   if (invokeSlot) {
     // Register with order: 10 so offline R1-R7 anti-leak always executes BEFORE any external LLM moderation plugin.
     invokeSlot.hook('before', async input => {
-      if (!config.inspectControlTools && DEFAULT_EXEMPT_TOOLS.has(input.toolName)) {
+      if (!config.inspectControlTools && getExemptTools().has(input.toolName)) {
         return input;
       }
       const req = buildContentInspectRequest({

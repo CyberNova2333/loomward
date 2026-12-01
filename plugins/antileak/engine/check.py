@@ -29,7 +29,7 @@
 #     说明内容改动逐字节等于远端本来就有的，只是换了签名/committer/父提交——不再重扫其新增行；
 #     消息、签名、作者/提交者邮箱照查。远端"已有"以 --net 下 ls-remote 的真实顶点为准(本地 refs/remotes 可被伪造)，
 #     无网络退回本地跟踪 ref。算不出 patch-id 就退化为全扫，绝不因此放行。policy.resign_exempt=false 可整体关闭。
-import sys, os, stat, json, re, subprocess, time, tempfile
+import sys, os, stat, json, re, subprocess, time, tempfile, unicodedata
 # 中文 Windows / GBK 区域设置下 Python 默认按本地编码读写标准流：统一走 UTF-8，
 # 否则读到的中文会乱码或抛错（抛错多半落进 fail-open 分支），输出 ✘ 等字符也会崩。
 for _s in (sys.stdin, sys.stdout, sys.stderr):
@@ -59,13 +59,25 @@ try:
     with os.fdopen(_pfd, 'r', encoding='utf-8') as _pf:
         _pfd = None
         POLICY = json.load(_pf)
-    FORBIDDEN = re.compile('|'.join(POLICY['forbidden_patterns']), re.I)
-    SECRETS = [re.compile(p) for p in POLICY['secret_regexes']]
-    FINGER = norm_fp(POLICY['agent_signing_fingerprint'])
-    BRANCH_PREFIXES = [p.casefold() for p in POLICY['agent_branch_prefixes']]
+    if not isinstance(POLICY, dict):
+        raise ValueError('policy must be a JSON object')
+    _raw_forbidden = POLICY.get('forbidden_patterns')
+    if _raw_forbidden is None:
+        _raw_forbidden = []
+    if not isinstance(_raw_forbidden, list) or not all(isinstance(p, str) for p in _raw_forbidden):
+        raise ValueError('invalid forbidden_patterns')
+    FORBIDDEN = [re.compile(p, re.I) for p in _raw_forbidden if p]
+    _raw_secrets = POLICY.get('secret_regexes')
+    if _raw_secrets is None:
+        _raw_secrets = []
+    if not isinstance(_raw_secrets, list) or not all(isinstance(p, str) for p in _raw_secrets):
+        raise ValueError('invalid secret_regexes')
+    SECRETS = [re.compile(p) for p in _raw_secrets if p]
+    FINGER = norm_fp(POLICY.get('agent_signing_fingerprint', ''))
+    BRANCH_PREFIXES = [p.casefold() for p in (POLICY.get('agent_branch_prefixes') or [])]
     SIGN_HELP = POLICY.get('signing_instructions', '请生成独立的 ed25519 SSH Signing Key 并把公钥发给维护者。')
-    PROVIDER_EMAILS = [e.casefold() for e in POLICY['agent_provider_emails']]
-    CACHE = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or POLICY['private_cache']
+    PROVIDER_EMAILS = [e.casefold() for e in (POLICY.get('agent_provider_emails') or [])]
+    CACHE = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or POLICY.get('private_cache', '')
     REFRESH = (
         os.environ.get('LOOMWARD_ANTILEAK_REFRESH')
         or (os.path.join(_ENGINE_DIR, 'refresh-private.py') if os.environ.get('LOOMWARD_ANTILEAK_POLICY') else POLICY.get('refresh_script', os.path.join(_ENGINE_DIR, 'refresh-private.py')))
@@ -140,16 +152,30 @@ def in_b64_run(text, a, b, minlen=48):
     return (non_lower / len(run)) >= 0.40
 
 
+ZERO_WIDTH_RE = re.compile(r'[\u200b\u200c\u200d\ufeff\u00ad]')
+
+
+def normalize_scan_text(text):
+    return ZERO_WIDTH_RE.sub('', unicodedata.normalize('NFKC', text))
+
+
+def scan_variants(text):
+    norm = normalize_scan_text(text)
+    return (text,) if norm == text else (text, norm)
+
+
 def scan(text):
-    """R2/R4/R7: 静态正则(不含私有仓名)。"""
+    """R2/R4/R7: 静态正则(不含私有仓名)。原文与 NFKC+零宽字符剥离规范化文本均扫描。"""
     hits = set()
-    for m in FORBIDDEN.finditer(text):
-        if in_b64_run(text, m.start(), m.end()):
-            continue
-        hits.add(mask(m.group(0)))
-    for r in SECRETS:
-        for m in r.finditer(text):
-            hits.add('SECRET:' + mask(m.group(0)))
+    for variant in scan_variants(text):
+        for r in FORBIDDEN:
+            for m in r.finditer(variant):
+                if in_b64_run(variant, m.start(), m.end()):
+                    continue
+                hits.add('[R2] ' + mask(m.group(0)))
+        for r in SECRETS:
+            for m in r.finditer(variant):
+                hits.add('[R7] SECRET:' + mask(m.group(0)))
     return sorted(hits)
 
 
@@ -219,8 +245,10 @@ def cache_private(d):
 
 def cache_patterns(d):
     """R4: 业务标识正则(来自本机种子 -> 缓存)。坏正则按 ERROR 处理，不静默跳过。"""
-    pats = [str(x) for x in (d.get('patterns', []) if isinstance(d, dict) else [])]
-    return re.compile('|'.join(pats), re.I) if pats else None
+    raw = d.get('patterns', []) if isinstance(d, dict) else []
+    if not isinstance(raw, list):
+        raise re.error('patterns must be a list')
+    return [re.compile(str(x), re.I) for x in raw if str(x)]
 
 
 def private_check(text):
@@ -236,21 +264,23 @@ def private_check(text):
             return ERROR, ['私有仓缓存缺失/损坏且刷新失败——请检查 私有种子/CNB 令牌/GH_TOKEN_n/网络 后运行 refresh-private.py']
         return ERROR, ['私有仓缓存刷新失败(%s)，为防泄露按拦截处理——请修复网络/token 后重试' % st]
     try:
-        rx = cache_patterns(d)
+        rxs = cache_patterns(d)
     except re.error as e:
         return ERROR, ['缓存 patterns 含非法正则(%s)，请修本机种子' % e]
-    if rx:
-        hits = sorted({m.group(0) for m in rx.finditer(text)})
+    variants = scan_variants(text)
+    if rxs:
+        hits = sorted({m.group(0) for variant in variants for rx in rxs for m in rx.finditer(variant)})
         if hits:
-            return VIOLATION, ['业务标识: ' + ' '.join(hits[:5])]
+            return VIOLATION, ['[R4] 业务标识: ' + ' '.join(hits[:5])]
     priv = cache_private(d)
-    low = text.casefold()
-    for m in re.finditer(r'[\w.-]+/[\w.-]+', text):
-        if ck(m.group(0)) in priv:
-            return VIOLATION, ['私有仓名: ' + m.group(0)]
-    for p in priv:
-        if p and p in low:
-            return VIOLATION, ['私有仓名: ' + p]
+    for variant in variants:
+        low = variant.casefold()
+        for m in re.finditer(r'[\w.-]+/[\w.-]+', variant):
+            if ck(m.group(0)) in priv:
+                return VIOLATION, ['[R1] 私有仓名: ' + m.group(0)]
+        for p in priv:
+            if p and p in low:
+                return VIOLATION, ['[R1] 私有仓名: ' + p]
     if NET:
         return resolve_unknown(text, d, priv)
     return PASS, []
@@ -291,16 +321,17 @@ def resolve_unknown(text, d, priv):
             for seg in str(gp).split('/'):
                 if seg:
                     owners.append(seg)
-    cands = sorted(slug_candidates(text, priv, owners))
+    cands = sorted(set().union(*(slug_candidates(v, priv, owners) for v in scan_variants(text))))
     if not cands:
         return PASS, []
     if len(cands) > RESOLVE_BUDGET:
         d2 = refresh_inplace()
         if cache_status(d2) != 'fresh':
             return ERROR, ['未知裸名 %d 个超出单查预算且整体刷新失败——请修复 CNB 令牌/GH_TOKEN_n/网络 后重试' % len(cands)]
-        priv2 = cache_private(d2); low = text.casefold()
-        hits = [p for p in priv2 - priv if p and p in low]
-        return (VIOLATION, ['私有仓名(刷新后新增): ' + hits[0]]) if hits else (PASS, [])
+        priv2 = cache_private(d2)
+        low_variants = [v.casefold() for v in scan_variants(text)]
+        hits = [p for p in priv2 - priv if p and any(p in lv for lv in low_variants)]
+        return (VIOLATION, ['[R1] 私有仓名(刷新后新增): ' + hits[0]]) if hits else (PASS, [])
     try:
         r = subprocess.run([sys.executable, RESOLVE, *cands], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
         res = json.loads(r.stdout.strip() or '{}')
@@ -308,7 +339,7 @@ def resolve_unknown(text, d, priv):
         return ERROR, ['resolve-private 调用失败(%s)' % type(e).__name__]
     priv_hits = [n for n, v in res.items() if isinstance(v, dict) and v.get('status') == 'private']
     if priv_hits:
-        return VIOLATION, ['私有仓名(即时查询): ' + ' '.join(priv_hits[:5])]
+        return VIOLATION, ['[R1] 私有仓名(即时查询): ' + ' '.join(priv_hits[:5])]
     errs = [n for n in cands if not isinstance(res.get(n), dict) or res[n].get('status') == 'error']
     if errs:
         return ERROR, ['无法确认 %d 个裸名是否私有仓(CNB 令牌/GH_TOKEN_n/gh/网络 均不可用): %s' % (len(errs), ' '.join(errs[:5]))]

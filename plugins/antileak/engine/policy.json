@@ -55,7 +55,7 @@
     "npm_[A-Za-z0-9]{30,}"
   ],
   "private_cache": "/root/.claude/hooks/private-repos.json",
-  "private_seed": "/root/.claude/private-seed.json",
+  "private_seed": "",
   "private_cache_ttl": 21600,
   "refresh_script": "/root/.claude/hooks/refresh-private.py",
   "expected_owners": [],
@@ -63,7 +63,7 @@
   "resolve_budget": 30,
   "resolve_cache_ttl": 86400,
   "cnb_api": "https://api.cnb.cool",
-  "cnb_token_file": "/root/.cnb-auth-token",
+  "cnb_token_file": "",
 
   "_cnb_note": "名单的主来源: CNB(云原生构建)平台。cnb_token_file 指向本机令牌文件(不随包分发, 格式为一行 `Token: <值>`), 或用环境变量 CNB_TOKEN。文件存在即启用并必须成功(语义同 GH_TOKEN_n); 不存在即跳过。resolve-private.py 只向 refresh 成功过的来源(缓存 sources 字段)提问: GitHub 登录态失效时 gh/token 不会再被咨询, 由 CNB 单独作答, 不会因为一家平台哑火而把所有推送拦死。",
 

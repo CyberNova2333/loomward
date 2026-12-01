@@ -2,64 +2,270 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # This file is part of Claude Code Antileak Hooks and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 # refresh-private.py — 重建 private-repos.json：对**所有所有者**做一次私有仓并集。
-#
-# 来源(并集)。CNB 平台是主来源；GitHub(2、3)是可选来源，只在仍有私有仓托管在 GitHub 时才需要配置:
-#   1) 私有种子 policy.private_seed (默认 /root/.claude/private-seed.json)。**只放本机，不随包分发**。
-#      云端没有这个文件时，可从环境变量 GUARD_SEED_B64(种子 JSON 的 base64) 或 GUARD_SEED_JSON 读取——
-#      与 GH_TOKEN_n 同一暴露面(环境使用者/Agent 可读)，比 PAT 本身更不敏感。
-#      格式: {"owners": ["Org1", ...], "private": ["Org1/repo", "repo", ...], "patterns": ["业务域名/标识 正则", ...]}
-#      patterns = R4 业务标识(域名/内部流水线名)正则，原样进缓存，由 check.py/scan-repo 应用。
-#   2) GitHub · gh CLI(可选；best-effort，失败不 fail-all)
-#   3) GitHub · 环境变量 GH_TOKEN_1..N(可选；各 Owner 的 Metadata:Read PAT；token-helper ELF 的唯一职责就是把它们写进环境)，
-#      以及 GH_TOKEN(云端占位符 'proxy-injected' 忽略)。每次调用失败重试≤3；任一把重试后仍失败 => 整体失败(不回写，退出 1)。
-#      403/404 = 该 token 看不到 => 正常跳过；403 且是 rate limit => 算失败(否则会静默漏掉整个 owner)。
-#
-# 完整性:
-#   * 至少一个来源成功(种子/CNB/gh 取到数据/任一 token 成功)，否则不回写、退出 1 => 缓存保持缺失/陈旧 => check.py ERROR。
-#   * policy.expected_owners 里的每个 owner 必须被"种子覆盖"或"任一平台来源(CNB/gh/token)看到了它至少 1 个私有仓"，否则视为不完整、
-#     不回写。(HTTP 200 不算覆盖: 无权限时 orgs/{o}/repos 返回 200+仅公开仓；云环境 GitHub 代理也只放挂载仓。)
-#     某 owner 确实 0 个私有仓 => 把它写进种子的 owners 即可。
-#   * expected_owners 为空时上面那条恒真，所以额外要求: 空 expected_owners + 一个私有仓都没看到 => 判定为来源不可信，
-#     同样不回写。否则会写出空名单并报成功，R1 静默放行一切(fail open)。
-#
-#   4) CNB(云原生构建)平台 —— 主来源: policy.cnb_token_file 指向的令牌文件(格式见交接说明: `Token: <值>` 一行)，
-#      或环境变量 CNB_TOKEN。枚举当前账号可见的全部组织(含子组织)下的非公开仓。
-#      语义与 GH_TOKEN_n 相同: 令牌**配置了**就必须成功，任一调用重试后仍失败 => 整体失败(不回写)；
-#      没配置(文件不存在且无环境变量) => 跳过。名单形态: `组织路径/仓名`、`子组织/仓名` 与裸名三种。
-#      为什么要有它: 托管平台不止 GitHub。一旦 GitHub 侧登录态失效(账号被停用即是实例)，gh 与 GH_TOKEN_n
-#      同时哑火，名单退化成只有种子 => private 为空 => 守卫 fail-closed 拦下一切推送。名单来源必须跟着仓库
-#      实际所在的平台走，而不是绑死在一家。
-#
-# 注意 patterns(R4 业务标识正则)只能来自私有种子: gh / GH_TOKEN_n / CNB 都提供不了这类信息。
-# 没有种子时 patterns 为空 => R4 整条规则不生效，仅靠 R1 挡私有仓名。
-#
-# rev4 修复: 去掉写死的私有仓名种子; gh --jq 输出裸字符串(非 JSON)导致 me 永远取不到; user/repos 只翻第 1 页;
-#            user/repos 返回的组织仓被错记到 username 下; 路径全部来自 policy.json(bootstrap 只需改写 policy.json)。
-import json, subprocess, os, sys, re, secrets, urllib.request, urllib.error, time
+import base64, http.client, ipaddress, json, os, re, secrets, socket, ssl, stat, subprocess, sys, time
+import urllib.error, urllib.parse, urllib.request
+
 # 中文 Windows / GBK 区域设置下 Python 默认按本地编码读写标准流：统一走 UTF-8，
 # 否则读到的中文会乱码或抛错（抛错多半落进 fail-open 分支），输出 ✘ 等字符也会崩。
 for _s in (sys.stdin, sys.stdout, sys.stderr):
     if hasattr(_s, 'reconfigure'):
         _s.reconfigure(encoding='utf-8', errors='replace')
 
-# GUARD_POLICY 只为沙盒测试而设: 指向一份临时 policy(临时缓存路径/临时种子)，就能在不碰安装目录的前提下
-# 验证来源枚举与解析逻辑。生产路径不设它，永远读安装目录里那份。
-_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
-_POLICY_PATH = (
-    os.environ.get('LOOMWARD_ANTILEAK_POLICY')
-    or os.environ.get('GUARD_POLICY')
-    or ('/root/.claude/policy/policy.json' if os.path.exists('/root/.claude/policy/policy.json') else os.path.join(_ENGINE_DIR, 'policy.json'))
-)
-with open(_POLICY_PATH, encoding='utf-8') as _pf:
-    POLICY = json.load(_pf)
-CACHE = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or POLICY['private_cache']
-SEED = os.environ.get('LOOMWARD_ANTILEAK_SEED') or POLICY.get('private_seed', '/root/.claude/private-seed.json')
-EXPECTED = set(POLICY.get('expected_owners', []))
-TTL = int(POLICY.get('private_cache_ttl', 300))
+MAX_POLICY_BYTES = 128 * 1024
+MAX_SEED_BYTES = 4 * 1024 * 1024
+MAX_TOKEN_BYTES = 16 * 1024
+MAX_HTTP_BODY_BYTES = 4 * 1024 * 1024
+MAX_HTTP_ERROR_BYTES = 65536
+TRUSTED_GITHUB_HOSTS = frozenset({'api.github.com'})
+TRUSTED_CNB_HOSTS = frozenset({'api.cnb.cool'})
+
+_CGNAT_NET = ipaddress.ip_network('100.64.0.0/10')
+_BENCHMARK_NET = ipaddress.ip_network('198.18.0.0/15')
+_IPV4_TRANSLATED_NET = ipaddress.ip_network('::ffff:0:0:0/96')
+_NAT64_LOCAL_NET = ipaddress.ip_network('64:ff9b:1::/48')
+_NAT64_WELLKNOWN_NET = ipaddress.ip_network('64:ff9b::/96')
+_IPV6_TEREDO_NET = ipaddress.ip_network('2001::/32')
+_IPV6_BENCHMARK_NET = ipaddress.ip_network('2001:2::/48')
 
 
 def fail(msg):
-    print('FAIL: ' + msg, file=sys.stderr); print('FAIL'); sys.exit(1)
+    print('FAIL: ' + msg, file=sys.stderr)
+    print('FAIL')
+    sys.exit(1)
+
+
+def read_text_nofollow(file_path, max_bytes):
+    if not isinstance(file_path, str) or not file_path.strip() or '\x00' in file_path:
+        raise ValueError('invalid file path')
+    if os.path.islink(file_path):
+        raise ValueError('symbolic link rejected')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(file_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            raise ValueError('invalid or oversized file')
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError('file exceeds size limit')
+            chunks.append(chunk)
+        return b''.join(chunks).decode('utf-8')
+    finally:
+        try:
+            os.close(fd)
+        except Exception:
+            pass
+
+
+def read_json_nofollow(file_path, max_bytes):
+    parsed = json.loads(read_text_nofollow(file_path, max_bytes))
+    if not isinstance(parsed, dict):
+        raise ValueError('JSON root must be an object')
+    return parsed
+
+
+def _is_public_unicast_ipv4(ip4):
+    return (
+        ip4.is_global
+        and not ip4.is_private
+        and not ip4.is_loopback
+        and not ip4.is_link_local
+        and not ip4.is_multicast
+        and not ip4.is_reserved
+        and not ip4.is_unspecified
+        and ip4 not in _CGNAT_NET
+        and ip4 not in _BENCHMARK_NET
+    )
+
+
+def _is_public_unicast_ip(raw_addr):
+    bare = str(raw_addr or '').split('%', 1)[0].strip()
+    ip = ipaddress.ip_address(bare)
+    if isinstance(ip, ipaddress.IPv4Address):
+        return _is_public_unicast_ipv4(ip)
+    if (
+        ip in _IPV4_TRANSLATED_NET
+        or ip in _NAT64_LOCAL_NET
+        or ip in _IPV6_TEREDO_NET
+        or ip in _IPV6_BENCHMARK_NET
+        or getattr(ip, 'teredo', None) is not None
+    ):
+        return False
+    if ip.ipv4_mapped is not None:
+        return _is_public_unicast_ipv4(ip.ipv4_mapped)
+    if ip in _NAT64_WELLKNOWN_NET:
+        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        return _is_public_unicast_ipv4(embedded)
+    if ip.sixtofour is not None:
+        return _is_public_unicast_ipv4(ip.sixtofour)
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def normalize_cnb_api_origin(raw_url, allowed_hosts=TRUSTED_CNB_HOSTS):
+    candidate = str(raw_url or '').strip()
+    if not candidate:
+        return 'https://api.cnb.cool'
+    if re.search(r'[\x00-\x1f\x7f]', candidate):
+        raise ValueError('CNB API URL contains control characters')
+    parsed = urllib.parse.urlsplit(candidate)
+    if parsed.scheme.lower() != 'https':
+        raise ValueError('CNB API URL must use https://')
+    if parsed.username or parsed.password:
+        raise ValueError('CNB API URL must not embed credentials')
+    if parsed.query or parsed.fragment or (parsed.path and parsed.path != '/'):
+        raise ValueError('CNB API URL must be a bare origin without path, query, or fragment')
+    host = (parsed.hostname or '').lower()
+    if not host or host.endswith('.'):
+        raise ValueError('CNB API hostname is invalid')
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError('CNB API must target a trusted hostname, not an IP literal')
+    except ValueError as exc:
+        if 'IP literal' in str(exc):
+            raise
+    if host not in allowed_hosts:
+        raise ValueError('CNB API host is not in the trusted allowlist')
+    port = parsed.port
+    if port is not None and port != 443:
+        raise ValueError('CNB API must use default HTTPS port 443')
+    return 'https://' + host
+
+
+def validate_and_resolve_https_url(url, allowed_hosts):
+    if not isinstance(url, str) or not url.strip() or re.search(r'[\x00-\x1f\x7f]', url):
+        raise ValueError('invalid outbound URL')
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != 'https':
+        raise ValueError('outbound bearer request requires https://')
+    if parsed.username or parsed.password:
+        raise ValueError('outbound URL must not embed credentials')
+    host = (parsed.hostname or '').lower()
+    if not host or host.endswith('.'):
+        raise ValueError('invalid outbound hostname')
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError('IP literals are not allowed for trusted API hosts')
+    except ValueError as exc:
+        if 'IP literals' in str(exc):
+            raise
+    if host not in allowed_hosts:
+        raise ValueError('outbound host is not in trusted allowlist')
+    port = parsed.port or 443
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise ValueError('DNS resolution returned no records')
+    validated = []
+    seen_ips = set()
+    for _fam, _stype, _proto, _canon, sockaddr in infos:
+        ip_str = sockaddr[0]
+        if not _is_public_unicast_ip(ip_str):
+            raise ValueError('resolved IP is not a public unicast address')
+        if ip_str not in seen_ips:
+            seen_ips.add(ip_str)
+            validated.append(ip_str)
+    return host, port, validated
+
+
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """禁用全部 HTTP 3xx 重定向，防止 Authorization: Bearer 跨主机泄漏或降级内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'HTTP redirects are disabled', headers, fp)
+
+
+def _make_pinned_opener(pinned_ips, expected_host):
+    ip_list = [pinned_ips] if isinstance(pinned_ips, str) else [str(ip) for ip in pinned_ips if ip]
+    if not ip_list:
+        raise ValueError('no validated IP addresses available')
+    ssl_ctx = ssl.create_default_context()
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self):
+            last_err = None
+            for ip_addr in ip_list:
+                raw_sock = None
+                try:
+                    raw_sock = socket.create_connection((ip_addr, self.port), self.timeout, self.source_address)
+                    self.sock = ssl_ctx.wrap_socket(raw_sock, server_hostname=expected_host)
+                    return
+                except Exception as exc:
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.close()
+                        except Exception:
+                            pass
+                    last_err = exc
+            raise last_err if last_err is not None else OSError('failed to connect to pinned address')
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPSConnection, req)
+
+    class _RejectNonHttpsHandler(urllib.request.BaseHandler):
+        def unknown_open(self, req):
+            raise urllib.error.URLError('unsupported URL scheme: ' + str(req.type))
+
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(NoRedirectHandler())
+    opener.add_handler(_RejectNonHttpsHandler())
+    proxies = urllib.request.getproxies()
+    https_proxy = None
+    if proxies and not urllib.request.proxy_bypass(expected_host):
+        https_proxy = proxies.get('https') or proxies.get('all')
+    if https_proxy:
+        proxy_url = str(https_proxy).strip()
+        parsed_proxy = urllib.parse.urlsplit(proxy_url)
+        if parsed_proxy.scheme.lower() not in ('http', 'https') or not parsed_proxy.hostname:
+            raise ValueError('unsupported HTTPS proxy URL scheme')
+        opener.add_handler(urllib.request.ProxyHandler({'https': proxy_url}))
+        opener.add_handler(urllib.request.HTTPSHandler(context=ssl_ctx))
+    else:
+        opener.add_handler(_PinnedHTTPSHandler())
+    return opener
+
+
+def _read_bounded_json(resp, max_bytes=MAX_HTTP_BODY_BYTES):
+    raw = resp.read(max_bytes + 1)
+    if isinstance(raw, str):
+        raw = raw.encode('utf-8')
+    if len(raw) > max_bytes:
+        raise ValueError('HTTP response body exceeds size limit')
+    return json.loads(raw.decode('utf-8'))
+
+
+def _safe_urlopen(req, timeout, allowed_hosts):
+    host, _port, pinned_ips = validate_and_resolve_https_url(req.full_url, allowed_hosts)
+    if getattr(urllib.request.urlopen, '__module__', '') != 'urllib.request':
+        return urllib.request.urlopen(req, timeout=timeout)
+    opener = _make_pinned_opener(pinned_ips, host)
+    return opener.open(req, timeout=timeout)
+
+
+def _safe_seg(seg):
+    return urllib.parse.quote(str(seg), safe='')
+
+
+def _safe_group_path(group_path):
+    segs = [p for p in str(group_path).split('/') if p]
+    if not segs or any(p in ('.', '..') for p in segs):
+        return ''
+    return '/'.join(_safe_seg(p) for p in segs)
 
 
 # ---------- tokens (环境变量) ----------
@@ -82,12 +288,12 @@ def api_once(url, tok):
         req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + tok,
                                                    'Accept': 'application/vnd.github+json',
                                                    'User-Agent': 'refresh-private'})
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            return 'resolved', json.load(resp)
+        with _safe_urlopen(req, timeout=12, allowed_hosts=TRUSTED_GITHUB_HOSTS) as resp:
+            return 'resolved', _read_bounded_json(resp)
     except urllib.error.HTTPError as e:
         if e.code in (403, 404):
             try:
-                body = e.read().decode('utf-8', 'replace').lower()
+                body = e.read(MAX_HTTP_ERROR_BYTES).decode('utf-8', 'replace').lower()
             except Exception:
                 body = ''
             if e.code == 403 and ('rate limit' in body or e.headers.get('X-RateLimit-Remaining') == '0'):
@@ -154,125 +360,14 @@ def gh_list(path):
     return out
 
 
-# ---------- collect ----------
-priv, owners, covered, sources, patterns, token_owners = set(), set(), set(), [], [], {}
-
-
-def collect(items):
-    """按 full_name 归属 owner(user/repos 会混着返回组织仓)。私有 fork 与上游同名，跳过以免误伤公开上游。
-    返回本批看到私有仓的 owner 集合(用于记录 token -> owners，供 resolve-private 优先选 token)。
-    只有"看到了该 owner 至少 1 个私有仓"才算覆盖了这个 owner: GitHub 对无权限的 orgs/{o}/repos 返回 200+仅公开仓，
-    对被代理过滤的请求也可能返回 200+部分仓，200 本身不代表拿全了。"""
-    seen = set()
-    for it in items or []:
-        if not isinstance(it, dict) or not it.get('private') or it.get('fork'):
-            continue
-        full = it.get('full_name') or ''
-        if '/' not in full:
-            continue
-        o, nm = full.split('/', 1)
-        priv.add(full); priv.add(nm); owners.add(o); covered.add(o); seen.add(o)
-    return seen
-
-
-# 1) 私有种子(本机文件；没有文件则看环境变量)
-seed_text = None
-if os.path.isfile(SEED):
-    with open(SEED, encoding='utf-8') as _sf:
-        seed_text = _sf.read()
-elif os.environ.get('GUARD_SEED_B64', '').strip():
-    import base64
-    try:
-        seed_text = base64.b64decode(os.environ['GUARD_SEED_B64'].strip()).decode('utf-8')
-    except Exception as e:
-        fail('GUARD_SEED_B64 解码失败: %s' % type(e).__name__)
-elif os.environ.get('GUARD_SEED_JSON', '').strip():
-    seed_text = os.environ['GUARD_SEED_JSON']
-if seed_text is not None:
-    try:
-        s = json.loads(seed_text)
-        so = set(map(str, s.get('owners', []))); sp = set(map(str, s.get('private', [])))
-        owners |= so; covered |= so; priv |= sp
-        patterns = [str(x) for x in s.get('patterns', [])]
-        for x in patterns:
-            re.compile(x)                                # 坏正则在这里就炸，不进缓存
-        for p in sp:
-            if '/' in p:
-                o, nm = p.split('/', 1); owners.add(o); covered.add(o); priv.add(nm)
-        sources.append('seed' if os.path.isfile(SEED) else 'seed-env')
-    except Exception as e:
-        fail('私有种子解析失败: %s' % type(e).__name__)
-
-# 2) gh CLI
-me = (gh_raw(['user', '--jq', '.login']) or '').strip() or None     # --jq 输出裸字符串，不是 JSON
-if me:
-    owners.add(me)
-    orgs = gh_json(['user/memberships/orgs', '--jq', '[.[]|.organization.login]'])
-    if isinstance(orgs, list):
-        owners.update(o for o in orgs if isinstance(o, str))
-    mine = gh_list('user/repos?affiliation=owner')
-    if mine is not None:
-        collect(mine); sources.append('gh')
-for o in sorted(owners):
-    if o == me:
-        continue
-    r = gh_list('orgs/%s/repos?type=all' % o)
-    if r is not None:
-        collect(r)
-        if 'gh' not in sources:
-            sources.append('gh')
-
-# 3) tokens(每把都必须成功，任一失败 => 整体失败)
-for idx, (envname, tok) in enumerate(all_tokens(), 1):
-    seen_here = set()
-    kind, u = api_retry('https://api.github.com/user', tok)
-    if kind == 'error':
-        fail('token #%d 调用 /user 失败(网络/限流/无效)' % idx)
-    login = u.get('login') if kind == 'resolved' and isinstance(u, dict) else None
-    if login:
-        owners.add(login)
-    kind, mine = api_pages('user/repos?affiliation=owner', tok)
-    if kind == 'error':
-        fail('token #%d 枚举 user/repos 失败' % idx)
-    if kind == 'resolved':
-        seen_here |= collect(mine)
-    for o in sorted(owners):
-        if o == login:
-            continue
-        kind, r = api_pages('orgs/%s/repos?type=all' % o, tok)
-        if kind == 'error':
-            fail('token #%d 枚举 orgs/%s/repos 失败' % (idx, o))
-        if kind == 'resolved':
-            seen_here |= collect(r)
-    token_owners[envname] = sorted(seen_here)
-    sources.append('token%d' % idx)
-
-# 4) CNB 平台(令牌配置了就必须成功；没配置就跳过)
-CNB_API = POLICY.get('cnb_api', 'https://api.cnb.cool').rstrip('/')
-CNB_TOKEN_FILE = POLICY.get('cnb_token_file', '/root/.cnb-auth-token')
-cnb_groups = []
-
-
-def cnb_token():
-    t = os.environ.get('CNB_TOKEN', '').strip()
-    if t:
-        return t
-    if os.path.isfile(CNB_TOKEN_FILE):
-        with open(CNB_TOKEN_FILE, encoding='utf-8') as _cf:
-            m = re.search(r'(?m)^Token:[ \t]*(\S+)', _cf.read())
-        if m:
-            return m.group(1)
-    return None
-
-
-def cnb_api_once(path, tok):
+def cnb_api_once(cnb_api_base, path, tok):
     """CNB OpenAPI: Bearer + 必须带 accept: application/json(否则 406)。语义同 api_once。"""
     try:
-        req = urllib.request.Request(CNB_API + path, headers={'Authorization': 'Bearer ' + tok,
-                                                              'accept': 'application/json',
-                                                              'User-Agent': 'refresh-private'})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return 'resolved', json.load(resp)
+        req = urllib.request.Request(cnb_api_base + path, headers={'Authorization': 'Bearer ' + tok,
+                                                                   'accept': 'application/json',
+                                                                   'User-Agent': 'refresh-private'})
+        with _safe_urlopen(req, timeout=15, allowed_hosts=TRUSTED_CNB_HOSTS) as resp:
+            return 'resolved', _read_bounded_json(resp)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return 'skipped', None
@@ -281,20 +376,20 @@ def cnb_api_once(path, tok):
         return 'error', None
 
 
-def cnb_api_retry(path, tok):
+def cnb_api_retry(cnb_api_base, path, tok):
     for _ in range(3):
-        kind, val = cnb_api_once(path, tok)
+        kind, val = cnb_api_once(cnb_api_base, path, tok)
         if kind != 'error':
             return kind, val
         time.sleep(1)
     return 'error', None
 
 
-def cnb_pages(path, tok):
+def cnb_pages(cnb_api_base, path, tok):
     """翻页拉全部；列表接口可能直接返回数组，也可能包在 list/items 里。"""
     out = []
     for page in range(1, 11):
-        kind, r = cnb_api_retry('%s%spage=%d&page_size=100' % (path, '&' if '?' in path else '?', page), tok)
+        kind, r = cnb_api_retry(cnb_api_base, '%s%spage=%d&page_size=100' % (path, '&' if '?' in path else '?', page), tok)
         if kind != 'resolved':
             return kind, out
         items = r if isinstance(r, list) else (r.get('list') or r.get('items') or []) if isinstance(r, dict) else None
@@ -306,92 +401,255 @@ def cnb_pages(path, tok):
     return 'resolved', out
 
 
-def cnb_collect(group_path, items):
-    """CNB 仓库对象用 visibility_level 标可见性(Public/Private/Secret…)；非 Public 一律当私有。
-    名单写三种形态: 完整路径、末段子组织/仓名、裸名——检查器按子串匹配，裸名才是主要判据。
-    组织路径的每一段都当作 owner 记录: R1 不关心平台，只关心"这个词是不是某个私有仓的名字/归属"。"""
-    seen = set()
-    for it in items or []:
-        if not isinstance(it, dict):
-            continue
-        vis = str(it.get('visibility_level') or it.get('visibility') or '')
-        if vis.lower() == 'public':
-            continue
-        nm = it.get('name') or ''
-        full = it.get('path') or ('%s/%s' % (group_path, nm) if nm else '')
-        if not nm or not full:
-            continue
-        priv.add(full); priv.add(nm)
-        segs = full.split('/')
-        if len(segs) >= 2:
-            priv.add('/'.join(segs[-2:]))
-        for o in segs[:-1]:
-            owners.add(o); covered.add(o); seen.add(o)
-    return seen
+def read_cnb_token(cnb_token_file):
+    t = os.environ.get('CNB_TOKEN', '').strip()
+    if t:
+        return t
+    if cnb_token_file:
+        try:
+            content = read_text_nofollow(cnb_token_file, MAX_TOKEN_BYTES)
+        except FileNotFoundError:
+            return None
+        except Exception as e:
+            fail('读取 CNB 令牌文件失败: %s' % type(e).__name__)
+        m = re.search(r'(?m)^Token:[ \t]*(\S+)', content)
+        if m:
+            return m.group(1)
+    return None
 
 
-_cnb_tok = cnb_token()
-if _cnb_tok:
-    kind, groups = cnb_pages('/user/groups', _cnb_tok)
-    if kind != 'resolved':
-        fail('CNB 令牌已配置，但枚举 /user/groups 失败(网络/权限不足/令牌无效)')
-    # 组织可能有子组织；逐层展开。对象里带 path(完整路径)。
-    queue = [g.get('path') for g in (groups or []) if isinstance(g, dict) and g.get('path')]
-    seen_paths = set()
-    while queue:
-        gp = queue.pop(0)
-        if gp in seen_paths:
-            continue
-        seen_paths.add(gp)
-        for seg in gp.split('/'):
-            if seg:
-                owners.add(seg)
-        kind, subs = cnb_pages('/user/groups/%s' % gp, _cnb_tok)
-        if kind == 'error':
-            fail('CNB 枚举子组织 %s 失败' % gp)
-        for s in subs or []:
-            if isinstance(s, dict) and s.get('path'):
-                queue.append(s['path'])
-        kind, repos = cnb_pages('/%s/-/repos' % gp, _cnb_tok)
-        if kind == 'error':
-            fail('CNB 枚举 %s 下的仓库失败' % gp)
-        if kind == 'resolved':
-            cnb_collect(gp, repos)
-    cnb_groups = sorted(seen_paths)
-    sources.append('cnb')
-
-# ---------- 完整性 ----------
-if not sources:
-    fail('没有任何可用来源(无私有种子、未配置 CNB 令牌、gh 不可用、环境里没有 GH_TOKEN_n)。不回写，缓存保持缺失/陈旧 => 守卫按 ERROR 拦截')
-missing = sorted(EXPECTED - covered)
-if missing:
-    fail('以下 owner 未被任何来源覆盖(种子未列出, CNB/gh/token 也没看到它的任何私有仓): %s => 名单不完整，不回写' % ', '.join(missing))
-# expected_owners 没配时上面那道校验恒真(空集合减任何东西都是空)，于是"一个私有仓都没看到"会被当成成功，
-# 写出 private:[] 的缓存 => R1 静默放行一切。这与本包"守卫自身判断失败 = fail closed"的原则相反，
-# 而"确实没有私有仓"和"scope 不足 / 被代理过滤 / 登录态失效"从结果上无法区分，只能保守当作后者。
-# 确实一个私有仓都没有的部署：把 owner 写进私有种子的 owners(或 policy.expected_owners)即可通过。
-if not EXPECTED and not priv:
-    fail('policy.expected_owners 未配置，且没有从任何来源看到私有仓 —— 无法区分"确实没有"与"权限不足/被过滤"。'
-         '不回写(否则会写出空名单，R1 会静默放行一切)。请配置 expected_owners，或在私有种子里列出 owners/private')
-
-now = time.time()
-cache_dir = os.path.dirname(os.path.abspath(CACHE))
-os.makedirs(cache_dir, mode=0o700, exist_ok=True)
-tmp = '%s.%d.%s.tmp' % (CACHE, os.getpid(), secrets.token_hex(6))
-_tflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
-try:
-    _tfd = os.open(tmp, _tflags, 0o600)
-    with os.fdopen(_tfd, 'w', encoding='utf-8') as _tf:
-        json.dump({'generated_at': now, 'expires_at': now + TTL, 'status': 'fresh',
-                   'sources': sources, 'covered_owners': sorted(covered),
-                   'private': sorted(priv), 'owners': sorted(owners), 'patterns': patterns, 'token_owners': token_owners,
-                   'cnb_groups': cnb_groups},
-                  _tf, ensure_ascii=False, indent=0)
-    os.replace(tmp, CACHE)                                   # 原子替换，check.py 不会读到半截文件
-except Exception:
+def main():
+    engine_dir = os.path.dirname(os.path.abspath(__file__))
+    policy_path = (
+        os.environ.get('LOOMWARD_ANTILEAK_POLICY')
+        or os.environ.get('GUARD_POLICY')
+        or ('/root/.claude/policy/policy.json' if os.path.exists('/root/.claude/policy/policy.json') else os.path.join(engine_dir, 'policy.json'))
+    )
     try:
-        os.unlink(tmp)
+        policy = read_json_nofollow(policy_path, MAX_POLICY_BYTES)
+    except Exception as e:
+        fail('读取策略文件失败: %s' % type(e).__name__)
+
+    cache_path = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or policy.get('private_cache') or ''
+    if not cache_path:
+        fail('未配置私有仓缓存路径')
+    seed_path = (os.environ.get('LOOMWARD_ANTILEAK_SEED') or policy.get('private_seed') or '').strip()
+    expected = {str(x).strip() for x in (policy.get('expected_owners') or []) if str(x).strip()}
+    ttl = int(policy.get('private_cache_ttl', 300))
+
+    raw_cnb_api = os.environ.get('CNB_API', '').strip() or str(policy.get('cnb_api') or '').strip()
+    try:
+        cnb_api_base = normalize_cnb_api_origin(raw_cnb_api)
+    except Exception as e:
+        fail('CNB API 地址未通过安全白名单校验: %s' % e)
+    cnb_token_file = (policy.get('cnb_token_file') or '').strip()
+
+    priv, owners, covered, sources, patterns, token_owners = set(), set(expected), set(), [], [], {}
+    cnb_groups = []
+
+    def collect(items):
+        seen = set()
+        for it in items or []:
+            if not isinstance(it, dict) or not it.get('private') or it.get('fork'):
+                continue
+            full = it.get('full_name') or ''
+            if '/' not in full:
+                continue
+            o, nm = full.split('/', 1)
+            priv.add(full)
+            priv.add(nm)
+            owners.add(o)
+            covered.add(o)
+            seen.add(o)
+        return seen
+
+    def cnb_collect(group_path, items):
+        seen = set()
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            vis = str(it.get('visibility_level') or it.get('visibility') or '')
+            if vis.lower() == 'public':
+                continue
+            nm = it.get('name') or ''
+            full = it.get('path') or ('%s/%s' % (group_path, nm) if nm else '')
+            if not nm or not full:
+                continue
+            priv.add(full)
+            priv.add(nm)
+            segs = full.split('/')
+            if len(segs) >= 2:
+                priv.add('/'.join(segs[-2:]))
+            for o in segs[:-1]:
+                owners.add(o)
+                covered.add(o)
+                seen.add(o)
+        return seen
+
+    # 1) 私有种子(本机文件；没有文件则看环境变量)
+    seed_text = None
+    seed_from_file = False
+    if seed_path:
+        try:
+            seed_text = read_text_nofollow(seed_path, MAX_SEED_BYTES)
+            seed_from_file = True
+        except FileNotFoundError:
+            seed_text = None
+        except Exception as e:
+            fail('私有种子文件读取失败: %s' % type(e).__name__)
+    if seed_text is None and os.environ.get('GUARD_SEED_B64', '').strip():
+        try:
+            seed_text = base64.b64decode(os.environ['GUARD_SEED_B64'].strip()).decode('utf-8')
+        except Exception as e:
+            fail('GUARD_SEED_B64 解码失败: %s' % type(e).__name__)
+    elif seed_text is None and os.environ.get('GUARD_SEED_JSON', '').strip():
+        seed_text = os.environ['GUARD_SEED_JSON']
+    if seed_text is not None:
+        try:
+            s = json.loads(seed_text)
+            if not isinstance(s, dict):
+                raise ValueError('seed must be JSON object')
+            so = {str(x).strip() for x in (s.get('owners') or []) if str(x).strip()}
+            sp = {str(x).strip() for x in (s.get('private') or []) if str(x).strip()}
+            owners |= so
+            covered |= so
+            priv |= sp
+            patterns = [str(x) for x in (s.get('patterns') or [])]
+            for x in patterns:
+                re.compile(x)                                # 坏正则在这里就炸，不进缓存
+            for p in sp:
+                if '/' in p:
+                    o, nm = p.split('/', 1)
+                    owners.add(o)
+                    covered.add(o)
+                    priv.add(nm)
+            sources.append('seed' if seed_from_file else 'seed-env')
+        except Exception as e:
+            fail('私有种子解析失败: %s' % type(e).__name__)
+
+    # 2) gh CLI
+    me = (gh_raw(['user', '--jq', '.login']) or '').strip() or None     # --jq 输出裸字符串，不是 JSON
+    if me:
+        owners.add(me)
+        orgs = gh_json(['user/memberships/orgs', '--jq', '[.[]|.organization.login]'])
+        if isinstance(orgs, list):
+            owners.update(o for o in orgs if isinstance(o, str) and o.strip())
+        mine = gh_list('user/repos?affiliation=owner')
+        if mine is not None:
+            collect(mine)
+            sources.append('gh')
+    for o in sorted(owners):
+        if o in ('', '.', '..') or (me and o.casefold() == me.casefold()):
+            continue
+        r = gh_list('orgs/%s/repos?type=all' % _safe_seg(o))
+        if r is not None:
+            collect(r)
+            if 'gh' not in sources:
+                sources.append('gh')
+
+    # 3) tokens(每把都必须成功，任一失败 => 整体失败)
+    for idx, (envname, tok) in enumerate(all_tokens(), 1):
+        seen_here = set()
+        kind, u = api_retry('https://api.github.com/user', tok)
+        if kind == 'error':
+            fail('token #%d 调用 /user 失败(网络/限流/无效)' % idx)
+        login = u.get('login') if kind == 'resolved' and isinstance(u, dict) else None
+        if login:
+            owners.add(login)
+        kind, mine = api_pages('user/repos?affiliation=owner', tok)
+        if kind == 'error':
+            fail('token #%d 枚举 user/repos 失败' % idx)
+        if kind == 'resolved':
+            seen_here |= collect(mine)
+        for o in sorted(owners):
+            if o in ('', '.', '..') or (login and o.casefold() == login.casefold()):
+                continue
+            kind, r = api_pages('orgs/%s/repos?type=all' % _safe_seg(o), tok)
+            if kind == 'error':
+                fail('token #%d 枚举 orgs 失败' % idx)
+            if kind == 'resolved':
+                seen_here |= collect(r)
+        token_owners[envname] = sorted(seen_here)
+        sources.append('token%d' % idx)
+
+    # 4) CNB 平台(令牌配置了就必须成功；没配置就跳过)
+    cnb_tok = read_cnb_token(cnb_token_file)
+    if cnb_tok:
+        kind, groups = cnb_pages(cnb_api_base, '/user/groups', cnb_tok)
+        if kind != 'resolved':
+            fail('CNB 令牌已配置，但枚举 /user/groups 失败(网络/权限不足/令牌无效)')
+        queue = [g.get('path') for g in (groups or []) if isinstance(g, dict) and g.get('path')]
+        seen_paths = set()
+        while queue:
+            gp = str(queue.pop(0))
+            if gp in seen_paths:
+                continue
+            safe_gp = _safe_group_path(gp)
+            if not safe_gp:
+                continue
+            seen_paths.add(gp)
+            for seg in gp.split('/'):
+                if seg:
+                    owners.add(seg)
+            kind, subs = cnb_pages(cnb_api_base, '/user/groups/%s' % safe_gp, cnb_tok)
+            if kind == 'error':
+                fail('CNB 枚举子组织失败')
+            for s in subs or []:
+                if isinstance(s, dict) and s.get('path'):
+                    queue.append(s['path'])
+            kind, repos = cnb_pages(cnb_api_base, '/%s/-/repos' % safe_gp, cnb_tok)
+            if kind == 'error':
+                fail('CNB 枚举仓库失败')
+            if kind == 'resolved':
+                cnb_collect(gp, repos)
+        cnb_groups = sorted(seen_paths)
+        sources.append('cnb')
+
+    # ---------- 完整性 ----------
+    if not sources:
+        fail('没有任何可用来源(无私有种子、未配置 CNB 令牌、gh 不可用、环境里没有 GH_TOKEN_n)。不回写，缓存保持缺失/陈旧 => 守卫按 ERROR 拦截')
+    covered_cf = {str(x).casefold() for x in covered}
+    missing = sorted(o for o in expected if o.casefold() not in covered_cf)
+    if missing:
+        fail('以下 owner 未被任何来源覆盖(种子未列出, CNB/gh/token 也没看到它的任何私有仓): %s => 名单不完整，不回写' % ', '.join(missing))
+    if not expected and not priv:
+        fail('policy.expected_owners 未配置，且没有从任何来源看到私有仓 —— 无法区分"确实没有"与"权限不足/被过滤"。'
+             '不回写(否则会写出空名单，R1 会静默放行一切)。请配置 expected_owners，或在私有种子里列出 owners/private')
+
+    now = time.time()
+    cache_abs = os.path.abspath(cache_path)
+    cache_dir = os.path.dirname(cache_abs)
+    if os.path.islink(cache_dir) or os.path.islink(cache_abs):
+        fail('私有仓缓存路径不允许为符号链接')
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    if os.name == 'posix':
+        try:
+            os.chmod(cache_dir, 0o700)
+        except OSError:
+            pass
+    tmp = '%s.%d.%s.tmp' % (cache_abs, os.getpid(), secrets.token_hex(6))
+    tflags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        tfd = os.open(tmp, tflags, 0o600)
+        with os.fdopen(tfd, 'w', encoding='utf-8') as tf:
+            json.dump({'generated_at': now, 'expires_at': now + ttl, 'status': 'fresh',
+                       'sources': sources, 'covered_owners': sorted(covered),
+                       'private': sorted(priv), 'owners': sorted(owners), 'patterns': patterns, 'token_owners': token_owners,
+                       'cnb_groups': cnb_groups},
+                      tf, ensure_ascii=False, indent=0)
+            tf.flush()
+            os.fsync(tf.fileno())
+        if os.name == 'posix':
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, cache_abs)                                   # 原子替换，check.py 不会读到半截文件
     except Exception:
-        pass
-    raise
-print('private=%d owners=%d patterns=%d sources=%s ttl=%ds' % (len(priv), len(owners), len(patterns), '+'.join(sources), TTL))
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+    print('private=%d owners=%d patterns=%d sources=%s ttl=%ds' % (len(priv), len(owners), len(patterns), '+'.join(sources), ttl))
+
+
+if __name__ == '__main__':
+    main()

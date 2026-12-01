@@ -3,7 +3,7 @@
 // Out-of-process offline runner for plugins/antileak/engine/check.py (never passes --net, minimal sanitized env, fail-closed).
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { validateContentInspectVerdict } from '@loomward/shared';
 
@@ -13,7 +13,37 @@ const DEFAULT_POLICY_FILE = path.join(ENGINE_DIR, 'policy.json');
 const DEFAULT_REFRESH_SCRIPT = path.join(ENGINE_DIR, 'refresh-private.py');
 const DEFAULT_RESOLVE_SCRIPT = path.join(ENGINE_DIR, 'resolve-private.py');
 export const MAX_INPUT_BYTES = 1024 * 1024;
+export const MAX_POLICY_BYTES = 128 * 1024;
 const MAX_OUTPUT_BYTES = 16384;
+export const DEFAULT_EXEMPT_TOOLS = Object.freeze(new Set(['computer_context', 'command_status', 'stop_command']));
+
+function windowsTaskkillPath() {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  return path.join(systemRoot, 'System32', 'taskkill.exe');
+}
+
+function killProcessTree(proc) {
+  const pid = proc?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) {
+    try { proc?.kill('SIGKILL'); } catch {}
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      execFile(windowsTaskkillPath(), ['/T', '/F', '/PID', String(pid)], { windowsHide: true, timeout: 3000 }, () => {});
+    } catch {}
+    try { proc.kill(); } catch {}
+    return;
+  }
+  let groupKilled = false;
+  try {
+    process.kill(-pid, 'SIGKILL');
+    groupKilled = true;
+  } catch {}
+  if (!groupKilled) {
+    try { proc.kill('SIGKILL'); } catch {}
+  }
+}
 
 function sanitizedChildEnv({ policyPath, cachePath }) {
   const env = {
@@ -31,24 +61,30 @@ function sanitizedChildEnv({ policyPath, cachePath }) {
   return env;
 }
 
-function classifyViolationFromStderr(rawStderr) {
+export function classifyViolationFromStderr(rawStderr) {
   const text = String(rawStderr || '');
-  if (/私有仓名|R1/i.test(text)) {
+  if (/\[R7\]|^\s*SECRET:|凭据已脱敏/im.test(text)) {
+    return {
+      ruleId: 'ANTILEAK-R7',
+      reason: 'Blocked by offline anti-leak guardrail (R7 credential or secret pattern).',
+    };
+  }
+  if (/\[R1\]|私有仓名/i.test(text)) {
     return {
       ruleId: 'ANTILEAK-R1',
       reason: 'Blocked by offline anti-leak guardrail (R1 private repository reference).',
     };
   }
-  if (/业务标识|R4/i.test(text)) {
+  if (/\[R4\]|业务标识/i.test(text)) {
     return {
       ruleId: 'ANTILEAK-R4',
       reason: 'Blocked by offline anti-leak guardrail (R4 internal business identifier).',
     };
   }
-  if (/凭据|secret|token|R7/i.test(text)) {
+  if (/\[R2\]/i.test(text)) {
     return {
-      ruleId: 'ANTILEAK-R7',
-      reason: 'Blocked by offline anti-leak guardrail (R7 credential or secret pattern).',
+      ruleId: 'ANTILEAK-R2',
+      reason: 'Blocked by offline anti-leak guardrail (R2 sensitive pattern or model reference).',
     };
   }
   return {
@@ -57,15 +93,252 @@ function classifyViolationFromStderr(rawStderr) {
   };
 }
 
+function extractExemptTools(parsed) {
+  if (parsed.exempt_tools === undefined) {
+    return new Set(DEFAULT_EXEMPT_TOOLS);
+  }
+  if (!Array.isArray(parsed.exempt_tools)) {
+    return null;
+  }
+  const out = new Set();
+  for (const item of parsed.exempt_tools) {
+    if (typeof item !== 'string') return null;
+    const trimmed = item.trim();
+    if (trimmed) out.add(trimmed);
+  }
+  return out;
+}
+
+export function createPolicyResolver({
+  stateDir = null,
+  policyPath = null,
+  defaultPolicyPath = DEFAULT_POLICY_FILE,
+} = {}) {
+  const explicitPolicy = policyPath ? path.resolve(policyPath) : null;
+  const resolvedStateDir = typeof stateDir === 'string' && stateDir.trim() ? path.resolve(stateDir.trim()) : null;
+  const dynamicDir = !explicitPolicy && resolvedStateDir ? path.join(resolvedStateDir, 'antileak') : null;
+  const dynamicPolicy = dynamicDir ? path.join(dynamicDir, 'policy.json') : null;
+
+  let cacheEntry = null; // { targetPath, ino, mtimeMs, ctimeMs, size, parsed, exemptTools }
+
+  function validateAndReadFile(targetPath, { enforcePosixPrivate = true, allowMissingFallback = true } = {}) {
+    if (dynamicDir && targetPath === dynamicPolicy) {
+      try {
+        const dirStat = fs.lstatSync(dynamicDir);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+          cacheEntry = null;
+          return {
+            ok: false,
+            isCustom: true,
+            policyPath: targetPath,
+            exemptTools: new Set(),
+            reason: 'Anti-leak state directory must be an ordinary non-linked directory (fail-closed).',
+          };
+        }
+      } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+          cacheEntry = null;
+          return {
+            ok: true,
+            isCustom: false,
+            policyPath: defaultPolicyPath,
+            exemptTools: new Set(DEFAULT_EXEMPT_TOOLS),
+            reason: null,
+          };
+        }
+        cacheEntry = null;
+        return {
+          ok: false,
+          isCustom: true,
+          policyPath: targetPath,
+          exemptTools: new Set(),
+          reason: 'Unable to inspect anti-leak state directory (fail-closed).',
+        };
+      }
+    }
+
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    let fd;
+    try {
+      fd = fs.openSync(targetPath, flags);
+    } catch (err) {
+      cacheEntry = null;
+      if (allowMissingFallback && err?.code === 'ENOENT') {
+        return {
+          ok: true,
+          isCustom: false,
+          policyPath: defaultPolicyPath,
+          exemptTools: new Set(DEFAULT_EXEMPT_TOOLS),
+          reason: null,
+        };
+      }
+      return {
+        ok: false,
+        isCustom: true,
+        policyPath: targetPath,
+        exemptTools: new Set(),
+        reason: err?.code === 'ELOOP'
+          ? 'Custom anti-leak policy file must not be a symbolic link (fail-closed).'
+          : 'Unable to open custom anti-leak policy file (fail-closed).',
+      };
+    }
+
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1 || st.size > MAX_POLICY_BYTES) {
+        cacheEntry = null;
+        return {
+          ok: false,
+          isCustom: true,
+          policyPath: targetPath,
+          exemptTools: new Set(),
+          reason: 'Custom anti-leak policy file must be a single-link regular file <= 128 KiB (fail-closed).',
+        };
+      }
+      if (enforcePosixPrivate && process.platform !== 'win32') {
+        if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+          cacheEntry = null;
+          return {
+            ok: false,
+            isCustom: true,
+            policyPath: targetPath,
+            exemptTools: new Set(),
+            reason: 'Custom anti-leak policy file has an untrusted owner (fail-closed).',
+          };
+        }
+        if ((st.mode & 0o077) !== 0) {
+          cacheEntry = null;
+          return {
+            ok: false,
+            isCustom: true,
+            policyPath: targetPath,
+            exemptTools: new Set(),
+            reason: 'Custom anti-leak policy file permissions must restrict access to owner only (0600, fail-closed).',
+          };
+        }
+      }
+
+      if (
+        cacheEntry
+        && cacheEntry.targetPath === targetPath
+        && cacheEntry.ino === st.ino
+        && cacheEntry.mtimeMs === st.mtimeMs
+        && cacheEntry.ctimeMs === st.ctimeMs
+        && cacheEntry.size === st.size
+      ) {
+        return {
+          ok: true,
+          isCustom: targetPath === dynamicPolicy,
+          policyPath: targetPath,
+          exemptTools: new Set(cacheEntry.exemptTools),
+          reason: null,
+        };
+      }
+
+      const rawText = fs.readFileSync(fd, 'utf8');
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        cacheEntry = null;
+        return {
+          ok: false,
+          isCustom: true,
+          policyPath: targetPath,
+          exemptTools: new Set(),
+          reason: 'Custom anti-leak policy file contains invalid JSON (fail-closed).',
+        };
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        cacheEntry = null;
+        return {
+          ok: false,
+          isCustom: true,
+          policyPath: targetPath,
+          exemptTools: new Set(),
+          reason: 'Custom anti-leak policy root must be a JSON object (fail-closed).',
+        };
+      }
+      const exemptTools = extractExemptTools(parsed);
+      if (!exemptTools) {
+        cacheEntry = null;
+        return {
+          ok: false,
+          isCustom: true,
+          policyPath: targetPath,
+          exemptTools: new Set(),
+          reason: 'Custom anti-leak policy exempt_tools field is invalid (fail-closed).',
+        };
+      }
+      cacheEntry = {
+        targetPath,
+        ino: st.ino,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        size: st.size,
+        parsed,
+        exemptTools,
+      };
+      return {
+        ok: true,
+        isCustom: targetPath === dynamicPolicy,
+        policyPath: targetPath,
+        exemptTools: new Set(exemptTools),
+        reason: null,
+      };
+    } finally {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+
+  function resolvePolicy() {
+    if (explicitPolicy) {
+      return validateAndReadFile(explicitPolicy, {
+        enforcePosixPrivate: false,
+        allowMissingFallback: false,
+      });
+    }
+    if (dynamicPolicy) {
+      return validateAndReadFile(dynamicPolicy, {
+        enforcePosixPrivate: true,
+        allowMissingFallback: true,
+      });
+    }
+    return {
+      ok: true,
+      isCustom: false,
+      policyPath: defaultPolicyPath,
+      exemptTools: new Set(DEFAULT_EXEMPT_TOOLS),
+      reason: null,
+    };
+  }
+
+  function getExemptTools() {
+    const resolved = resolvePolicy();
+    if (!resolved.ok) return new Set();
+    return resolved.exemptTools;
+  }
+
+  return Object.freeze({
+    resolvePolicy,
+    getExemptTools,
+  });
+}
+
 export function createAntileakEngineRunner({
   pythonPath = process.platform === 'win32' ? 'python' : 'python3',
   checkScriptPath = DEFAULT_CHECK_SCRIPT,
-  policyPath = DEFAULT_POLICY_FILE,
+  policyPath = null,
+  stateDir = null,
   cachePath,
   timeoutMs = 5000,
 } = {}) {
-  const resolvedPolicy = path.resolve(policyPath);
-  const resolvedCache = cachePath ? path.resolve(cachePath) : '';
+  const policyResolver = createPolicyResolver({ stateDir, policyPath });
+  const resolvedCache = cachePath
+    ? path.resolve(cachePath)
+    : (typeof stateDir === 'string' && stateDir.trim()
+        ? path.join(path.resolve(stateDir.trim()), 'antileak', 'private-repos.json')
+        : '');
   const boundedTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Math.max(500, Math.trunc(Number(timeoutMs))) : 5000;
   const activeChildren = new Set();
   let closed = false;
@@ -145,6 +418,18 @@ export function createAntileakEngineRunner({
       }, { stage: 'input' }));
     }
 
+    const activePolicy = policyResolver.resolvePolicy();
+    if (!activePolicy.ok) {
+      return Promise.resolve(validateContentInspectVerdict({
+        protocolVersion: 1,
+        decision: 'block',
+        categories: ['antileak.fail_closed'],
+        ruleId: 'ANTILEAK-POLICY-ERROR',
+        failClosed: true,
+        reason: activePolicy.reason || 'Custom anti-leak policy file failed security validation (fail-closed).',
+      }, { stage: 'input' }));
+    }
+
     const inputText = typeof text === 'string' ? text : '';
     const inputBytes = Buffer.from(inputText, 'utf8');
     if (inputBytes.length > MAX_INPUT_BYTES) {
@@ -172,7 +457,7 @@ export function createAntileakEngineRunner({
       const killChild = () => {
         if (!child) return;
         activeChildren.delete(child);
-        try { child.kill('SIGKILL'); } catch {}
+        killProcessTree(child);
       };
 
       const finish = verdict => {
@@ -218,8 +503,9 @@ export function createAntileakEngineRunner({
         // Strictly offline: never pass --net; -B prevents bytecode pollution; shell: false; zero host credentials in env.
         child = spawn(pythonPath, ['-B', checkScriptPath, 'content'], {
           shell: false,
+          detached: process.platform !== 'win32',
           windowsHide: true,
-          env: sanitizedChildEnv({ policyPath: resolvedPolicy, cachePath: resolvedCache }),
+          env: sanitizedChildEnv({ policyPath: activePolicy.policyPath, cachePath: resolvedCache }),
           stdio: ['pipe', 'pipe', 'pipe'],
         });
         activeChildren.add(child);
@@ -263,6 +549,9 @@ export function createAntileakEngineRunner({
         });
       });
       child.on('close', code => {
+        if (process.platform !== 'win32' && Number.isInteger(child?.pid) && child.pid > 0) {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+        }
         stdout += outDecoder.end();
         stderr += errDecoder.end();
         const status = stdout.trim().split(/\s+/)[0] || '';
@@ -307,15 +596,19 @@ export function createAntileakEngineRunner({
     closed = true;
     for (const proc of [...activeChildren]) {
       activeChildren.delete(proc);
-      try { proc.kill('SIGKILL'); } catch {}
+      killProcessTree(proc);
     }
   }
 
   return Object.freeze({
     inspectText,
     inspectCacheHealth,
+    resolvePolicy: policyResolver.resolvePolicy,
+    getExemptTools: policyResolver.getExemptTools,
     close,
-    policyPath: resolvedPolicy,
+    get policyPath() {
+      return policyResolver.resolvePolicy().policyPath;
+    },
     cachePath: resolvedCache,
   });
 }
