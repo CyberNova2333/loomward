@@ -102,12 +102,93 @@ export function assertWriteProtectedPath(targetPath) {
   return path.resolve(targetPath);
 }
 
+const WINDOWS_ACL_CACHE_TTL_MS = 5000;
+const WINDOWS_ACL_CACHE_MAX_ENTRIES = 128;
+
+export function createBoundedPathAclCache({ ttlMs = WINDOWS_ACL_CACHE_TTL_MS, maxEntries = WINDOWS_ACL_CACHE_MAX_ENTRIES } = {}) {
+  const entries = new Map();
+  return Object.freeze({
+    get(key, statSig, now = Date.now()) {
+      const hit = entries.get(key);
+      if (!hit) return false;
+      if (hit.sig !== statSig || hit.expiresAt <= now) {
+        entries.delete(key);
+        return false;
+      }
+      // Refresh insertion order for LRU eviction.
+      entries.delete(key);
+      entries.set(key, hit);
+      return true;
+    },
+    set(key, statSig, now = Date.now()) {
+      entries.delete(key);
+      while (entries.size >= maxEntries) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        entries.delete(oldestKey);
+      }
+      entries.set(key, { sig: statSig, expiresAt: now + ttlMs });
+    },
+    delete(key) {
+      entries.delete(key);
+    },
+    clear() {
+      entries.clear();
+    },
+    size() {
+      return entries.size;
+    },
+  });
+}
+
+const windowsAclCache = createBoundedPathAclCache();
+
+export function clearWindowsPrivatePathCache() {
+  windowsAclCache.clear();
+}
+
+export function computePathChainStatSig(targetPath, directory) {
+  const resolved = path.resolve(targetPath);
+  const parts = [directory ? 'd' : 'f'];
+  let cursor = resolved;
+  let isLeaf = true;
+  while (true) {
+    const stat = fs.lstatSync(cursor);
+    if (stat.isSymbolicLink()) {
+      throw new Error('Private state requires an ordinary directory or single-link file without symbolic links.');
+    }
+    if (isLeaf) {
+      if (directory ? !stat.isDirectory() : (!stat.isFile() || stat.nlink !== 1)) {
+        throw new Error('Private state requires an ordinary directory or single-link file.');
+      }
+      isLeaf = false;
+    } else if (!stat.isDirectory()) {
+      throw new Error('Private state ancestor path must be an ordinary directory.');
+    }
+    parts.push(`${stat.dev}:${stat.ino}:${stat.size}:${stat.nlink}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.mode}`);
+    const parent = path.dirname(cursor);
+    if (!parent || parent === cursor) break;
+    cursor = parent;
+  }
+  return parts.join('|');
+}
+
 function assertWindowsPrivatePath(target, directory) {
-  if (!path.isAbsolute(target)) throw new Error('A local absolute path is required.');
+  if (typeof target !== 'string' || !path.isAbsolute(target) || target.includes('\0')) {
+    throw new Error('A local absolute path is required.');
+  }
   const resolved = path.resolve(target);
-  const stat = fs.lstatSync(resolved);
-  if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)) {
-    throw new Error('Private state requires an ordinary directory or single-link file.');
+  const cacheKey = `${directory ? 'd' : 'f'}:${resolved.toLowerCase()}`;
+  let statSig;
+  try {
+    statSig = computePathChainStatSig(resolved, directory);
+  } catch (err) {
+    windowsAclCache.delete(cacheKey);
+    throw err;
+  }
+  const now = Date.now();
+  if (windowsAclCache.get(cacheKey, statSig, now)) {
+    return resolved;
   }
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot || !/^[A-Za-z]:\\/.test(systemRoot)) throw new Error('Cannot locate the Windows system shell.');
@@ -119,7 +200,11 @@ function assertWindowsPrivatePath(target, directory) {
       '-File', path.resolve(import.meta.dirname, '../scripts/Test-PrivatePath.ps1'), '-LiteralPath', resolved,
     ], { cwd: shellHome, env: { SystemRoot: systemRoot, WINDIR: systemRoot, PATH: system32,
       PSModulePath: path.join(shellHome, 'Modules') }, stdio: 'ignore', windowsHide: true, timeout: 15000 });
-  } catch { throw new Error('Windows private state ACL verification failed.'); }
+  } catch {
+    windowsAclCache.delete(cacheKey);
+    throw new Error('Windows private state ACL verification failed.');
+  }
+  windowsAclCache.set(cacheKey, statSig, now);
   return resolved;
 }
 

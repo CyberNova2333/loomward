@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { assertPrivateState } from './host-safety.mjs';
+import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
 import {
   assertConfigOutsideWorkspace,
   loadWorkspaceRootsFromStateConfig,
@@ -24,8 +24,7 @@ export function webuiAuthFilePath(stateDir) {
 
 function assertWritableStateDir(stateDir, requirePrivateState) {
   const resolved = path.resolve(stateDir);
-  if (!requirePrivateState) return resolved;
-  if (process.platform !== 'win32') return assertPrivateState(resolved);
+  if (requirePrivateState) return assertPrivateState(resolved);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('Private state must be an ordinary non-linked directory.');
@@ -231,7 +230,10 @@ function defaultAuthRecord(hostSupport) {
   };
 }
 
-export function readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector = detectHostPasskeySupport, bypassCache = false } = {}) {
+export function readWebUiAuthSync(
+  stateDir,
+  { workspaceRoots, passkeyDetector = detectHostPasskeySupport, bypassCache = false, requirePrivateState = true } = {},
+) {
   const hostSupport = passkeyDetector === detectHostPasskeySupport
     ? detectHostPasskeySupport({ bypassCache })
     : passkeyDetector();
@@ -297,26 +299,41 @@ export function readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector = 
         error: 'WebUI auth configuration exceeds maximum allowed size.',
       };
     }
-    if (process.platform !== 'win32') {
-      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-        return {
-          ...defaultAuthRecord(hostSupport),
-          requirePasskey: true,
-          hardwarePasskeyEnforced: Boolean(hostSupport.supported),
-          hostPasskeySupported: hostSupport.supported,
-          hostPasskeyReason: hostSupport.reason,
-          error: 'WebUI auth file has an untrusted owner.',
-        };
-      }
-      if ((stat.mode & 0o077) !== 0) {
-        return {
-          ...defaultAuthRecord(hostSupport),
-          requirePasskey: true,
-          hardwarePasskeyEnforced: Boolean(hostSupport.supported),
-          hostPasskeySupported: hostSupport.supported,
-          hostPasskeyReason: hostSupport.reason,
-          error: 'WebUI auth file permissions must restrict access to owner (0600).',
-        };
+    if (requirePrivateState) {
+      if (process.platform === 'win32') {
+        try {
+          assertPrivateFile(filePath);
+        } catch (err) {
+          return {
+            ...defaultAuthRecord(hostSupport),
+            requirePasskey: true,
+            hardwarePasskeyEnforced: Boolean(hostSupport.supported),
+            hostPasskeySupported: hostSupport.supported,
+            hostPasskeyReason: hostSupport.reason,
+            error: err?.message || 'WebUI auth file ACL verification failed.',
+          };
+        }
+      } else {
+        if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+          return {
+            ...defaultAuthRecord(hostSupport),
+            requirePasskey: true,
+            hardwarePasskeyEnforced: Boolean(hostSupport.supported),
+            hostPasskeySupported: hostSupport.supported,
+            hostPasskeyReason: hostSupport.reason,
+            error: 'WebUI auth file has an untrusted owner.',
+          };
+        }
+        if ((stat.mode & 0o077) !== 0) {
+          return {
+            ...defaultAuthRecord(hostSupport),
+            requirePasskey: true,
+            hardwarePasskeyEnforced: Boolean(hostSupport.supported),
+            hostPasskeySupported: hostSupport.supported,
+            hostPasskeyReason: hostSupport.reason,
+            error: 'WebUI auth file permissions must restrict access to owner (0600).',
+          };
+        }
       }
     }
     rawText = fs.readFileSync(fd, 'utf8');
@@ -450,7 +467,7 @@ export function issueSetupTicketSync(
   stateDir,
   { workspaceRoots, requirePrivateState = true, ttlMs = 300000, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   if (current.error) throw new Error(current.error);
   const token = `AD-${crypto.randomBytes(12).toString('base64url')}`;
   const expiresAt = Date.now() + ttlMs;
@@ -473,7 +490,7 @@ export function setStrongPasswordSync(
   stateDir,
   { password, setupToken, allowBypassTicket = false, workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (current.hostPasskeySupported || current.hardwarePasskeyEnforced || current.requirePasskey || current.passkeys.length > 0) {
     throw new Error('This machine enforces PassKey authentication; password authentication cannot be used.');
@@ -496,14 +513,14 @@ export function setStrongPasswordSync(
     authVersion: current.authVersion + 1,
   }, { workspaceRoots, requirePrivateState });
 
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function enrollPasskeySync(
   stateDir,
   { credential, label = 'Primary PassKey', workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (current.passkeys.some(pk => pk.id === credential.credentialId)) {
     throw new Error('This PassKey is already enrolled.');
@@ -533,14 +550,14 @@ export function enrollPasskeySync(
     authVersion: current.authVersion + 1,
   }, { workspaceRoots, requirePrivateState });
 
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function updatePasskeySignCountSync(
   stateDir,
   { credentialId, newSignCount, workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   if (current.error) throw new Error(current.error);
   const existing = current.passkeys.find(pk => pk.id === credentialId);
   if (!existing) throw new Error('PassKey credential is no longer enrolled.');
@@ -565,7 +582,7 @@ export function markPasskeyRequiredSync(
   stateDir,
   { workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (!current.requirePasskey || !current.hardwarePasskeyEnforced) {
     saveAuthState(stateDir, {
@@ -578,7 +595,7 @@ export function markPasskeyRequiredSync(
       authVersion: current.authVersion + (current.requirePasskey ? 0 : 1),
     }, { workspaceRoots, requirePrivateState });
   }
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function setSessionPersistenceSync(
@@ -588,7 +605,7 @@ export function setSessionPersistenceSync(
   if (!SESSION_PERSISTENCE_MODES.has(sessionPersistence)) {
     throw new Error('sessionPersistence must be "tab" or "browser".');
   }
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   if (current.error) throw new Error(current.error);
   saveAuthState(stateDir, {
     requirePasskey: current.requirePasskey,
@@ -599,7 +616,7 @@ export function setSessionPersistenceSync(
     sessionPersistence,
     authVersion: current.authVersion + (sessionPersistence === 'tab' ? 1 : 0),
   }, { workspaceRoots, requirePrivateState });
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function deletePasskeySync(
@@ -609,7 +626,7 @@ export function deletePasskeySync(
   if (typeof credentialId !== 'string' || !credentialId) {
     throw new Error('PassKey credentialId is required.');
   }
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (!current.passkeys.some(pk => pk.id === credentialId)) {
     throw new Error('PassKey credential not found.');
@@ -627,14 +644,14 @@ export function deletePasskeySync(
     sessionPersistence: current.sessionPersistence,
     authVersion: current.authVersion + 1,
   }, { workspaceRoots, requirePrivateState });
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function switchToStrongPasswordSync(
   stateDir,
   { password, workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
-  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true });
+  const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (!current.requirePasskey && current.passkeys.length === 0) {
     throw new Error('WebUI is already using strong password authentication; use password reset instead.');
@@ -655,7 +672,7 @@ export function switchToStrongPasswordSync(
     sessionPersistence: current.sessionPersistence,
     authVersion: current.authVersion + 1,
   }, { workspaceRoots, requirePrivateState });
-  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  return readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
 }
 
 export function resetWebUiAuthSync(
@@ -667,7 +684,7 @@ export function resetWebUiAuthSync(
     : passkeyDetector();
   const token = issueTicket ? `AD-${crypto.randomBytes(12).toString('base64url')}` : null;
   const expiresAt = Date.now() + 300000;
-  const existing = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
+  const existing = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
   const nextVersion = (existing.authVersion || 1) + 1;
 
   saveAuthState(stateDir, {

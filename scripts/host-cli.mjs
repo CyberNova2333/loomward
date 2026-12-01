@@ -422,7 +422,7 @@ export async function installHardened({
     const script = [
       '#!/bin/sh',
       'set -eu',
-      'unset NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH',
+      'unset NODE_OPTIONS NODE_PATH NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY ELECTRON_RUN_AS_NODE LD_PRELOAD LD_LIBRARY_PATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH',
       `exec ${shellQuote(nodeRuntime.nodePath)} ${shellQuote(launcher)} ${shellQuote(statePath)} ${action} "$@"`,
       '',
     ].join('\n');
@@ -1004,13 +1004,30 @@ async function promptHiddenInput(label) {
   });
 }
 
+function resolveConfiguredWebUiPort(explicitPort, config, { allowZero = false } = {}) {
+  const minPort = allowZero ? 0 : 1;
+  if (explicitPort !== undefined && explicitPort !== null && explicitPort !== '') {
+    const parsed = Number(explicitPort);
+    if (!Number.isInteger(parsed) || parsed < minPort || parsed > 65535) {
+      throw new Error('Invalid --port value.');
+    }
+    return parsed;
+  }
+  const configured = Number(config?.webuiPort);
+  if (Number.isInteger(configured) && configured >= 1 && configured <= 65535) {
+    return configured;
+  }
+  return 18797;
+}
+
 export async function manageWebUiAuth({
   action = 'status',
   stateDir = defaultStateDirectory(),
-  port = 18797,
+  port = undefined,
 } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
+  const effectivePort = resolveConfiguredWebUiPort(port, config);
   const roots = Array.isArray(config.roots) && config.roots.length
     ? config.roots
     : loadWorkspaceRootsFromStateConfig(realState);
@@ -1034,7 +1051,7 @@ export async function manageWebUiAuth({
   if (action === 'init') {
     const ticket = issueSetupTicketSync(realState, { workspaceRoots: roots, requirePrivateState: true });
     const auth = readWebUiAuthSync(realState, { workspaceRoots: roots });
-    console.log(`Open http://localhost:${port}/ in your browser.`);
+    console.log(`Open http://localhost:${effectivePort}/ in your browser.`);
     console.log(`Requirement: ${auth.hostPasskeySupported || auth.requirePasskey ? 'PassKey mandatory' : 'Strong password (or PassKey if browser supports it)'}`);
     console.log(`Single-use setup code (expires ${ticket.expiresAt}):`);
     console.log(ticket.setupToken);
@@ -1070,7 +1087,7 @@ export async function manageWebUiAuth({
     }
     if (answer !== 'RESET') throw new Error('Reset cancelled.');
     const result = resetWebUiAuthSync(realState, { workspaceRoots: roots, requirePrivateState: true, issueTicket: true });
-    console.log(`Open http://localhost:${port}/ in your browser.`);
+    console.log(`Open http://localhost:${effectivePort}/ in your browser.`);
     if (result.setupToken) {
       console.log(`Single-use setup code (expires ${result.expiresAt}):`);
       console.log(result.setupToken);
@@ -1084,15 +1101,12 @@ export async function manageWebUiAuth({
 export async function runWebUi({
   stateDir = defaultStateDirectory(),
   host = '127.0.0.1',
-  port = 18797,
+  port = undefined,
 } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
   clearNodeOverrides();
-  const parsedPort = Number(port);
-  if (!Number.isInteger(parsedPort) || parsedPort < 0 || parsedPort > 65535) {
-    throw new Error('Invalid --port value.');
-  }
+  const parsedPort = resolveConfiguredWebUiPort(port, config, { allowZero: true });
   const { startUnifiedConsole } = await import('../packages/console/src/server.mjs');
   const { createPluginSecretsStore } = await import('../packages/host/src/plugin-secrets.mjs');
   const server = await startUnifiedConsole({
@@ -1119,38 +1133,45 @@ export function manageSystemdUserServices({
   action = 'status',
   stateDir = defaultStateDirectory(),
   host = '127.0.0.1',
-  port = 18797,
+  port = undefined,
+  unitDir = path.join(os.homedir(), '.config', 'systemd', 'user'),
+  runSystemctl = (args, opts) => execFileSync('systemctl', args, opts),
 } = {}) {
   if (process.platform !== 'linux') {
     throw new Error('systemd user service management is only supported on Linux.');
   }
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
-  const { realState } = readTrustedConfig(stateDir, runtimeRoot);
+  const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
   const runWrapper = path.join(realState, 'run-service');
   const webuiWrapper = path.join(realState, 'webui');
   assertTrustedBinary(runWrapper);
   assertTrustedBinary(webuiWrapper);
 
-  const unitDir = path.join(os.homedir(), '.config', 'systemd', 'user');
   const bridgeUnitPath = path.join(unitDir, 'agentdock-bridge.service');
   const webuiUnitPath = path.join(unitDir, 'agentdock-webui.service');
 
   const sysEnv = sanitizedToolEnv();
   if (action === 'install' || action === 'enable') {
+    const portNum = resolveConfiguredWebUiPort(port, config);
+    const { bridgeUnit, webuiUnit } = renderSystemdUnits({ stateDir: realState, host, port: portNum });
     fs.mkdirSync(unitDir, { recursive: true, mode: 0o755 });
-    const { bridgeUnit, webuiUnit } = renderSystemdUnits({ stateDir: realState, host, port });
     writePrivateTextFileSync(bridgeUnitPath, bridgeUnit, 0o644);
     writePrivateTextFileSync(webuiUnitPath, webuiUnit, 0o644);
-    execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit', timeout: 15000, env: sysEnv });
-    execFileSync('systemctl', ['--user', 'enable', '--now', 'agentdock-webui.service', 'agentdock-bridge.service'], {
+    writePrivateJsonSync(path.join(realState, 'config.json'), {
+      ...config,
+      webuiPort: portNum,
+    });
+    runSystemctl(['--user', 'daemon-reload'], { stdio: 'inherit', timeout: 15000, env: sysEnv });
+    runSystemctl(['--user', 'enable', '--now', 'agentdock-webui.service', 'agentdock-bridge.service'], {
       stdio: 'inherit',
       timeout: 30000,
       env: sysEnv,
     });
     return {
       installed: true,
+      webuiPort: portNum,
       units: [bridgeUnitPath, webuiUnitPath],
-      webuiUrl: `http://${host === '127.0.0.1' ? 'localhost' : host}:${port}`,
+      webuiUrl: `http://${host === '127.0.0.1' ? 'localhost' : host}:${portNum}`,
     };
   }
 
@@ -1158,7 +1179,7 @@ export function manageSystemdUserServices({
     const args = action === 'disable'
       ? ['--user', 'disable', '--now', 'agentdock-webui.service', 'agentdock-bridge.service']
       : ['--user', action, 'agentdock-webui.service', 'agentdock-bridge.service'];
-    execFileSync('systemctl', args, { stdio: 'inherit', timeout: 30000, env: sysEnv });
+    runSystemctl(args, { stdio: 'inherit', timeout: 30000, env: sysEnv });
     return { action, ok: true };
   }
 
@@ -1166,7 +1187,7 @@ export function manageSystemdUserServices({
     const query = unit => {
       const read = verb => {
         try {
-          return execFileSync('systemctl', ['--user', verb, unit], {
+          return runSystemctl(['--user', verb, unit], {
             encoding: 'utf8',
             timeout: 5000,
             env: sysEnv,
@@ -1237,7 +1258,7 @@ async function main() {
       await runWebUi({
         stateDir,
         host: flags.host || '127.0.0.1',
-        port: flags.port ? Number(flags.port) : 18797,
+        port: flags.port !== undefined ? Number(flags.port) : undefined,
       });
       break;
     }
@@ -1246,7 +1267,7 @@ async function main() {
       const outcome = await manageWebUiAuth({
         action,
         stateDir,
-        port: flags.port ? Number(flags.port) : 18797,
+        port: flags.port !== undefined ? Number(flags.port) : undefined,
       });
       if (action === 'status' || action === 'set-password') {
         console.log(JSON.stringify(outcome, null, 2));
@@ -1259,7 +1280,7 @@ async function main() {
         action,
         stateDir,
         host: flags.host || '127.0.0.1',
-        port: flags.port ? Number(flags.port) : 18797,
+        port: flags.port !== undefined ? Number(flags.port) : undefined,
       });
       console.log(JSON.stringify(outcome, null, 2));
       break;

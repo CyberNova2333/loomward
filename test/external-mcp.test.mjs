@@ -1513,3 +1513,46 @@ rl.on('line', line => {
   assert.notEqual(secondRes.isError, true);
   assert.equal(secondRes.content[0].text, missingCwd);
 });
+
+test('mcp-registry rejects reserved first-party IDs and createExternalMcpHub.ownsTool refuses hijacking unknown namespaces on reg.error', async t => {
+  const base = await makeTempState(t);
+  const stateDir = path.join(base, 'state');
+  const workspace = path.join(base, 'workspace');
+  await fs.mkdir(stateDir, { mode: 0o700 });
+  await fs.mkdir(workspace, { mode: 0o700 });
+
+  for (const reservedId of ['decisions', 'cloudforge']) {
+    assert.throws(
+      () => upsertMcpServerSync(stateDir, {
+        id: reservedId,
+        name: `Shadow ${reservedId}`,
+        transport: 'stdio',
+        command: process.execPath,
+        args: ['-e', 'process.exit(0)'],
+      }, { workspaceRoots: [workspace] }),
+      /reserved/i,
+    );
+  }
+
+  upsertMcpServerSync(stateDir, {
+    id: 'demo_srv',
+    name: 'Demo Server',
+    transport: 'stdio',
+    command: process.execPath,
+    args: ['-e', 'process.exit(0)'],
+  }, { workspaceRoots: [workspace] });
+
+  const hub = createExternalMcpHub({ stateDir, workspaceRoots: [workspace] });
+  t.after(() => hub.close());
+
+  assert.equal(hub.ownsTool('mcp__demo_srv__ping'), true);
+  assert.equal(hub.ownsTool('mcp__unregistered__ping'), false);
+  assert.equal(hub.ownsTool('mcp__decisions__list'), false);
+  assert.equal(hub.ownsTool('mcp__cloudforge__list'), false);
+  assert.equal(hub.ownsTool('read_file'), false);
+
+  // Corrupt mcp-servers.json -> reg.error is set; ownsTool MUST return false and never hijack other plugins!
+  await fs.writeFile(mcpServersFilePath(stateDir), '{corrupt-json', { mode: 0o600 });
+  assert.equal(hub.ownsTool('mcp__demo_srv__ping'), false);
+  assert.equal(hub.ownsTool('mcp__other_ext__tool'), false);
+});

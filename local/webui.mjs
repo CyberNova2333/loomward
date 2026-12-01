@@ -98,10 +98,9 @@ function parseCookieHeader(header = '') {
   return map;
 }
 
-function validateStateDir(stateDir, requirePrivateState) {
+function validateStateDir(stateDir, requirePrivateState = true) {
   const resolved = path.resolve(stateDir);
-  if (!requirePrivateState) return resolved;
-  if (process.platform !== 'win32') return assertPrivateState(resolved);
+  if (requirePrivateState) return assertPrivateState(resolved);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('Private state must be an ordinary non-linked directory.');
@@ -111,8 +110,8 @@ function validateStateDir(stateDir, requirePrivateState) {
 
 const MAX_TRUSTED_JSON_BYTES = 2 * 1024 * 1024;
 
-function readTrustedJsonFile(filePath, requirePrivateState) {
-  if (requirePrivateState && process.platform !== 'win32') {
+function readTrustedJsonFile(filePath, requirePrivateState = true) {
+  if (requirePrivateState) {
     assertPrivateFile(filePath);
   }
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
@@ -491,7 +490,6 @@ function collectTelemetryAndEvents(stateDir, pendingApprovals) {
         mcp_server_deleted: { tone: 'info', label: 'MCP 移除' },
         plugin_secret_saved: { tone: 'ok', label: '写入插件密钥' },
         plugin_secret_deleted: { tone: 'warn', label: '删除插件密钥' },
-        injection_alert_store_failed: { tone: 'err', label: '注入告警记录写入失败' },
         fencing_policy_saved: { tone: 'ok', label: '更新围栏策略' },
         fencing_dry_run: { tone: 'info', label: '围栏离线测试' },
         fencing_cache_refreshed: { tone: 'info', label: '刷新防泄漏缓存' },
@@ -810,9 +808,9 @@ export async function collectStatusSnapshot({
   const workspaceRoots = loadWorkspaceRootsFromStateConfig(stateDir);
   assertConfigOutsideWorkspace(configPath, workspaceRoots);
   const configAllowExec = config?.allowExec === true;
-  const capabilities = readCapabilitiesSync(stateDir, { configAllowExec, workspaceRoots });
-  const authRecord = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector });
-  const mcpServers = publicMcpRegistrySnapshot(stateDir, { workspaceRoots, blockedOrigins });
+  const capabilities = readCapabilitiesSync(stateDir, { configAllowExec, workspaceRoots, requirePrivateState });
+  const authRecord = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, requirePrivateState });
+  const mcpServers = publicMcpRegistrySnapshot(stateDir, { workspaceRoots, blockedOrigins, requirePrivateState });
 
   const supervisorSource = config?.sourceRoot
     ? path.join(path.resolve(config.sourceRoot), 'scripts', 'host-cli.mjs')
@@ -1209,7 +1207,7 @@ export async function startWebUiServer({
 
   function loadCurrentAuthRecord() {
     const roots = loadCurrentWorkspaceRoots();
-    return readWebUiAuthSync(resolvedState, { workspaceRoots: roots, passkeyDetector });
+    return readWebUiAuthSync(resolvedState, { workspaceRoots: roots, passkeyDetector, requirePrivateState });
   }
 
   function pruneSessions(now = Date.now()) {
@@ -2432,6 +2430,7 @@ export async function startWebUiServer({
         const mcpServers = publicMcpRegistrySnapshot(resolvedState, {
           workspaceRoots: roots,
           blockedOrigins: currentBlockedOrigins(),
+          requirePrivateState,
         });
         return sendJson(res, 200, { ok: true, mcpServers });
       }
@@ -2602,7 +2601,7 @@ export async function startWebUiServer({
         const { body } = parsed;
         const roots = loadCurrentWorkspaceRoots();
         const blockedOrigins = currentBlockedOrigins();
-        const reg = readMcpServersSync(resolvedState, { workspaceRoots: roots, blockedOrigins });
+        const reg = readMcpServersSync(resolvedState, { workspaceRoots: roots, blockedOrigins, requirePrivateState });
         if (reg.error) return sendJson(res, 400, { error: reg.error });
         const target = reg.servers.find(s => s.id === body?.id);
         if (!target) return sendJson(res, 404, { error: 'MCP server not found.' });

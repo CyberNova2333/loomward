@@ -633,3 +633,83 @@ test('Round 8 host-safety hardening: sanitizedToolEnv strips NODE_USE_ENV_PROXY 
     /workspace/i,
   );
 });
+
+test('host-cli POSIX wrappers unset NODE_USE_ENV_PROXY/ELECTRON_RUN_AS_NODE and service install persists webuiPort to config.json', { skip: !posix }, async t => {
+  const { pathToFileURL } = await import('node:url');
+  const base = await homeFixture(t);
+  const state = path.join(base, 'state');
+  const workspace = path.join(base, 'workspace');
+  const toolchain = path.join(base, 'toolchains');
+  const unitDir = path.join(base, 'systemd-units');
+  await fs.mkdir(workspace, { mode: 0o700 });
+  await fs.mkdir(toolchain, { mode: 0o700 });
+  await fs.mkdir(unitDir, { mode: 0o700 });
+
+  const fakeDocker = path.join(base, 'fake-docker');
+  await fs.writeFile(fakeDocker, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+  const fakeNode = path.join(toolchain, 'node');
+  await fs.copyFile(process.execPath, fakeNode);
+  await fs.chmod(fakeNode, 0o755);
+  const fakeNodeSha = sha256FileSync(fakeNode);
+  const fakeImage = `sha256:${'d'.repeat(64)}`;
+
+  setupHost({ stateDir: state, roots: [workspace], origin: 'https://bridge.example.test', secretBackend: 'file' });
+  const installed = await installHardened({
+    stateDir: state,
+    workspace,
+    image: 'agentdock-dev:2026-10-28',
+    docker: fakeDocker,
+    context: 'default',
+    skipDependencyInstall: true,
+    nodeRuntimeProvider: async () => ({
+      nodePath: fakeNode,
+      nodeRoot: toolchain,
+      nodeSha256: fakeNodeSha,
+      version: '24.22.1',
+    }),
+    dockerInspector: () => ({ endpoint: 'unix:///var/run/docker.sock', imageId: fakeImage }),
+  });
+
+  const startWrapper = await fs.readFile(path.join(state, 'start'), 'utf8');
+  assert.match(startWrapper, /\bNODE_USE_ENV_PROXY\b/);
+  assert.match(startWrapper, /\bELECTRON_RUN_AS_NODE\b/);
+
+  if (process.platform === 'linux') {
+    await fs.symlink(path.resolve(import.meta.dirname, '..', 'node_modules'), path.join(installed.runtime, 'node_modules'));
+    const { manageSystemdUserServices } = await import(pathToFileURL(path.join(installed.runtime, 'scripts', 'host-cli.mjs')).href);
+    const systemctlCalls = [];
+    const res = manageSystemdUserServices({
+      action: 'install',
+      stateDir: state,
+      host: '127.0.0.1',
+      port: 19876,
+      unitDir,
+      runSystemctl: args => {
+        systemctlCalls.push(args);
+        return '';
+      },
+    });
+    assert.equal(res.installed, true);
+    assert.equal(res.webuiPort, 19876);
+    assert.equal(systemctlCalls.length, 2);
+    const savedConfig = JSON.parse(await fs.readFile(path.join(state, 'config.json'), 'utf8'));
+    assert.equal(savedConfig.webuiPort, 19876);
+
+    // Round 2: invoking service enable/install without --port preserves custom persisted config.webuiPort.
+    const resPreserve = manageSystemdUserServices({
+      action: 'enable',
+      stateDir: state,
+      host: '127.0.0.1',
+      unitDir,
+      runSystemctl: args => {
+        systemctlCalls.push(args);
+        return '';
+      },
+    });
+    assert.equal(resPreserve.webuiPort, 19876);
+    const preservedConfig = JSON.parse(await fs.readFile(path.join(state, 'config.json'), 'utf8'));
+    assert.equal(preservedConfig.webuiPort, 19876);
+    const webuiUnit = await fs.readFile(path.join(unitDir, 'agentdock-webui.service'), 'utf8');
+    assert.match(webuiUnit, /--port 19876/);
+  }
+});

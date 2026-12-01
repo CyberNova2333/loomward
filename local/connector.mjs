@@ -284,6 +284,7 @@ export class BridgeConnector extends ConnectorReporter {
           }
           this.status(receivedPong && Date.now() - lastPong <= 65000);
         }, 20000);
+        beat.unref?.();
       });
       socket.on('unexpected-response', (request, response) => {
         this.record('socket_unexpected_response', { status: Number(response?.statusCode) || 0 });
@@ -352,6 +353,7 @@ export class BridgeConnector extends ConnectorReporter {
         }
         const controller = new AbortController();
         const deadline = setTimeout(() => controller.abort(), Math.max(1, message.deadline - Date.now()));
+        deadline.unref?.();
         this.inflight.set(message.id, { controller, socket, stopping, clientId: authorized.authorization.clientId });
         try {
           const persistent = requiresApproval(authorized.body);
@@ -437,6 +439,7 @@ export class BridgeConnector extends ConnectorReporter {
     this.retries += 1;
     const delay = Math.min(30000, 1000 * 2 ** Math.min(this.retries - 1, 5)) + Math.floor(Math.random() * 500);
     this.timer = setTimeout(() => this.connect(), delay);
+    this.timer.unref?.();
   }
 
   async stop() {
@@ -446,6 +449,7 @@ export class BridgeConnector extends ConnectorReporter {
     const socket = this.socket;
     if (socket && socket.readyState !== WebSocket.CLOSED) await new Promise(resolve => {
       const timer = setTimeout(() => { socket.terminate(); resolve(); }, 1500);
+      timer.unref?.();
       socket.once('close', () => { clearTimeout(timer); resolve(); });
       if (socket.readyState === WebSocket.OPEN) socket.close(1000, 'Local connector stopped');
       else socket.terminate();

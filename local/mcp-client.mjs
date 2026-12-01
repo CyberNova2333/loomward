@@ -12,6 +12,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { execFile, spawn } from 'node:child_process';
 import {
   MAX_CACHED_TOOLS_PER_SERVER,
+  RESERVED_FIRST_PARTY_SERVERS,
   assertSafeMcpHttpUrl,
   assertSafeStdioCwd,
   formatExternalToolName,
@@ -1077,7 +1078,7 @@ export async function probeMcpServer(serverConfig, { stateDir, blockedOrigins = 
   }
 }
 
-export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, blockedOrigins = [] } = {}) {
+export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, blockedOrigins = [], requirePrivateState = true } = {}) {
   const resolvedState = path.resolve(stateDir);
   const sessions = new Map(); // serverId -> { fingerprint, session, lastUsedAt, tools }
   const connecting = new Map(); // serverId -> { fingerprint, controller, waiters: Set<symbol>, promise }
@@ -1116,7 +1117,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     }
     if (sig !== cachedFileSig) {
       cachedFileSig = sig;
-      cachedRegistry = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins });
+      cachedRegistry = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins, requirePrivateState });
       // Evict pooled sessions, abort stale in-flight handshakes, and clear live tool caches.
       const validFpById = new Map();
       if (!cachedRegistry.error) {
@@ -1292,11 +1293,20 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     return liveToolsByServer.get(server.id) || server.cachedTools || [];
   }
 
+  function ownsTool(fullToolName) {
+    const parsed = parseExternalToolName(fullToolName);
+    if (!parsed || RESERVED_FIRST_PARTY_SERVERS.has(parsed.serverId)) return false;
+    const reg = loadRegistry();
+    if (reg.error) return false;
+    return reg.servers.some(s => s.id === parsed.serverId);
+  }
+
   function getConfiguredToolScopes() {
     const reg = loadRegistry();
     const map = new Map();
     if (reg.error) return map;
     for (const server of reg.servers) {
+      if (RESERVED_FIRST_PARTY_SERVERS.has(server.id)) continue;
       for (const tool of getServerTools(server)) {
         map.set(formatExternalToolName(server.id, tool.name), [...EXTERNAL_TOOL_SCOPES]);
       }
@@ -1308,6 +1318,9 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     const parsed = parseExternalToolName(fullToolName);
     if (!parsed) {
       return { enabled: false, capability: 'external_mcp', reason: 'Invalid external MCP tool identifier.' };
+    }
+    if (RESERVED_FIRST_PARTY_SERVERS.has(parsed.serverId)) {
+      return { enabled: false, capability: 'external_mcp', reason: 'Tool belongs to a reserved first-party LoomWard plugin namespace.' };
     }
     const reg = loadRegistry();
     if (reg.error) {
@@ -1336,7 +1349,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     const results = [];
     let aggregateBytes = 0;
     for (const server of reg.servers) {
-      if (!server.enabled) continue;
+      if (!server.enabled || RESERVED_FIRST_PARTY_SERVERS.has(server.id)) continue;
       const serverTools = getServerTools(server);
       const disabledSet = new Set(server.disabledTools || []);
       for (const tool of serverTools) {
@@ -1488,6 +1501,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
   }
 
   return {
+    ownsTool,
     getConfiguredToolScopes,
     checkToolEnabled,
     listTools,

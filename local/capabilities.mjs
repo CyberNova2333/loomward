@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { assertPrivateState } from './host-safety.mjs';
+import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
 import { beneath } from './file-safety.mjs';
 
 export const CAPABILITIES_FILE = 'capabilities.json';
@@ -151,7 +151,7 @@ export function assertConfigOutsideWorkspace(targetPath, workspaceRoots = []) {
   return realTarget;
 }
 
-export function readCapabilitiesSync(stateDir, { configAllowExec = true, workspaceRoots } = {}) {
+export function readCapabilitiesSync(stateDir, { configAllowExec = true, workspaceRoots, requirePrivateState = true } = {}) {
   const execCeiling = configAllowExec === true;
   if (!stateDir || typeof stateDir !== 'string') {
     return defaultCapabilities(execCeiling);
@@ -181,12 +181,20 @@ export function readCapabilitiesSync(stateDir, { configAllowExec = true, workspa
     if (stat.size > 65536) {
       return failClosedCapabilities('Capability policy file exceeds maximum allowed size.');
     }
-    if (process.platform !== 'win32') {
-      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-        return failClosedCapabilities('Capability policy file has an untrusted owner.');
-      }
-      if ((stat.mode & 0o077) !== 0) {
-        return failClosedCapabilities('Capability policy permissions must be restricted to the owner (0600).');
+    if (requirePrivateState) {
+      if (process.platform === 'win32') {
+        try {
+          assertPrivateFile(filePath);
+        } catch (err) {
+          return failClosedCapabilities(err?.message || 'Capability policy permissions verification failed.');
+        }
+      } else {
+        if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+          return failClosedCapabilities('Capability policy file has an untrusted owner.');
+        }
+        if ((stat.mode & 0o077) !== 0) {
+          return failClosedCapabilities('Capability policy permissions must be restricted to the owner (0600).');
+        }
       }
     }
     rawText = fs.readFileSync(fd, 'utf8');
@@ -228,8 +236,7 @@ export function readCapabilitiesSync(stateDir, { configAllowExec = true, workspa
 
 function assertWritableStateDir(stateDir, requirePrivateState) {
   const resolved = path.resolve(stateDir);
-  if (!requirePrivateState) return resolved;
-  if (process.platform !== 'win32') return assertPrivateState(resolved);
+  if (requirePrivateState) return assertPrivateState(resolved);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error('Private state must be an ordinary non-linked directory.');
@@ -246,7 +253,7 @@ export function writeCapabilitiesSync(
   const roots = workspaceRoots ?? loadWorkspaceRootsFromStateConfig(resolvedState);
   const target = capabilityFilePath(resolvedState);
   assertConfigOutsideWorkspace(target, roots);
-  const current = readCapabilitiesSync(resolvedState, { configAllowExec, workspaceRoots: roots });
+  const current = readCapabilitiesSync(resolvedState, { configAllowExec, workspaceRoots: roots, requirePrivateState });
   const execCeiling = configAllowExec === true;
   const base = current.error
     ? { fileRead: false, fileWrite: false, allowExec: false, tools: {} }

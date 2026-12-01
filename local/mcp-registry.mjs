@@ -11,8 +11,11 @@ import {
   resolveRealPathAllowMissingLeaf,
 } from './capabilities.mjs';
 import { beneath } from './file-safety.mjs';
-import { assertPrivateState } from './host-safety.mjs';
+import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
 import { EXTERNAL_TOOL_NAME } from './request-policy.mjs';
+import { RESERVED_FIRST_PARTY_SERVERS } from '../packages/shared/src/index.mjs';
+
+export { RESERVED_FIRST_PARTY_SERVERS };
 
 export const MCP_SERVERS_FILE = 'mcp-servers.json';
 export const MAX_MCP_SERVERS = 32;
@@ -307,6 +310,9 @@ export function isBlockedIpAddress(rawIp, { allowLoopback127 = false } = {}) {
     if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
     if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
     if (h[0] === 0x0100 && isZero(1, 4)) return true; // 100::/64 discard-only
+    if (h[0] === 0x2001 && h[1] === 0x0000) return true; // 2001::/32 Teredo (RFC 4380)
+    if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0x0000) return true; // 2001:2::/48 benchmarking (RFC 5180)
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // 2001:db8::/32 documentation (RFC 3849)
     // IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96), IPv4-compatible (::/96)
     if (isZero(0, 5) && h[5] === 0xffff) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
     if (isZero(0, 4) && h[4] === 0xffff && h[5] === 0) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
@@ -626,6 +632,9 @@ function validateServerEntry(
   if (!SERVER_ID_RE.test(id)) {
     throw new Error('Server ID must start with a-z/0-9, end with a-z/0-9/-, contain no "__", and be <= 32 chars.');
   }
+  if (RESERVED_FIRST_PARTY_SERVERS.has(id)) {
+    throw new Error(`Server ID "${id}" is reserved for a first-party LoomWard plugin.`);
+  }
   const rawName = raw.name === undefined ? id : raw.name;
   if (typeof rawName !== 'string') throw new Error('name must be a string.');
   const name = assertCleanString(rawName.trim(), 'name', { maxLength: 80 });
@@ -793,7 +802,7 @@ function writePrivateMcpJsonSync(filePath, data) {
 
 function assertWritableStateDir(stateDir, requirePrivateState) {
   const resolved = path.resolve(stateDir);
-  if (requirePrivateState && process.platform !== 'win32') {
+  if (requirePrivateState) {
     return assertPrivateState(resolved);
   }
   const st = fs.lstatSync(resolved);
@@ -803,7 +812,7 @@ function assertWritableStateDir(stateDir, requirePrivateState) {
   return resolved;
 }
 
-export function readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins = [] } = {}) {
+export function readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins = [], requirePrivateState = true } = {}) {
   const resolvedState = path.resolve(stateDir);
   const filePath = mcpServersFilePath(resolvedState);
 
@@ -843,12 +852,20 @@ export function readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins = 
     if (stat.size > MAX_MCP_FILE_BYTES) {
       return { exists: true, servers: [], updatedAt: null, error: 'MCP server configuration exceeds maximum size.' };
     }
-    if (process.platform !== 'win32') {
-      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-        return { exists: true, servers: [], updatedAt: null, error: 'MCP server configuration has an untrusted owner.' };
-      }
-      if ((stat.mode & 0o077) !== 0) {
-        return { exists: true, servers: [], updatedAt: null, error: 'MCP server configuration permissions must be 0600.' };
+    if (requirePrivateState) {
+      if (process.platform === 'win32') {
+        try {
+          assertPrivateFile(filePath);
+        } catch (err) {
+          return { exists: true, servers: [], updatedAt: null, error: err?.message || 'MCP server configuration ACL verification failed.' };
+        }
+      } else {
+        if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+          return { exists: true, servers: [], updatedAt: null, error: 'MCP server configuration has an untrusted owner.' };
+        }
+        if ((stat.mode & 0o077) !== 0) {
+          return { exists: true, servers: [], updatedAt: null, error: 'MCP server configuration permissions must be 0600.' };
+        }
       }
     }
     rawText = fs.readFileSync(fd, 'utf8');
@@ -911,7 +928,7 @@ export function upsertMcpServerSync(
   { workspaceRoots, requirePrivateState = true, blockedOrigins = [], replaceSecrets = false } = {},
 ) {
   const resolvedState = path.resolve(stateDir);
-  const current = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins });
+  const current = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins, requirePrivateState });
   if (current.error) throw new Error(current.error);
 
   const id = typeof serverInput?.id === 'string' ? serverInput.id.trim() : '';
@@ -945,7 +962,7 @@ export function upsertMcpServersSync(
     throw new Error('At least one MCP server configuration is required.');
   }
   const resolvedState = path.resolve(stateDir);
-  const current = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins });
+  const current = readMcpServersSync(resolvedState, { workspaceRoots, blockedOrigins, requirePrivateState });
   if (current.error) throw new Error(current.error);
 
   const nextServers = [...current.servers];
@@ -987,7 +1004,7 @@ export function deleteMcpServerSync(
   if (typeof serverId !== 'string' || !SERVER_ID_RE.test(serverId)) {
     throw new Error('Invalid MCP server ID.');
   }
-  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins });
+  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins, requirePrivateState });
   if (current.error) throw new Error(current.error);
   const nextServers = current.servers.filter(s => s.id !== serverId);
   if (nextServers.length === current.servers.length) {
@@ -1007,7 +1024,7 @@ export function toggleMcpServerSync(
   if (typeof id !== 'string' || !SERVER_ID_RE.test(id)) throw new Error('Invalid MCP server ID.');
   if (typeof enabled !== 'boolean') throw new Error('enabled must be a boolean.');
 
-  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins });
+  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins, requirePrivateState });
   if (current.error) throw new Error(current.error);
   const idx = current.servers.findIndex(s => s.id === id);
   if (idx === -1) throw new Error(`MCP server "${id}" not found.`);
@@ -1051,7 +1068,7 @@ export function saveMcpProbeResultSync(
   probeResult,
   { workspaceRoots, requirePrivateState = true, blockedOrigins = [], expectedFingerprint = null } = {},
 ) {
-  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins });
+  const current = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins, requirePrivateState });
   if (current.error) throw new Error(current.error);
   const idx = current.servers.findIndex(s => s.id === serverId);
   if (idx === -1) {
@@ -1185,8 +1202,8 @@ export function publicMcpServerSummary(server) {
   };
 }
 
-export function publicMcpRegistrySnapshot(stateDir, { workspaceRoots, blockedOrigins = [] } = {}) {
-  const registry = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins });
+export function publicMcpRegistrySnapshot(stateDir, { workspaceRoots, blockedOrigins = [], requirePrivateState = true } = {}) {
+  const registry = readMcpServersSync(stateDir, { workspaceRoots, blockedOrigins, requirePrivateState });
   const items = registry.servers.map(publicMcpServerSummary);
   return {
     exists: registry.exists,
