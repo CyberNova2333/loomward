@@ -79,6 +79,7 @@ export function createModelBridgeClient({
         signal,
         allowLoopbackHttp,
         allowPrivateNetwork,
+        blockedOrigins,
         dnsLookup,
       });
       if (!res.ok) {
@@ -115,6 +116,7 @@ export function createModelBridgeClient({
         signal,
         allowLoopbackHttp,
         allowPrivateNetwork,
+        blockedOrigins,
         dnsLookup,
       });
       if (!res.ok) {
@@ -161,6 +163,7 @@ export function createModelBridgeClient({
         signal,
         allowLoopbackHttp,
         allowPrivateNetwork,
+        blockedOrigins,
         dnsLookup,
       });
       if (!res.ok) {

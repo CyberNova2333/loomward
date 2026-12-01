@@ -10,7 +10,7 @@ import {
   assertSafeIntegrationOrigin,
   assertSafeTargetUrl,
   classifyIpLiteral,
-  isLoopbackHost,
+  isOriginBlocked,
   unsafeTargetUrlError,
 } from '@loomward/shared';
 
@@ -21,14 +21,27 @@ export {
   classifyIpLiteral,
 };
 
-function validateResolvedRecords(records, { allowLoopbackHttp = false, allowPrivateNetwork = false } = {}) {
+function validateResolvedRecords(
+  records,
+  {
+    allowLoopbackHttp = false,
+    allowPrivateNetwork = false,
+    isHttps = true,
+    blockedOrigins = [],
+    protocol = '',
+    port = '',
+  } = {},
+) {
   if (!Array.isArray(records) || records.length === 0) {
     throw unsafeTargetUrlError('DNS resolution returned no addresses.');
   }
+  const effectiveProto = protocol || (isHttps ? 'https:' : 'http:');
+  const hasBlockedOrigins = Array.isArray(blockedOrigins) && blockedOrigins.length > 0;
   const safe = [];
   for (const rec of records) {
     const addr = typeof rec?.address === 'string' ? rec.address.trim() : '';
-    const ver = net.isIP(addr.split('%')[0]);
+    const bare = addr.split('%')[0];
+    const ver = net.isIP(bare);
     if (!ver) {
       throw unsafeTargetUrlError('DNS resolution returned an invalid non-IP address.');
     }
@@ -42,6 +55,16 @@ function validateResolvedRecords(records, { allowLoopbackHttp = false, allowPriv
     if (cls === 'private' && !allowPrivateNetwork) {
       throw unsafeTargetUrlError('Resolved DNS address targets a private network IP.');
     }
+    if (!isHttps && cls === 'public') {
+      throw unsafeTargetUrlError('Plaintext http:// must not resolve to a public IP address.');
+    }
+    if (hasBlockedOrigins) {
+      const formattedHost = bare.includes(':') ? `[${bare}]` : bare;
+      const resolvedUrl = new URL(`${effectiveProto}//${formattedHost}${port ? `:${port}` : ''}`);
+      if (isOriginBlocked(resolvedUrl, blockedOrigins)) {
+        throw unsafeTargetUrlError('Resolved DNS address matches a blocked origin.');
+      }
+    }
     safe.push({ address: addr, family: rec.family || ver });
   }
   return safe;
@@ -49,13 +72,41 @@ function validateResolvedRecords(records, { allowLoopbackHttp = false, allowPriv
 
 export async function assertSafeResolvedHostname(
   urlStr,
-  { allowLoopbackHttp = false, allowPrivateNetwork = false, dnsLookup = dns.promises.lookup } = {},
+  {
+    allowLoopbackHttp = false,
+    allowPrivateNetwork = false,
+    blockedOrigins = [],
+    dnsLookup = dns.promises.lookup,
+  } = {},
 ) {
-  const { bareHost } = assertSafeTargetUrl(urlStr, { allowLoopbackHttp, allowPrivateNetwork });
-  if (net.isIP(bareHost) || isLoopbackHost(bareHost)) return;
+  const { parsed, bareHost, isHttps } = assertSafeTargetUrl(urlStr, {
+    allowLoopbackHttp,
+    allowPrivateNetwork,
+    blockedOrigins,
+  });
+  const directBare = bareHost.split('%')[0];
+  const directVer = net.isIP(directBare);
+  if (directVer) {
+    validateResolvedRecords([{ address: bareHost, family: directVer }], {
+      allowLoopbackHttp,
+      allowPrivateNetwork,
+      isHttps,
+      blockedOrigins,
+      protocol: parsed.protocol,
+      port: parsed.port,
+    });
+    return;
+  }
   if (typeof dnsLookup !== 'function') return;
   const records = await dnsLookup(bareHost, { all: true, verbatim: true });
-  validateResolvedRecords(records, { allowLoopbackHttp, allowPrivateNetwork });
+  validateResolvedRecords(records, {
+    allowLoopbackHttp,
+    allowPrivateNetwork,
+    isHttps,
+    blockedOrigins,
+    protocol: parsed.protocol,
+    port: parsed.port,
+  });
 }
 
 export async function readBoundedText(response, maxBytes = DEFAULT_MAX_RESPONSE_BYTES) {
@@ -101,6 +152,10 @@ export async function readBoundedText(response, maxBytes = DEFAULT_MAX_RESPONSE_
 function createPinnedSafeLookup({
   allowLoopbackHttp = false,
   allowPrivateNetwork = false,
+  isHttps = true,
+  blockedOrigins = [],
+  protocol = '',
+  port = '',
   dnsLookup = dns.promises.lookup,
 } = {}) {
   return (hostname, options, callback) => {
@@ -114,22 +169,37 @@ function createPinnedSafeLookup({
     } else if (!options || typeof options !== 'object') {
       opts = {};
     }
-    const bare = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    const bareRaw = String(hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+    const bare = bareRaw.split('%')[0];
     const wantAll = opts.all === true;
     const directVer = net.isIP(bare);
     if (directVer) {
-      const cls = classifyIpLiteral(bare);
-      if (cls === 'blocked' || (cls === 'loopback' && !allowLoopbackHttp && !allowPrivateNetwork) || (cls === 'private' && !allowPrivateNetwork)) {
-        cb(new Error('Target IP address is blocked by network boundary policy.'));
-        return;
+      try {
+        const safe = validateResolvedRecords([{ address: bareRaw, family: directVer }], {
+          allowLoopbackHttp,
+          allowPrivateNetwork,
+          isHttps,
+          blockedOrigins,
+          protocol,
+          port,
+        });
+        if (wantAll) cb(null, safe);
+        else cb(null, safe[0].address, safe[0].family);
+      } catch (err) {
+        cb(err);
       }
-      if (wantAll) cb(null, [{ address: bare, family: directVer }]);
-      else cb(null, bare, directVer);
       return;
     }
     Promise.resolve(dnsLookup(bare, { all: true, verbatim: true }))
       .then(records => {
-        const safe = validateResolvedRecords(records, { allowLoopbackHttp, allowPrivateNetwork });
+        const safe = validateResolvedRecords(records, {
+          allowLoopbackHttp,
+          allowPrivateNetwork,
+          isHttps,
+          blockedOrigins,
+          protocol,
+          port,
+        });
         if (wantAll) cb(null, safe);
         else cb(null, safe[0].address, safe[0].family);
       })
@@ -147,10 +217,15 @@ function sendPinnedNodeRequest(
     signal,
     allowLoopbackHttp = false,
     allowPrivateNetwork = false,
+    blockedOrigins = [],
     dnsLookup = dns.promises.lookup,
   },
 ) {
-  const { parsed, bareHost, isHttps } = assertSafeTargetUrl(url, { allowLoopbackHttp, allowPrivateNetwork });
+  const { parsed, bareHost, isHttps } = assertSafeTargetUrl(url, {
+    allowLoopbackHttp,
+    allowPrivateNetwork,
+    blockedOrigins,
+  });
   const reqMod = isHttps ? https : http;
   const payloadBuf = body === undefined || body === null
     ? null
@@ -210,9 +285,17 @@ function sendPinnedNodeRequest(
         method,
         headers: reqHeaders,
         agent: false,
-        lookup: createPinnedSafeLookup({ allowLoopbackHttp, allowPrivateNetwork, dnsLookup }),
+        lookup: createPinnedSafeLookup({
+          allowLoopbackHttp,
+          allowPrivateNetwork,
+          isHttps,
+          blockedOrigins,
+          protocol: parsed.protocol,
+          port: parsed.port,
+          dnsLookup,
+        }),
         ...(isHttps ? { minVersion: 'TLSv1.2' } : {}),
-        ...(isHttps && net.isIP(bareHost) === 0 ? { servername: bareHost } : {}),
+        ...(isHttps && net.isIP(bareHost.split('%')[0]) === 0 ? { servername: bareHost } : {}),
       },
       res => {
         const status = res.statusCode || 0;
@@ -285,6 +368,7 @@ export async function fetchBounded(
     signal = null,
     allowLoopbackHttp = false,
     allowPrivateNetwork = false,
+    blockedOrigins = [],
     dnsLookup = null,
   } = {},
 ) {
@@ -309,7 +393,7 @@ export async function fetchBounded(
   timer.unref?.();
   const startedAt = Date.now();
   try {
-    assertSafeTargetUrl(url, { allowLoopbackHttp, allowPrivateNetwork });
+    assertSafeTargetUrl(url, { allowLoopbackHttp, allowPrivateNetwork, blockedOrigins });
     if (fetchImpl === globalThis.fetch) {
       const effectiveDnsLookup = dnsLookup ?? dns.promises.lookup;
       const result = await sendPinnedNodeRequest(url, {
@@ -320,6 +404,7 @@ export async function fetchBounded(
         signal: controller.signal,
         allowLoopbackHttp,
         allowPrivateNetwork,
+        blockedOrigins,
         dnsLookup: effectiveDnsLookup,
       });
       return {
@@ -333,6 +418,7 @@ export async function fetchBounded(
         assertSafeResolvedHostname(url, {
           allowLoopbackHttp,
           allowPrivateNetwork,
+          blockedOrigins,
           dnsLookup,
         }),
         new Promise((_resolve, reject) => {

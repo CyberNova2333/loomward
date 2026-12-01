@@ -15,6 +15,7 @@
     "@loomward/shared": "workspace:*"
   },
   "scripts": {
-    "check": "node --check src/index.mjs && node --check src/contract.mjs && node --check src/network.mjs && node --check src/cloudforge.mjs && node --check src/modelbridge.mjs"
+    "check": "node --check src/index.mjs && node --check src/contract.mjs && node --check src/network.mjs && node --check src/cloudforge.mjs && node --check src/modelbridge.mjs",
+    "test": "node --test test/*.test.mjs"
   }
 }

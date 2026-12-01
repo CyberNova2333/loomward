@@ -23,6 +23,9 @@ const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SCHEMA_BYTES = 32 * 1024;
 const DEFAULT_CACHE_TTL_MS = 30_000;
 const PROBE_CACHE_TTL_MS = 5_000;
+const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26';
+const PROTOCOL_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SESSION_ID_RE = /^[\x21-\x7e]{1,256}$/;
 
 function base64Url(bytes) {
   return Buffer.from(bytes)
@@ -125,6 +128,8 @@ export function createCloudForgeClient({
   const resourceUrl = `${safeOrigin}/mcp`;
 
   let nextRpcId = 1;
+  let mcpSessionId = null;
+  let mcpProtocolVersion = DEFAULT_MCP_PROTOCOL_VERSION;
   let cachedTools = null;
   let cachedToolsAt = 0;
   let lastProbe = null;
@@ -161,6 +166,7 @@ export function createCloudForgeClient({
           signal,
           allowLoopbackHttp,
           allowPrivateNetwork,
+          blockedOrigins,
           dnsLookup,
         });
         if (!res.ok) {
@@ -247,6 +253,7 @@ export function createCloudForgeClient({
       signal,
       allowLoopbackHttp,
       allowPrivateNetwork,
+      blockedOrigins,
       dnsLookup,
     });
     if (!prmRes.ok) {
@@ -280,6 +287,7 @@ export function createCloudForgeClient({
         signal,
         allowLoopbackHttp,
         allowPrivateNetwork,
+        blockedOrigins,
         dnsLookup,
       });
       if (res.ok) {
@@ -391,6 +399,7 @@ export function createCloudForgeClient({
       signal,
       allowLoopbackHttp,
       allowPrivateNetwork,
+      blockedOrigins,
       dnsLookup,
     });
     if (!res.ok) {
@@ -429,6 +438,7 @@ export function createCloudForgeClient({
       signal,
       allowLoopbackHttp,
       allowPrivateNetwork,
+      blockedOrigins,
       dnsLookup,
     });
     if (!res.ok) {
@@ -440,9 +450,12 @@ export function createCloudForgeClient({
   async function mcpRequest(method, params = {}, { signal = null } = {}) {
     const token = await resolveToken();
     const id = nextRpcId++;
+    const sentSessionId = Boolean(mcpSessionId);
     const headers = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
+      'MCP-Protocol-Version': mcpProtocolVersion,
+      ...(mcpSessionId ? { 'Mcp-Session-Id': mcpSessionId } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
     const res = await fetchBounded(resourceUrl, {
@@ -455,8 +468,12 @@ export function createCloudForgeClient({
       signal,
       allowLoopbackHttp,
       allowPrivateNetwork,
+      blockedOrigins,
       dnsLookup,
     });
+    if (res.status === 404 && sentSessionId) {
+      mcpSessionId = null;
+    }
     if (res.status === 401) {
       const challenge = res.headers?.get?.('www-authenticate') || '';
       const err = new Error('CloudForge MCP requires OAuth 2.1 Bearer authentication.');
@@ -469,6 +486,26 @@ export function createCloudForgeClient({
       err.code = 'CLOUDFORGE_HTTP_ERROR';
       err.status = res.status;
       throw err;
+    }
+    const rawSession = res.headers?.get?.('mcp-session-id');
+    if (typeof rawSession === 'string' && rawSession.trim()) {
+      const trimmedSession = rawSession.trim();
+      if (!SESSION_ID_RE.test(trimmedSession)) {
+        const err = new Error('CloudForge MCP returned an invalid Mcp-Session-Id header.');
+        err.code = 'CLOUDFORGE_INVALID_SESSION';
+        throw err;
+      }
+      mcpSessionId = trimmedSession;
+    }
+    const rawProto = res.headers?.get?.('mcp-protocol-version');
+    if (typeof rawProto === 'string' && rawProto.trim()) {
+      const trimmedProto = rawProto.trim();
+      if (!PROTOCOL_VERSION_RE.test(trimmedProto)) {
+        const err = new Error('CloudForge MCP returned an invalid MCP-Protocol-Version header.');
+        err.code = 'CLOUDFORGE_INVALID_PROTOCOL';
+        throw err;
+      }
+      mcpProtocolVersion = trimmedProto;
     }
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
     let payload;
@@ -505,11 +542,15 @@ export function createCloudForgeClient({
   }
 
   async function initialize({ signal = null } = {}) {
-    return mcpRequest('initialize', {
-      protocolVersion: '2025-03-26',
+    const result = await mcpRequest('initialize', {
+      protocolVersion: mcpProtocolVersion,
       capabilities: {},
       clientInfo,
     }, { signal });
+    if (typeof result?.protocolVersion === 'string' && PROTOCOL_VERSION_RE.test(result.protocolVersion.trim())) {
+      mcpProtocolVersion = result.protocolVersion.trim();
+    }
+    return result;
   }
 
   async function listTools({ refresh = false, signal = null } = {}) {

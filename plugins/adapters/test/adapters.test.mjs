@@ -674,3 +674,238 @@ test('Round 8 adapter network hardening: blocks dot-only hosts, enforces allowLo
   assert.equal(res2.status, 200);
   assert.equal(capturedHeaders['x-from-tuple'], 'beta-val');
 });
+
+test('Wave B adapters network: blocks plaintext http->public IP downgrade, propagates blockedOrigins to DNS/pinned lookup, and never skips loopback checks', async t => {
+  const { assertSafeResolvedHostname, fetchBounded } = await import('../src/network.mjs');
+
+  // 1. Plaintext http:// with allowPrivateNetwork: true MUST NOT resolve to a public IP (prevents cleartext Bearer leak).
+  await assert.rejects(
+    () => assertSafeResolvedHostname('http://internal.example.test/v1/models', {
+      allowPrivateNetwork: true,
+      dnsLookup: async () => [{ address: '1.1.1.1', family: 4 }],
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+  await assert.rejects(
+    () => fetchBounded('http://internal.example.test/v1/models', {
+      allowPrivateNetwork: true,
+      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+  // Private IP over http:// with allowPrivateNetwork: true IS permitted by assertSafeResolvedHostname.
+  await assertSafeResolvedHostname('http://internal.example.test/v1/models', {
+    allowPrivateNetwork: true,
+    dnsLookup: async () => [{ address: '10.10.0.5', family: 4 }],
+  });
+
+  // 2. blockedOrigins propagates through fetchBounded -> assertSafeTargetUrl -> pinned lookup & DNS validation, including loopback equivalents.
+  const blocked = ['http://127.0.0.1:18797'];
+  for (const loopbackAlias of [
+    'http://127.0.0.1:18797/api/status',
+    'http://127.0.0.2:18797/api/status',
+    'http://[::1]:18797/api/status',
+    'http://[::ffff:127.0.0.1]:18797/api/status',
+    'http://localhost:18797/api/status',
+  ]) {
+    await assert.rejects(
+      () => fetchBounded(loopbackAlias, { allowLoopbackHttp: true, blockedOrigins: blocked }),
+      err => err.code === 'UNSAFE_TARGET_URL',
+      `Expected blockedOrigins rejection for ${loopbackAlias}`,
+    );
+  }
+  // DNS rebinding to loopback on a blocked port is rejected even when allowLoopbackHttp + allowPrivateNetwork are true.
+  await assert.rejects(
+    () => fetchBounded('http://rebind.example.test:18797/api/status', {
+      allowLoopbackHttp: true,
+      allowPrivateNetwork: true,
+      blockedOrigins: blocked,
+      dnsLookup: async () => [{ address: '127.0.0.2', family: 4 }],
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+  await assert.rejects(
+    () => assertSafeResolvedHostname('http://rebind.example.test:18797/api/status', {
+      allowLoopbackHttp: true,
+      allowPrivateNetwork: true,
+      blockedOrigins: blocked,
+      dnsLookup: async () => [{ address: '::ffff:127.0.0.1', family: 6 }],
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+
+  // 3. https://localhost is blocked when allowLoopbackHttp === false and allowPrivateNetwork === false.
+  await assert.rejects(
+    () => assertSafeResolvedHostname('https://localhost:8443/mcp', {
+      allowLoopbackHttp: false,
+      allowPrivateNetwork: false,
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+  // Even with allowPrivateNetwork: true & allowLoopbackHttp: false, localhost does not bypass dnsLookup check.
+  let lookedUp = false;
+  await assert.rejects(
+    () => assertSafeResolvedHostname('http://localhost:8080/mcp', {
+      allowLoopbackHttp: false,
+      allowPrivateNetwork: true,
+      dnsLookup: async () => {
+        lookedUp = true;
+        return [{ address: '8.8.8.8', family: 4 }];
+      },
+    }),
+    err => err.code === 'UNSAFE_TARGET_URL',
+  );
+  assert.equal(lookedUp, true);
+
+  // 4. CloudForge client enforces blockedOrigins on plaintext/DNS requests.
+  const localSrv = await listenServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  t.after(() => localSrv.close());
+  assert.throws(
+    () => createCloudForgeClient({
+      origin: localSrv.origin,
+      allowLoopbackHttp: true,
+      blockedOrigins: [localSrv.origin.replace('127.0.0.1', 'localhost')],
+    }),
+    /blockedOrigins/i,
+  );
+});
+
+test('Wave B CloudForge Streamable HTTP tracks, validates, and echoes Mcp-Session-Id & MCP-Protocol-Version headers', async t => {
+  const seenHeaders = [];
+  let expireNext = false;
+  let sendBadSession = false;
+
+  const mockForge = await listenServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/mcp') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    seenHeaders.push({
+      sessionId: req.headers['mcp-session-id'] || null,
+      protocolVersion: req.headers['mcp-protocol-version'] || null,
+    });
+    const rpc = JSON.parse(await readBody(req));
+    if (expireNext) {
+      expireNext = false;
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'session_expired' }));
+      return;
+    }
+    if (sendBadSession) {
+      sendBadSession = false;
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'Mcp-Session-Id': 'bad session with spaces',
+      });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } }));
+      return;
+    }
+    if (rpc.method === 'initialize') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'Mcp-Session-Id': 'cf-sess-token-001',
+        'MCP-Protocol-Version': '2025-11-25',
+      });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { protocolVersion: '2025-11-25', capabilities: {}, serverInfo: { name: 'cf', version: '1.0' } },
+      }));
+      return;
+    }
+    if (rpc.method === 'tools/list') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { tools: [{ name: 'list_repos', description: 'List', inputSchema: { type: 'object' } }] },
+      }));
+      return;
+    }
+    if (rpc.method === 'tools/call') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'Mcp-Session-Id': 'cf-sess-token-002',
+      });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { content: [{ type: 'text', text: 'called-ok' }] },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => mockForge.close());
+
+  const cf = createCloudForgeClient({
+    origin: mockForge.origin,
+    allowLoopbackHttp: true,
+    getAccessToken: () => 'cf-secret-bearer',
+  });
+
+  // 1. initialize sends default protocol version, stores returned session ID + negotiated protocol version.
+  await cf.initialize();
+  assert.equal(seenHeaders[0].sessionId, null);
+  assert.equal(seenHeaders[0].protocolVersion, '2025-03-26');
+  assert.equal(JSON.stringify(cf.getStats()).includes('cf-sess-token-001'), false);
+
+  // 2. tools/list echoes Mcp-Session-Id and negotiated MCP-Protocol-Version.
+  await cf.listTools({ refresh: true });
+  assert.equal(seenHeaders[1].sessionId, 'cf-sess-token-001');
+  assert.equal(seenHeaders[1].protocolVersion, '2025-11-25');
+
+  // 3. tools/call rotates Mcp-Session-Id when server issues a new one.
+  const callRes = await cf.callTool('mcp__cloudforge__list_repos', {});
+  assert.equal(callRes.content[0].text, 'called-ok');
+  assert.equal(seenHeaders[2].sessionId, 'cf-sess-token-001');
+
+  // 4. 404 clears stale session ID so subsequent request does not replay it.
+  expireNext = true;
+  await assert.rejects(() => cf.listTools({ refresh: true }), err => err.status === 404);
+  assert.equal(seenHeaders[3].sessionId, 'cf-sess-token-002');
+  await cf.listTools({ refresh: true });
+  assert.equal(seenHeaders[4].sessionId, null);
+
+  // 5. Invalid Mcp-Session-Id header is rejected.
+  sendBadSession = true;
+  await assert.rejects(() => cf.listTools({ refresh: true }), err => err.code === 'CLOUDFORGE_INVALID_SESSION');
+});
+
+test('Round 2 adapter network hardening: strips %zone before net.isIP() and blocks link-local/Teredo/benchmark IPv6', async () => {
+  const { assertSafeResolvedHostname, fetchBounded } = await import('../src/network.mjs');
+
+  for (const badAddr of ['fe80::1%eth0', '2001::1', '2001:2::1']) {
+    await assert.rejects(
+      () => assertSafeResolvedHostname('https://scoped.example.test/v1', {
+        allowLoopbackHttp: false,
+        allowPrivateNetwork: false,
+        dnsLookup: async () => [{ address: badAddr, family: 6 }],
+      }),
+      err => err?.code === 'UNSAFE_TARGET_URL',
+      `Expected assertSafeResolvedHostname to reject ${badAddr}`,
+    );
+    await assert.rejects(
+      () => fetchBounded('https://scoped.example.test/v1', {
+        allowLoopbackHttp: false,
+        allowPrivateNetwork: false,
+        dnsLookup: async () => [{ address: badAddr, family: 6 }],
+        timeoutMs: 2000,
+      }),
+      err => err?.code === 'UNSAFE_TARGET_URL',
+      `Expected fetchBounded to reject ${badAddr}`,
+    );
+  }
+
+  // Public IPv6 address with a %zone suffix passes IP classification without failing net.isIP().
+  await assertSafeResolvedHostname('https://scoped.example.test/v1', {
+    allowLoopbackHttp: false,
+    allowPrivateNetwork: false,
+    dnsLookup: async () => [{ address: '2001:4860:4860::8888%eth0', family: 6 }],
+  });
+});
