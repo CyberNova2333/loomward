@@ -24,4 +24,4 @@ try {
   [IO.File]::WriteAllText($tmpConfig,($config|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
   Move-Item -LiteralPath $tmpConfig -Destination $finalConfigFile -Force
 } finally { if(Test-Path -LiteralPath $tmpConfig){Remove-Item -LiteralPath $tmpConfig -Force -ErrorAction SilentlyContinue} }
-'Credentials initialized. Build the isolated image and run Install-Hardened.ps1 before starting.'
+'Credentials initialized. Run Install-Hardened.ps1 for Docker, or pass -Mode native to use the local host.'

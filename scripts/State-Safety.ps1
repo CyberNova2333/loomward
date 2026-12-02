@@ -111,11 +111,25 @@ function Assert-WriteProtectedPath([string]$LiteralPath) {
   }
 }
 
+function Get-ProtectedExecutionMode($Config) {
+  if(-not [object]::Equals($Config.requireLocalApproval,$true)){return $null}
+  if(($null -eq $Config.executionMode -or $Config.executionMode -ceq 'docker') -and [object]::Equals($Config.sandbox.enabled,$true)){return 'docker'}
+  if($Config.executionMode -ceq 'native' -and [object]::Equals($Config.sandbox.enabled,$false)){return 'native'}
+  return $null
+}
+
+function Test-PathContains([string]$Parent,[string]$Path) {
+  return $Parent -ieq $Path -or $Path.StartsWith($Parent.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)
+}
+
 function Assert-PinnedNode($Config,[string]$StateDir) {
   $private=Assert-PrivateState $StateDir
   if($Config.nodeRoot){$private=Assert-PrivateState $Config.nodeRoot}
   if(-not $Config.roots -or -not $Config.roots[0]){throw 'A workspace root is required for pinned Node verification.'}
   $node=Assert-TrustedBinary $Config.nodePath $Config.roots[0]
+  foreach($root in $Config.roots){
+    if(Test-PathContains $root $node){throw 'Pinned Node must be outside all workspaces.'}
+  }
   if(-not $node.StartsWith($private+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Node must be installed inside its private runtime directory.'}
   if($Config.nodeSha256 -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash -ine $Config.nodeSha256){throw 'Pinned Node integrity check failed.'}
   return $node

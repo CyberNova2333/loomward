@@ -140,7 +140,7 @@ if($Action -eq 'Stop') {
 }
 if($Action -eq 'Start') {
   $config=Get-Content -LiteralPath (Join-Path $statePath 'config.json') -Raw | ConvertFrom-Json
-  if(-not $config.sandbox.enabled -or -not $config.requireLocalApproval){throw 'Install the hardened runtime and local approval policy first.'}
+  if(-not (Get-ProtectedExecutionMode $config)){throw 'Install the hardened runtime and local approval policy first.'}
   if($config.sourceRoot -ine $root){throw 'Start using the protected Start.cmd in the private LoomWard state directory.'}
   $null=Assert-PinnedNode $config $statePath
   Clear-NodeOverrides
@@ -161,7 +161,7 @@ if(-not $owns){$mutex.Dispose();exit}
 try {
   SaveProcess $processFile (Get-Process -Id $PID) $self
   $config=Get-Content -LiteralPath (Join-Path $statePath 'config.json') -Raw | ConvertFrom-Json
-  if(-not $config.sandbox.enabled -or -not $config.requireLocalApproval -or $config.sourceRoot -ine $root){throw 'Untrusted or incomplete runtime configuration.'}
+  if(-not (Get-ProtectedExecutionMode $config) -or $config.sourceRoot -ine $root){throw 'Untrusted or incomplete runtime configuration.'}
   $node=$config.nodePath
   if(-not [IO.Path]::IsPathRooted($node) -or -not(Test-Path -LiteralPath $node -PathType Leaf)){throw 'Pinned Node executable is missing.'}
   $null=Assert-PinnedNode $config $statePath

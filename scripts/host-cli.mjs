@@ -11,6 +11,7 @@ import readline from 'node:readline/promises';
 import { execFileSync, spawn } from 'node:child_process';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { beneath } from '../local/file-safety.mjs';
+import { normalizeNativeServices } from '../local/native-services.mjs';
 import { defaultDockerContext } from '../local/sandbox.mjs';
 import { isLocalDockerEndpoint } from '../local/docker-query.mjs';
 import { proxyCandidates } from '../local/connector.mjs';
@@ -36,6 +37,7 @@ import {
   assertPrivateFile,
   assertPrivateState,
   assertPinnedNode,
+  protectedExecutionMode,
   assertTrustedBinary,
   assertConnectorStopped,
   clearNodeOverrides,
@@ -61,6 +63,9 @@ function parseCliArgs(argv) {
   const [command, ...rest] = argv;
   const flags = {};
   const positionals = [];
+  const repeatable = new Set(['workspace', 'extra-workspace', 'service-name']);
+  const needsValue = new Set(['state-dir', 'roots', 'origin', 'secret-backend', 'mode', 'image', 'context', 'docker',
+    'proxy', 'wrangler', 'wrangler-config', 'allow-outbound', 'host', 'port', ...repeatable]);
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
     if (!token.startsWith('--')) {
@@ -68,22 +73,14 @@ function parseCliArgs(argv) {
       continue;
     }
     const eq = token.indexOf('=');
-    if (eq > 2) {
-      flags[token.slice(2, eq)] = token.slice(eq + 1);
-    } else {
-      const key = token.slice(2);
-      const next = rest[i + 1];
-      if (['state-dir', 'roots', 'origin', 'secret-backend', 'workspace', 'image', 'context', 'docker', 'proxy', 'wrangler', 'wrangler-config', 'allow-outbound', 'host', 'port'].includes(key)) {
-        if (next === undefined || next.startsWith('--')) throw new Error(`Missing value for --${key}`);
-        flags[key] = next;
-        i++;
-      } else if (next !== undefined && !next.startsWith('--')) {
-        flags[key] = next;
-        i++;
-      } else {
-        flags[key] = 'true';
-      }
-    }
+    const key = token.slice(2, eq < 0 ? undefined : eq);
+    let value;
+    if (eq >= 0) value = token.slice(eq + 1);
+    else if (rest[i + 1] !== undefined && !rest[i + 1].startsWith('--')) value = rest[++i];
+    else if (needsValue.has(key)) throw new Error(`Missing value for --${key}`);
+    else value = 'true';
+    if (repeatable.has(key)) (flags[key] ??= []).push(value);
+    else flags[key] = value;
   }
   return { command, flags, positionals };
 }
@@ -283,14 +280,17 @@ export function setupHost({
     origin,
     roots: allowedRoots,
     secretBackend: backend,
-    next: 'Build container/Dockerfile and run host-cli.mjs install before starting.',
+    next: 'Run host-cli.mjs install with --workspace and --mode docker or --mode native before starting.',
   };
 }
 
 export async function installHardened({
   stateDir = defaultStateDirectory(),
   workspace,
-  image = 'loomward-dev:2026-10-28',
+  mode,
+  extraWorkspaces = [],
+  serviceNames,
+  image,
   context,
   docker,
   proxy,
@@ -300,26 +300,54 @@ export async function installHardened({
   skipDependencyInstall = false,
 } = {}) {
   if (process.platform === 'win32') throw new Error('Use Install-Hardened.ps1 on Windows hosts.');
-  if (!workspace) throw new Error('An explicit --workspace directory is required.');
-
   const sourceRoot = path.resolve(import.meta.dirname, '..');
-  const workspacePath = fs.realpathSync(workspace);
-  if (!fs.statSync(workspacePath).isDirectory()) throw new Error('Workspace must be an existing directory.');
   const statePath = assertPrivateState(stateDir);
-  if (beneath(statePath, workspacePath) || beneath(workspacePath, statePath)) {
-    throw new Error('Private runtime must not overlap the mounted workspace.');
+  const configFile = assertPrivateFile(path.join(statePath, 'config.json'));
+  const previous = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  const previousMode = protectedExecutionMode(previous);
+  const executionMode = mode ?? previousMode ?? 'docker';
+  if (!['native', 'docker'].includes(executionMode)) throw new Error('Expected --mode docker or native.');
+  if (mode === undefined && previous.executionMode !== undefined && !previousMode) throw new Error('Invalid active execution mode.');
+  if (executionMode === 'native' && (image !== undefined || context !== undefined || docker !== undefined || allowOutbound !== undefined)) {
+    throw new Error('Docker image, context, CLI and network options apply only to Docker mode.');
   }
+  if (executionMode === 'docker' && serviceNames !== undefined) throw new Error('Named services require native mode.');
+
+  const supplied = workspace === undefined ? [] : [workspace].flat();
+  if (!supplied.length && extraWorkspaces.length) throw new Error('Specify --workspace before adding extra workspaces.');
+  const roots = supplied.length ? [...supplied, ...extraWorkspaces] : previousMode ? previous.roots : [];
+  if (!Array.isArray(roots) || !roots.length) throw new Error('An explicit --workspace directory is required.');
+  if (executionMode === 'docker' && roots.length !== 1) throw new Error('Docker mode requires one workspace.');
+  const workspaceRoots = [...new Set(roots.map(candidate => {
+    if (typeof candidate !== 'string' || !candidate.trim()) throw new Error('Workspace must be a directory.');
+    const resolved = fs.realpathSync(candidate);
+    if (!fs.statSync(resolved).isDirectory()) throw new Error('Workspace must be an existing directory.');
+    if (beneath(statePath, resolved) || beneath(resolved, statePath)) throw new Error('Private runtime must not overlap the workspace.');
+    if (resolved === path.parse(resolved).root || beneath(fs.realpathSync(os.homedir()), resolved)) {
+      throw new Error('A workspace must exclude the home directory and filesystem root.');
+    }
+    return resolved;
+  }))];
+  if (executionMode === 'native' && workspaceRoots.length > 32) throw new Error('Native mode supports up to 32 workspace roots.');
+  const workspacePath = workspaceRoots[0];
+  const nativeServices = executionMode === 'native'
+    ? normalizeNativeServices(serviceNames ?? (previousMode === 'native' ? previous.nativeServices : undefined))
+    : [];
   assertConnectorStopped(statePath);
   assertPrivateFile(path.join(statePath, SECRET_META_FILE));
-
   clearNodeOverrides();
-  const dockerPath = findDockerExecutable(docker);
-  assertTrustedBinary(dockerPath, workspacePath);
-  const chosenContext = validateDockerContextName(resolveDockerContext(dockerPath, context));
-  const { imageId } = dockerInspector(dockerPath, chosenContext, image);
-
+  let dockerPath, chosenContext, imageId;
+  if (executionMode === 'docker') {
+    const installed = previousMode === 'docker' ? previous.sandbox : {};
+    dockerPath = findDockerExecutable(docker ?? installed.dockerPath);
+    assertTrustedBinary(dockerPath, workspaceRoots);
+    chosenContext = validateDockerContextName(resolveDockerContext(dockerPath, context ?? installed.context));
+    ({ imageId } = dockerInspector(dockerPath, chosenContext, image ?? installed.image ?? 'loomward-dev:2026-10-28'));
+  }
   const nodeRuntime = await nodeRuntimeProvider({ stateDir: statePath, workspace: workspacePath, proxy });
-
+  if (workspaceRoots.some(root => beneath(nodeRuntime.nodeRoot, root) || beneath(root, nodeRuntime.nodeRoot))) {
+    throw new Error('A workspace must exclude the private Node runtime directory.');
+  }
   const pnpmCli = path.join(sourceRoot, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs');
   if (!skipDependencyInstall && !fs.existsSync(pnpmCli)) {
     throw new Error('Run pnpm install in the reviewed checkout before installing the runtime.');
@@ -370,25 +398,29 @@ export async function installHardened({
     rpmManifestHash = frozenRpm.manifestHash;
   }
 
-  const configFile = assertPrivateFile(path.join(statePath, 'config.json'));
-  const oldConfig = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  const oldConfig = JSON.parse(fs.readFileSync(assertPrivateFile(configFile), 'utf8'));
+  if (oldConfig.sourceRoot !== previous.sourceRoot || protectedExecutionMode(oldConfig) !== previousMode) {
+    throw new Error('Active installation changed during preparation. Retry with the current configuration.');
+  }
   assertConnectorStopped(statePath);
   fs.copyFileSync(configFile, path.join(statePath, `config-before-${release}.json`));
   fs.chmodSync(path.join(statePath, `config-before-${release}.json`), 0o600);
 
-  const upgrading = oldConfig.sandbox?.enabled === true;
-  const outgoing = allowOutbound ?? (!upgrading || oldConfig.sandbox.allowOutbound === true);
+  const outgoing = executionMode === 'docker' && (allowOutbound ?? (previousMode !== 'docker' || oldConfig.sandbox.allowOutbound === true));
+  const nativeExec = nativeServices.length > 0 && (previousMode !== 'native' || !oldConfig.nativeServices?.length || oldConfig.allowExec === true);
   const nextConfig = {
     ...oldConfig,
-    roots: [workspacePath],
+    executionMode,
+    roots: workspaceRoots,
     defaultCwd: workspacePath,
-    allowExec: !upgrading || oldConfig.allowExec === true,
+    nativeServices,
+    allowExec: executionMode === 'native' ? nativeExec : previousMode !== 'docker' || oldConfig.allowExec === true,
     sourceRoot: destination,
     nodePath: nodeRuntime.nodePath,
     nodeRoot: nodeRuntime.nodeRoot,
     nodeSha256: nodeRuntime.nodeSha256,
     requireLocalApproval: true,
-    sandbox: {
+    sandbox: executionMode === 'native' ? { enabled: false } : {
       enabled: true,
       image: imageId,
       dockerPath,
@@ -396,14 +428,14 @@ export async function installHardened({
       allowOutbound: Boolean(outgoing),
     },
   };
-  assertConfigOutsideWorkspace(capabilityFilePath(statePath), [workspacePath]);
-  assertConfigOutsideWorkspace(webuiAuthFilePath(statePath), [workspacePath]);
-  assertConfigOutsideWorkspace(mcpServersFilePath(statePath), [workspacePath]);
-  if (!fs.existsSync(capabilityFilePath(statePath))) {
+  assertConfigOutsideWorkspace(capabilityFilePath(statePath), workspaceRoots);
+  assertConfigOutsideWorkspace(webuiAuthFilePath(statePath), workspaceRoots);
+  assertConfigOutsideWorkspace(mcpServersFilePath(statePath), workspaceRoots);
+  if ((executionMode === 'docker' || nativeExec) && !fs.existsSync(capabilityFilePath(statePath))) {
     writeCapabilitiesSync(
       statePath,
       { fileRead: true, fileWrite: true, allowExec: nextConfig.allowExec },
-      { configAllowExec: nextConfig.allowExec, requirePrivateState: true, workspaceRoots: [workspacePath] },
+      { configAllowExec: nextConfig.allowExec, requirePrivateState: true, workspaceRoots },
     );
   }
 
@@ -432,7 +464,9 @@ export async function installHardened({
   const manifest = {
     installedAt: new Date().toISOString(),
     runtime: destination,
+    executionMode,
     workspace: workspacePath,
+    roots: workspaceRoots,
     image: imageId,
     ...(rpmManifestHash ? { rpmManifestHash } : {}),
     sha256: collectReleaseHashes(destination),
@@ -454,7 +488,9 @@ export async function installHardened({
   writePrivateJsonSync(configFile, nextConfig);
   return {
     runtime: destination,
+    executionMode,
     workspace: workspacePath,
+    roots: workspaceRoots,
     image: imageId,
     context: chosenContext,
     allowOutbound: Boolean(outgoing),
@@ -467,7 +503,7 @@ function readTrustedConfig(stateDir, runtimeRoot) {
   const realState = assertPrivateState(stateDir);
   const configFile = assertPrivateFile(path.join(realState, 'config.json'));
   const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-  if (!config?.sandbox?.enabled || !config.requireLocalApproval) {
+  if (!protectedExecutionMode(config)) {
     throw new Error('Install the hardened runtime and local approval policy first.');
   }
   if (path.resolve(config.sourceRoot || '') !== path.resolve(runtimeRoot)) {
@@ -898,7 +934,7 @@ function escapeSystemdExecArg(value) {
     .replaceAll('$', () => '$$')}"`;
 }
 
-export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = '127.0.0.1', port = 18797 } = {}) {
+export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = '127.0.0.1', port = 18797, executionMode = 'docker' } = {}) {
   if (/[\r\n\0]/.test(String(stateDir || ''))) {
     throw new Error('State directory path must not contain control newlines or NUL bytes.');
   }
@@ -913,7 +949,7 @@ export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = 
   }
   const runWrapper = path.join(resolvedState, 'run-service');
   const webuiWrapper = path.join(resolvedState, 'webui');
-  const wrapWithDockerGroupFallback = cmd =>
+  const wrapWithDockerGroupFallback = cmd => executionMode === 'native' ? 'exec ' + cmd :
     `if [ -x /usr/bin/sg ] && ! { case " $(id -Gn) " in *" docker "*) true;; *) false;; esac; } && getent group docker 2>/dev/null | grep -qE "[:,]$(id -un)(,|$)"; then exec /usr/bin/sg docker -c ${shellQuote(`exec ${cmd}`)}; else exec ${cmd}; fi`;
   const bridgeExecScript = wrapWithDockerGroupFallback(shellQuote(runWrapper));
   const webuiCmd = `${shellQuote(webuiWrapper)} --host ${shellQuote(host)} --port ${portNum}`;
@@ -1153,7 +1189,7 @@ export function manageSystemdUserServices({
   const sysEnv = sanitizedToolEnv();
   if (action === 'install' || action === 'enable') {
     const portNum = resolveConfiguredWebUiPort(port, config);
-    const { bridgeUnit, webuiUnit } = renderSystemdUnits({ stateDir: realState, host, port: portNum });
+    const { bridgeUnit, webuiUnit } = renderSystemdUnits({ stateDir: realState, executionMode: protectedExecutionMode(config), host, port: portNum });
     fs.mkdirSync(unitDir, { recursive: true, mode: 0o755 });
     writePrivateTextFileSync(bridgeUnitPath, bridgeUnit, 0o644);
     writePrivateTextFileSync(webuiUnitPath, webuiUnit, 0o644);
@@ -1226,10 +1262,15 @@ async function main() {
       break;
     }
     case 'install': {
+      if (flags['clear-services'] !== undefined && flags['clear-services'] !== 'true') throw new Error('--clear-services takes no value.');
+      if (flags['clear-services'] && flags['service-name']) throw new Error('Choose --clear-services or --service-name.');
       const result = await installHardened({
         stateDir,
         workspace: flags.workspace,
-        image: flags.image || 'loomward-dev:2026-10-28',
+        mode: flags.mode,
+        extraWorkspaces: flags['extra-workspace'],
+        serviceNames: flags['clear-services'] === 'true' ? [] : flags['service-name'],
+        image: flags.image,
         context: flags.context,
         docker: flags.docker,
         proxy: flags.proxy,

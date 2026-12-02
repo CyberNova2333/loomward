@@ -7,7 +7,7 @@ $state=Assert-PrivateState $StateDir
 $configPath=Join-Path $state 'config.json'
 Assert-WriteProtectedPath $configPath
 $config=Get-Content -Raw -LiteralPath $configPath | ConvertFrom-Json
-if(-not $config.requireLocalApproval -or -not $config.sandbox.enabled){throw 'No protected release is active.'}
+if(-not (Get-ProtectedExecutionMode $config)){throw 'No protected release is active.'}
 $release=Assert-PlainLocalPath $config.sourceRoot
 if([IO.Path]::GetDirectoryName($release) -ine $state -or [IO.Path]::GetFileName($release) -cnotmatch '^runtime-\d{8}-\d{6}-[a-f0-9]{8}$'){throw 'Invalid protected release.'}
 $entry=if($Action -eq 'Approve'){'scripts\Approve.ps1'}else{'scripts\Manage.ps1'}

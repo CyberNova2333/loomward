@@ -38,7 +38,7 @@ import { NODE_DISTRIBUTIONS, getDistribution } from '../local/node-toolchains.mj
 import { loadSecrets, proxyCandidates } from '../local/connector.mjs';
 import { defaultDockerContext, hostContainerIds, isCaseInsensitiveHost } from '../local/sandbox.mjs';
 import { parseChildId } from '../container/runner.mjs';
-import { setupHost, installHardened, startConnector, stopConnector, statusConnector } from '../scripts/host-cli.mjs';
+import { setupHost, installHardened, startConnector, stopConnector, statusConnector, renderSystemdUnits } from '../scripts/host-cli.mjs';
 
 const posix = process.platform !== 'win32';
 
@@ -339,6 +339,100 @@ test('sandbox defaults and container runner ID parsing handle Linux UIDs and mac
     childProcess.spawn = originalSpawn;
     syncBuiltinESMExports();
   }
+});
+
+test('native protected installs preserve roots and service grants across upgrades without probing Docker', { skip: !posix }, async t => {
+  const base = await homeFixture(t);
+  const workspace = path.join(base, 'projects'), extra = path.join(base, 'data'), stateDir = path.join(base, 'state');
+  const nodeRoot = path.join(base, 'node');
+  for (const dir of [workspace, extra, nodeRoot]) await fs.mkdir(dir, { mode: 0o700 });
+  const nodePath = path.join(nodeRoot, 'node');
+  await fs.copyFile(process.execPath, nodePath);
+  await fs.chmod(nodePath, 0o755);
+  const nodeSha256 = sha256FileSync(nodePath);
+  const configFile = path.join(stateDir, 'config.json');
+  const getConfig = async () => JSON.parse(await fs.readFile(configFile, 'utf8'));
+  const options = {
+    stateDir, skipDependencyInstall: true,
+    nodeRuntimeProvider: async () => ({ nodePath, nodeRoot, nodeSha256 }),
+    dockerInspector: () => assert.fail('Native installation must not require Docker.'),
+  };
+  setupHost({ stateDir, roots: [workspace], origin: 'http://127.0.0.1:1', secretBackend: 'file' });
+  await assert.rejects(installHardened({ ...options, mode: 'native' }), /explicit --workspace/);
+  for (const root of [os.homedir(), path.parse(base).root, stateDir, nodeRoot]) {
+    await assert.rejects(installHardened({ ...options, mode: 'native', workspace, extraWorkspaces: [root] }), /exclude|overlap/);
+  }
+  await assert.rejects(installHardened({ ...options, mode: 'native', workspace, serviceNames: ['--all'] }), /native service name/);
+  await assert.rejects(installHardened({ ...options, mode: 'native', workspace, allowOutbound: true }), /only to Docker/);
+  await assert.rejects(installHardened({ ...options, mode: 'docker', workspace, extraWorkspaces: [extra] }), /one workspace/);
+  const installed = await installHardened({ ...options, mode: 'native', workspace, extraWorkspaces: [extra] });
+  const first = await getConfig();
+  assert.equal(first.executionMode, 'native');
+  assert.deepEqual(first.roots, [workspace, extra]);
+  assert.deepEqual(first.sandbox, { enabled: false });
+  assert.deepEqual(first.nativeServices, []);
+  assert.equal(first.allowExec, false);
+  assert.equal(first.requireLocalApproval, true);
+  assert.equal(installed.image, undefined);
+  const manifest = JSON.parse(await fs.readFile(installed.runtime + '.installation.json', 'utf8'));
+  assert.equal(manifest.executionMode, 'native');
+  assert.deepEqual(manifest.roots, first.roots);
+  assert.equal(manifest.sha256['local/connector.mjs'], sha256FileSync(path.join(installed.runtime, 'local', 'connector.mjs')));
+  // Boot the actual frozen native release with the signal file already set for orderly shutdown.
+  const pnpmCli = path.resolve(import.meta.dirname, '../node_modules/pnpm/bin/pnpm.mjs');
+  const run = promisify(childProcess.execFile);
+  await run(nodePath, [pnpmCli, 'install', '--offline', '--frozen-lockfile', '--prod', '--ignore-scripts'], {
+    cwd: installed.runtime, timeout: 60000,
+  });
+  const stopRequest = path.join(stateDir, 'stop.request');
+  await fs.writeFile(stopRequest, '', { mode: 0o600 });
+  try {
+    await run(nodePath, [path.join(installed.runtime, 'local/connector.mjs'), stateDir], { timeout: 15000 });
+  } finally { await fs.rm(stopRequest, { force: true }); }
+  const status = JSON.parse(childProcess.execFileSync(path.join(stateDir, 'status'), { encoding: 'utf8' }));
+  assert.equal(status.connectorAlive, false);
+  const nativeUnits = renderSystemdUnits({ stateDir, executionMode: 'native' });
+  assert.doesNotMatch(nativeUnits.bridgeUnit + nativeUnits.webuiUnit, /sg docker/);
+
+  await installHardened({ ...options, serviceNames: ['game.service'] });
+  const granted = await getConfig();
+  assert.deepEqual(granted.nativeServices, ['game.service']);
+  assert.deepEqual(granted.roots, [workspace, extra]);
+  assert.equal(granted.allowExec, true);
+  await fs.writeFile(configFile, JSON.stringify({ ...granted, allowExec: false }));
+  await installHardened(options);
+  assert.deepEqual((await getConfig()).nativeServices, ['game.service']);
+  assert.equal((await getConfig()).allowExec, false);
+  await installHardened({ ...options, serviceNames: [] });
+  assert.deepEqual((await getConfig()).nativeServices, []);
+  const docker = path.join(base, 'fixture-docker');
+  await fs.writeFile(docker, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const inspectedImages = [];
+  const dockerOptions = {
+    ...options, workspace, docker, context: 'default',
+    dockerInspector: (_docker, _context, image) => {
+      inspectedImages.push(image);
+      return { imageId: `sha256:${'d'.repeat(64)}` };
+    },
+  };
+  await installHardened({ ...dockerOptions, mode: 'docker' });
+  const legacy = await getConfig();
+  assert.deepEqual(legacy.roots, [workspace]);
+  assert.equal(legacy.executionMode, 'docker');
+  delete legacy.executionMode;
+  legacy.allowExec = false;
+  legacy.sandbox.allowOutbound = false;
+  await fs.writeFile(configFile, JSON.stringify(legacy));
+  await assert.rejects(installHardened({ ...dockerOptions, dockerInspector() { throw new Error('offline Docker'); } }), /offline Docker/);
+  assert.deepEqual(await getConfig(), legacy);
+  await installHardened(dockerOptions);
+  assert.equal((await getConfig()).executionMode, 'docker');
+  assert.equal((await getConfig()).allowExec, false);
+  assert.equal((await getConfig()).sandbox.allowOutbound, false);
+  assert.deepEqual(inspectedImages, ['loomward-dev:2026-10-28', legacy.sandbox.image]);
+  await installHardened({ ...options, mode: 'native', serviceNames: ['game.service'] });
+  assert.equal((await getConfig()).allowExec, true);
+
 });
 
 test('POSIX host-cli setup and hardened install produce 0700 wrappers and reject untrusted workspace runs', { skip: !posix }, async t => {
