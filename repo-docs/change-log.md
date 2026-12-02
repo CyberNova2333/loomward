@@ -621,3 +621,15 @@ Synced through 2e44eb934d657bd2bd0d4793c0f1ac916205a337（含本轮解耦工作�
 - **验证与边界**：完成 Round 2 全套回归与增量单测后在 Linux x86_64 工作树复验 `build:console`、`check`、`layering`、`test:ci`、全部 4 个插件测试套件、`validate_repo_docs.py`、`docs-site` 构建、`sync_assets_licenses.py --check --dry-run` 与 `repo_maintenance_guard.py pre-commit`，全部 0 失败。
 
 Synced through a237fb1c054b1b8cb7989b27e1dfcf024f1c99e8
+
+## 2026-12-02 · 宿主原生模式与网关名称
+
+受保护安装新增可选的 `native` 后端。多个已登记目录可以共用一套文件工具，管理员可以按名字查找进程，或逐次批准查询、启动与停止已登记的系统服务。操作权限来自连接器的系统账户。审批同时绑定执行模式、默认目录和目录及服务清单。新安装默认使用 Docker，升级可沿用现有安装模式和镜像摘要。[安装说明](../docs-site/docs/configuration.md#宿主原生模式) · [工具契约](../docs-site/docs/contracts.md#原生模式的工具与审批)
+
+网关授权页、MCP 握手和控制台统一使用 LoomWard。已有安装沿用私有状态目录、凭据存储标识及原 Worker 服务名。远端客户端通过 LoomWard 自有的 `/mcp` 入口接入。[执行后端](../local/native-runtime.mjs) · [服务工具](../local/native-services.mjs)
+
+Linux 启用真实 Docker 的 270 项回归中，256 项通过。按平台跳过的 14 项均已在 Windows 11 副本补齐。Windows 使用本地 Rancher Desktop WSL2/Moby 29.9.2 和固定镜像（摘要以 `ef51fede32df` 开头）。恢复专用测试账户的登录自启动后，正常重启前后各运行两遍 `test/windows-acl.test.mjs`，每遍 2 项通过、零跳过。自定义 DACL 文件的编辑和覆盖均被拒绝，内容与安全描述符保留。继承权限的普通文件成功写入。
+
+Windows 和 macOS 15.8.3 的原生验收各 7 项通过。Windows 在独立 DPAPI 状态目录完成双工作区受保护安装与发布清单校验，并实测了已登记服务的状态。服务变更验证覆盖权限、审批与 SCM 参数。Linux 与 macOS 用临时用户服务验证了启动、查询和停止。控制台与双语文档均已构建。
+
+Synced through bef094f8ef48625db04c65d4ba09b716a0f2285e

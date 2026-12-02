@@ -6,7 +6,7 @@
 
 - Node.js 24+；开发检查 `pnpm run check`（覆盖 `packages/*`、`plugins/*` 与既有桥接模块），回归 `pnpm test`（或定向 `pnpm run test:workspace` / `pnpm run test:bridge` / `pnpm run layering`），依赖按锁文件 `pnpm install --frozen-lockfile`。
 - Docker 集成需要显式启用测试开关和指定测试镜像；历史 `audit/`、`SECURITY-REVIEW.md` 不是当前通过标准。
-- 连接器从受保护安装副本运行；源码和 Docker 镜像更新不自动生效。操作前核对本机状态，安装、轮换、启动/停止与部署均需对应任务授权。
+- 连接器从受保护安装副本运行。新安装默认 Docker，显式选择 `native` 可直接访问已登记的宿主工作区、查询进程及管理已登记的服务。源码或 Docker 镜像更新后须重新安装才能生效。操作前核对本机状态，安装、轮换、启动/停止与部署均需对应任务授权。
 
 ## 安全与分层边界
 
@@ -39,7 +39,7 @@ Choose `none`, `answer-only`, `foreground patch`, or `background sync`. Patch th
 ## 项目简介与主页元数据 (meta.json)
 
 - **项目名称**：LoomWard · 织盾 · 基于 Cordis 内核的综合本地 Agent 安全管控平台
-- **项目简介**：基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、本机逐参人工审批、只读 Linux Docker 沙箱、第三方 MCP 聚合、防泄漏护栏与人机决策台账。
+- **项目简介**：基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、本机逐参人工审批、默认 Linux Docker 沙箱、可选宿主原生文件与服务工具、第三方 MCP 聚合、防泄漏护栏与人机决策台账。
 - **公开状态**：已公开 (public) · 分类：`ai-agent` · 主语言：`JavaScript`
 - **元数据说明**：仓库根目录的 [`meta.json`](meta.json) 供个人主页（[`cybernova-homepage`](https://github.com/CyberNova2333/cybernova-homepage)）读取项目简介、功能说明、技术栈和常用命令。修改项目主要功能、技术栈或文档站链接时请同步更新 `meta.json`。
 

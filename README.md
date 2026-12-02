@@ -23,7 +23,7 @@
   <a href="https://loomward.cbnv.me/">在线文档站</a> · <a href="docs-site/index.md">文档站源码</a> · <a href="repo-docs/README.md">源码阅读指南</a>
 </p>
 
-面向单人开发者的综合本地 Agent 安全管控平台：以 **Cordis 4** 微内核、冻结根插件清单（RPM）与无状态 `PolicyTree` 为治理底座，结合 Cloudflare Workers OAuth 2.1 远程中继、跨平台（Windows / macOS / Linux）本机逐参人工审批、只读 Linux Docker 沙箱、第三方 MCP 聚合接入、R1–R7 防泄漏护栏与人机协作决策台账。
+面向单人开发者的综合本地 Agent 安全管控平台：以 **Cordis 4** 微内核、冻结根插件清单（RPM）与无状态 `PolicyTree` 为治理底座，结合 Cloudflare Workers OAuth 2.1 远程中继、跨平台（Windows / macOS / Linux）本机逐参人工审批、Docker 沙箱或多目录宿主原生模式、第三方 MCP 聚合接入、R1–R7 防泄漏护栏与人机协作决策台账。
 
 ## Monorepo 结构与归档分支
 
@@ -34,7 +34,7 @@
 | `packages/shared` | `@loomward/shared` | 零宿主、零运行时依赖的共享契约、声明式 `console:panel@1` 与低耦合 `ContentInspect v1/v2` 审查协议、RPM 摘要、60 秒 `BootRun` 回滚与单调安全插槽原语 |
 | `packages/kernel` | `@loomward/kernel` | Cordis 4 微内核启动校验、`KernelGuard` AOP 守卫（闭锁 `vault:backend@1`、禁止 `tool:invoke@1@replace`）、`PolicyTree` 策略树与静态机械分层守卫（`pnpm run layering`） |
 | `packages/cloud-relay` | `@loomward/cloud-relay` | Cloudflare Workers OAuth 2.1 + `BridgeRelay` 边缘中继根包（承接 `cloud/`） |
-| `packages/sandbox` | `@loomward/sandbox` | 只读 Linux Docker 沙箱、`file-worker` 与 Windows ACL 守卫根包（承接 `container/` 与沙箱模块） |
+| `packages/sandbox` | `@loomward/sandbox` | 工作区执行后端，含只读 Linux Docker 沙箱、宿主目录文件工具与登记服务管理 |
 | `packages/host` | `@loomward/host` | 跨平台受保护宿主运行时、凭据保管库、统一 `ToolDispatchPipeline`、审批状态机与 24h 防重放账本（承接 `local/` 与 `scripts/`） |
 | `packages/console` | `@loomward/console` | 单源统一回环安全控制台（默认 `127.0.0.1:18797`：PassKey/强密码鉴权、两步逐参审批、能力总开关、只写插件密钥、安全围栏策略配置、SSE 实时观测、`0600` `control.sock` 与离线 `esbuild` 前端） |
 | `plugins/antileak` | `@loomward/plugin-antileak` | 进程外 R1–R7 离线防泄漏护栏插件（整合自 `archive/claude-code-antileak-hooks`，`ContentInspect v1` 前置 fail-closed 阻断 + 只读健康面板） |
@@ -53,7 +53,7 @@
 
 - **边缘 OAuth 2.1 与代次隔离**：云端拆分授权（`AuthCoordinator`）与设备长连接（`BridgeRelay`）双 SQLite Durable Objects，强制 PKCE `S256`、零脚本 CSP 同意书与刷新令牌家族撤销；修改所有者密码即自动切换代次、立即作废旧授权。
 - **本机单次精确批准与防重放**：除只读环境、任务查询与停止工具外，敏感调用均按完整参数计算摘要并等待本机人工复核。Windows 使用 `Approve.cmd`，Linux 和 macOS 可使用 `approve` 或受保护的回环 WebUI；重试时先删除批准文件再写入 24 小时持久账本，避免重复副作用。
-- **Linux 只读容器沙箱与文件守卫**：Bash 命令与文件工具均在丢弃多余权能、默认 `--network none` 的一次性容器中运行（Windows/macOS 映射 UID 1000，原生 Linux 按非 root 宿主 UID/GID 动态映射），逐级检查符号链接、多硬链接、非法 UTF-16 与 Windows 自定义 NTFS ACL。
+- **Linux 只读容器沙箱与文件守卫**：Docker 模式下，Bash 命令与文件工具均在丢弃多余权能、默认 `--network none` 的一次性容器中运行（Windows/macOS 映射 UID 1000，原生 Linux 按非 root 宿主 UID/GID 动态映射），逐级检查符号链接、多硬链接、非法 UTF-16 与 Windows 自定义 NTFS ACL。
 - **清理故障安全退守**：一旦容器清理未能确认，连接器立即拒绝后续新任务，同时保留属主客户端对其他已有任务的查询与停止权限，不虚报安全退出。
 - **受保护运行副本与固定工具链**：安装流程把本地运行时与配置隔离到 `~/.agentdock-bridge`（Windows 为 `%USERPROFILE%\.agentdock-bridge`），校验祖先路径权限、系统凭据保护（Windows DPAPI / macOS Keychain / Linux Secret Service 或 `0600` 文件）与固定 Node `24.22.1` SHA-256 摘要，并清除 Node 与动态链接器覆盖环境变量。
 
@@ -71,6 +71,7 @@ flowchart LR
   Worker --> Connector["本机连接器 (信封校验 + 队列)"]
   Connector --> Approve["本机终端或 POSIX WebUI 逐参数确认"]
   Approve --> Ledger["先消费批准 + 写入持久账本"]
+  Ledger --> Native["宿主原生（指定目录与登记服务）"]
   Ledger --> Container["Linux 容器沙箱 (/workspace)"]
 ```
 
@@ -78,7 +79,9 @@ flowchart LR
 
 ## 快速开始
 
-以下为单机生产接入的最简主路径（已登录 Cloudflare CLI 且本机 Docker 就绪；配置远端 MCP 客户端时填入 `https://<PUBLIC_ORIGIN>/mcp`）：
+需要维护多处插件配置或本机服务时，选择 [宿主原生模式](docs-site/docs/configuration.md#宿主原生模式)。它在 Windows、macOS 和 Linux 上直接访问指定目录、查看进程和启停登记服务，沿用本机逐次审批。
+
+以下为 Docker 模式的单机生产接入路径（已登录 Cloudflare CLI 且本机 Docker 就绪；配置远端 MCP 客户端时填入 `https://<PUBLIC_ORIGIN>/mcp`）：
 
 **Windows (PowerShell)**:
 

@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" /></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Node-%3E%3D24-339933.svg" alt="Node &gt;= 24" /></a>
   <a href="pnpm-workspace.yaml"><img src="https://img.shields.io/badge/Architecture-Cordis%204%20Monorepo-7c3aed.svg" alt="Architecture" /></a>
-  <a href="wrangler.jsonc.example"><img src="https://img.shields.io/badge/Runtime-CF%20Worker%20%2B%20Win%20%2F%20macOS%20%2F%20Linux%20%2B%20Docker-0969da.svg" alt="Runtime" /></a>
+  <a href="wrangler.jsonc.example"><img src="https://img.shields.io/badge/Runtime-CF%20Worker%20%2B%20Win%20%2F%20macOS%20%2F%20Linux-0969da.svg" alt="Runtime" /></a>
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
   <a href="https://loomward.cbnv.me/en/">Live Documentation</a> · <a href="docs-site/en/index.md">Docs Source</a> · <a href="repo-docs/README.md">Source Walkthrough (ZH)</a>
 </p>
 
-Personal local Agent security and control plane: built on a **Cordis 4** microkernel with frozen Root Plugin Manifests (RPM) and stateless `PolicyTree` guards, unifying Cloudflare Workers OAuth 2.1 remote MCP relay, exact local approval on Windows/macOS/Linux, disposable read-only Linux Docker sandboxes, third-party MCP aggregation, R1–R7 anti-leak guardrails, and a Human-Agent decision ledger.
+Personal local Agent security and control plane: built on a **Cordis 4** microkernel with frozen Root Plugin Manifests (RPM) and stateless `PolicyTree` guards, unifying Cloudflare Workers OAuth 2.1 remote MCP relay, exact local approval on Windows/macOS/Linux, a default Docker sandbox for files and commands, an optional native backend for host workspaces, process inventory and registered services, third-party MCP aggregation, R1–R7 anti-leak guardrails, and a Human-Agent decision ledger.
 
 ## Monorepo Layout & Archive Branches
 
@@ -39,7 +39,7 @@ Built-in LLM semantic moderation, model lifecycle management, and dedicated inje
 
 - **Edge OAuth 2.1 with Password-Generation Isolation**: Splits `AuthCoordinator` and `BridgeRelay` across two SQLite Durable Objects, requiring PKCE `S256`, zero-script CSP consent HTML, and refresh-token family revocation; rotating the owner password advances the generation prefix and immediately invalidates old grants.
 - **Exact Local Approval & Pre-Execution Replay Ledger**: Except for context/status/stop controls, every tool invocation binds `origin`, client identity, scopes, method, and full arguments into a canonical SHA-256 digest for manual review in `Approve.cmd` on Windows, or through `approve` or the authenticated loopback WebUI on Linux and macOS; retries consume the approval file before claiming a 24-hour durable receipt.
-- **Disposable Linux Container Sandbox & File Policy**: Commands and file operations execute under an unprivileged child UID/GID (`1000` on Windows/macOS Docker Desktop, or dynamically matched to the non-root host UID/GID on native Linux) with `--read-only`, `--cap-drop ALL` (retaining only `SETUID`/`SETGID`), `no-new-privileges`, and `--network none` by default; `file-safety` rejects symlinks, multi-hardlinks, malformed Unicode, and custom Windows DACL replacement.
+- **Disposable Linux Container Sandbox & File Policy**: In Docker mode, commands and file operations execute under an unprivileged child UID/GID (`1000` on Windows/macOS Docker Desktop, or dynamically matched to the non-root host UID/GID on native Linux) with `--read-only`, `--cap-drop ALL` (retaining only `SETUID`/`SETGID`), `no-new-privileges`, and `--network none` by default; `file-safety` rejects symlinks, multi-hardlinks, malformed Unicode, and custom Windows DACL replacement.
 - **Fail-Closed Cleanup Guard**: Any unconfirmed `docker rm -f` halts all new file or command operations while keeping `command_status` and `stop_command` available to the owning client without falsely reporting cleanup success.
 - **Hardened Host Copy & Pinned Toolchain**: Isolates config, secrets, and runtime files into `~/.agentdock-bridge` (`%USERPROFILE%\.agentdock-bridge` on Windows), verifies ancestor directory permissions, OS credential protection (Windows DPAPI, macOS Keychain, or Linux Secret Service / `0600` file), and pinned Node `24.22.1` SHA-256 checksums, and clears preload/dynamic-linker override variables on launch.
 
@@ -49,7 +49,8 @@ Built-in LLM semantic moderation, model lifecycle management, and dedicated inje
 | --- | --- | --- |
 | Cloud Auth & Relay | OAuth 2.1 + PKCE S256, zero-script CSP consent HTML, generation-based password invalidation, outbound `WSS /bridge` | **No** multi-tenancy (single `owner` only) or SSE response streaming; Cloudflare & upstream AI platforms see payloads |
 | Local Approval | All tools outside `computer_context`, `command_status`, `stop_command` require exact local approval in the terminal or POSIX WebUI | `5`-minute pending TTL (`64` queue cap); **zero auto-replay** on `504`; headless Linux without a keyring uses `0600` file secrets |
-| Tools & Sandbox | 10 MCP tools isolated in `--read-only`, `--cap-drop ALL`, unprivileged UID, `--network none` Linux containers | `1 MiB` RPC / `2 MiB` reply / `110s` cap; `<= 1 MiB` file mutations; unconfirmed cleanup locks down new tasks |
+| Docker tools (default) | 10 built-in MCP tools available before capability filtering, isolated in `--read-only`, `--cap-drop ALL`, unprivileged UID, `--network none` Linux containers | `1 MiB` RPC / `2 MiB` reply / `110s` cap; `<= 1 MiB` file mutations; unconfirmed cleanup locks down new tasks |
+| Native tools (opt-in) | Six file tools, workspace context, process inventory and optional status/start/stop for registered OS services | 1–32 workspace directories, up to 64 named services, host-account permissions and exact per-request approval |
 
 ```mermaid
 flowchart LR
@@ -57,14 +58,17 @@ flowchart LR
   Worker --> Connector["Local Connector (Policy + Queue)"]
   Connector --> Approve["Exact Review in Terminal or POSIX WebUI"]
   Approve --> Ledger["Consume Approval + Claim Receipt"]
-  Ledger --> Container["Linux Container Sandbox (/workspace)"]
+  Ledger --> Container["Docker (default) — /workspace and container commands"]
+  Ledger --> Native["Native (opt-in) — host roots, processes and registered services"]
 ```
 
 Tool responses and heartbeats travel back over the outbound `WSS /bridge` WebSocket initiated by the connector and resolve the pending `/mcp` HTTP call; routine start, stop, status, and password prompts invoke the protected launchers in `~/.agentdock-bridge` (`{Start,Stop,Status,Password,Approve}.cmd` on Windows, or `{start,stop,status,password,approve}` on Linux/macOS).
 
 ## Quick Start
 
-Minimal production path with Cloudflare CLI login and local Docker ready (connect MCP clients to `https://<PUBLIC_ORIGIN>/mcp`):
+The Docker quick start requires a Cloudflare CLI login and a local Docker engine. The MCP client connects to `https://<PUBLIC_ORIGIN>/mcp`.
+
+For multiple host directories, process inventory and registered service lifecycle, follow [Native host mode](docs-site/en/docs/configuration.md#native-host-mode). Both modes use the same protected installation and exact local approval. The commands below select the default Docker backend.
 
 **Windows (PowerShell)**:
 
@@ -100,7 +104,7 @@ Other deployment modes and platform guides:
 | --- | --- | --- |
 | Cloud Worker & Local Dev (`8797`) | `wrangler.jsonc`, `BRIDGE_TOKEN` / `OWNER_PASSWORD_HASH`, `wrangler dev --ip 127.0.0.1 --port 8797` | [Getting Started](docs-site/en/docs/index.md) · [Configuration](docs-site/en/docs/configuration.md) |
 | Hardened Host & Rotation | Protected `~/.agentdock-bridge`, pinned Node `24.22.1` SHA-256, DPAPI/Keychain/Secret Service & two-step rotation | [Configuration Guide](docs-site/en/docs/configuration.md) |
-| Container Image & Sandbox Contracts | 10 MCP tool limits, `network: "outbound"` opt-in, `file-worker` `allowExec: false` boundary | [Contracts & Boundaries](docs-site/en/docs/contracts.md) |
+| Execution modes & tool contracts | Docker command and network limits, native workspace roots, process inventory and registered service actions | [Contracts & Boundaries](docs-site/en/docs/contracts.md) |
 | Public & Lifecycle Verification | Explicit CLI runs of `acceptance-v2.mjs` / `verify-lifecycle.mjs` against live `/healthz` and `/mcp` | [Configuration](docs-site/en/docs/configuration.md) · [Security Fixes](SECURITY-FIXES.md) |
 | Cross-Platform Verification | Run `pnpm run check` and `pnpm test` (platform-specific Windows/POSIX/Docker tests auto-skip when prerequisites are absent) | [Troubleshooting FAQ](docs-site/en/docs/faq.md) · [Source Guide (ZH)](repo-docs/README.md) |
 
@@ -112,7 +116,7 @@ Other deployment modes and platform guides:
 
 - **Can multiple users or teams share one gateway?**
 
-  No. Every grant resolves to a single `owner` identity and mounts a single explicit workspace directory; deploy separate Workers and host connectors per owner.
+  Every grant resolves to a single `owner` identity. Docker mounts one workspace for that owner. Native mode can register multiple directories for the same owner. Separate owners require separate Workers and host connectors.
 
 - **Is traffic hidden from Cloudflare or the upstream AI client platform?**
 

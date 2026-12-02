@@ -37,8 +37,8 @@
     "cloudflare-workers"
   ],
   "summary": {
-    "zh": "基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、原生流式工具拦截、本机逐参人工审批、只读 Linux Docker 沙箱、第三方 MCP 聚合、防泄漏护栏及人机决策台账。",
-    "en": "Cordis 4 monorepo local Agent control plane unifying Cloudflare OAuth 2.1 remote MCP relay, native streaming tool interception, exact local approval, read-only Linux Docker sandboxes, third-party MCP aggregation, anti-leak guardrails, and a decision ledger."
+    "zh": "基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、原生流式工具拦截、本机逐参人工审批、Docker 沙箱或多目录宿主原生模式、第三方 MCP 聚合、防泄漏护栏及人机决策台账。",
+    "en": "Cordis 4 monorepo local Agent control plane unifying Cloudflare OAuth 2.1 remote MCP relay, native streaming tool interception, exact local approval, Docker or native multi-directory host execution, third-party MCP aggregation, anti-leak guardrails, and a decision ledger."
   },
   "highlights": {
     "zh": [
@@ -68,5 +68,5 @@
   "additionalTermsConsent": {
     "CyberNova": true
   },
-  "updatedAt": "2026-12-01"
+  "updatedAt": "2026-12-02"
 }

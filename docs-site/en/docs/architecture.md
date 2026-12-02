@@ -9,7 +9,9 @@ Translated/synchronized from the authoritative Chinese documentation ([架构全
 
 # Architecture & Security ADRs
 
-LoomWard enforces three strict separation planes: **no persisted workspace secrets on Cloudflare**, **no direct host command/file execution in the connector process**, and **no host tokens or default outbound networking inside the Linux container**.
+The default Docker backend has three separation planes: **no persisted workspace secrets on Cloudflare**, **no direct host command/file execution in the connector process**, and **no host tokens or default outbound networking inside the Linux container**.
+
+In [native host mode](./configuration.md#native-host-mode), the connector acts directly on selected directories and registered services after local approval and receipt checks. The diagram shows the Docker path.
 
 ## Interactive Topology Diagram
 

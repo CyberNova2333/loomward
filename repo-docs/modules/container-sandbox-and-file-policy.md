@@ -2,6 +2,9 @@
 
 本地批准通过并登记账本后，连接器并不会直接在宿主执行终端命令或直接由主进程读写项目文件，而是通过 Docker 上下文（Windows/macOS 默认 `desktop-linux`，原生 Linux 默认 `default`，由 `defaultDockerContext` 选择）把单次任务送入只读根文件系统、受限能力、可按次断网的 Linux 开发容器执行。这套机制与[本地精确批准与防重放账本](local-approval-and-replay.md)衔接：前者决定“哪组精确参数可以运行”，本模块决定“运行时能碰到哪些路径、设备和内核权限”。
 
+
+管理员可在受保护安装时选择 Docker 或宿主原生模式。本页后文详述默认 Docker 路径。原生模式在当前系统账户下处理多个指定目录、只读进程清单和已登记服务的启停。原生审批绑定默认目录及目录与服务清单的摘要，切换模式或更改授权范围后需要重新批准。[原生模式安装与工具](../../docs-site/docs/configuration.md#宿主原生模式) · [原生执行入口](../../local/native-runtime.mjs)
+
 ## 沙箱准入与只读初始化检查
 
 [沙箱运行时](../../local/sandbox.mjs)的 `createSandboxRuntime` 在启动阶段强制核对执行前置条件：
@@ -74,5 +77,7 @@ node --test test/sandbox-recovery.test.mjs test/file-hardening.test.mjs test/too
 安装器和沙箱启动时都会检查 Docker context 的端点。macOS、Linux 使用本机 Unix 套接字，Windows 也可使用本机命名管道，例如 `npipe:////./pipe/docker_engine`。用 `AGENTDOCK_TEST_DOCKER` 和 `AGENTDOCK_TEST_CONTEXT` 可以让集成测试使用相同的引擎。
 
 如需运行真实容器端到端回归，须在装有目标开发镜像的 Docker 环境设置 `AGENTDOCK_DOCKER_TEST=1`，并用 `AGENTDOCK_TEST_IMAGE` 指定本地测试镜像的名称或摘要，然后运行 [真实 Docker 回归](../../test/sandbox.test.mjs)。其余目录与脚本位置见[代码地图](../code-map.md)，完整请求串联见[一次真实操作的阶段交接](../walkthroughs/one-real-run.md)。
+
+Windows 测试副本使用 Rancher Desktop 的 WSL2/Moby 后端。用专用测试账户登录桌面后，运行 `docker --context default info --format '{{.OSType}}'`，等待返回 `linux`。若重启后具名管道一直未出现，检查该账户的 Rancher Desktop 登录自启动设置。在设置上述镜像和测试环境变量后，运行 `node --test test/windows-acl.test.mjs`。两项均应通过且零跳过，其中第二项实际用容器编辑继承 ACL 的文件，并核对受保护文件被拒绝替换后内容和 DACL 均保留。
 
 证据状态：除特别标注外，本页基于当前源码已确认。

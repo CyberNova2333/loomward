@@ -116,7 +116,7 @@ components:
 
 ## Overview
 
-1. **GitHub OAuth App Authorization Pattern（GitHub OAuth 授权卡范式）**：授权同意书直接关系到本机隔离容器的读写与命令执行权限（`computer:read`、`computer:write`、`computer:execute`、`offline_access`）。界面效仿 GitHub OAuth Authorize 页面，以 `canvas.inset`（Light `#f6f8fa` / Dark `#010409`）为背景，居中呈现 `1px solid border.default`（`#d0d7de` / `#30363d`）+ `6px` 圆角的 Primer `Box` 授权卡。
+1. **GitHub OAuth App Authorization Pattern（GitHub OAuth 授权卡范式）**：授权同意书直接关系到本机工作区读写权限，以及所选模式下的容器命令或登记服务启停权限（`computer:read`、`computer:write`、`computer:execute`、`offline_access`）。界面效仿 GitHub OAuth Authorize 页面，以 `canvas.inset`（Light `#f6f8fa` / Dark `#010409`）为背景，居中呈现 `1px solid border.default`（`#d0d7de` / `#30363d`）+ `6px` 圆角的 Primer `Box` 授权卡。
 2. **Zero-Script Security Boundary（零脚本安全边界）**：页面强制响应 `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'`，所有亮暗模式自适应（`@media (prefers-color-scheme: light)` / `dark`）、焦点环与表单反馈均由纯 CSS 原语驱动。
 3. **Anti-Spoofing Metadata Clarity（防钓鱼元数据高清晰度）**：客户端回调主机（`redirectHost`）、完整回调 URI（`redirectUri`）与请求的权限 Scope 标识符一律采用 `12px` 等宽代码胶囊展示，防止长域名截断欺骗。
 

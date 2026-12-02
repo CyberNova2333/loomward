@@ -5,7 +5,9 @@ description: 了解 LoomWard 的三层信任模型、平台边界，以及从零
 
 # 项目定位与部署流程
 
-LoomWard 是一个**单人专用的远程 MCP 代理网关**：把远端支持 MCP 与 OAuth 2.1 的客户端（如 ChatGPT）经由 Cloudflare Workers 连接到你自己的本机开发环境，并在每次敏感文件或命令调用前强制经过本机终端的人工逐参数批准，最后把实际操作隔离在只读 Linux Docker 容器中执行。
+LoomWard 是一个**单人专用的远程 MCP 代理网关**：把远端支持 MCP 与 OAuth 2.1 的客户端（如 ChatGPT）经由 Cloudflare Workers 连接到你自己的本机开发环境，并在每次敏感文件或命令调用前强制经过本机终端的人工逐参数批准，默认在只读 Linux Docker 容器中执行，也可在安装时选择宿主原生模式。
+
+本页的部署步骤使用默认 Docker 模式。需要直接查看宿主进程、维护多个插件配置目录或启停登记服务时，请使用[宿主原生安装](./configuration.md#宿主原生模式)。
 
 ## 系统定位与平台边界
 

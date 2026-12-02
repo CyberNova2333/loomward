@@ -3,7 +3,7 @@ import type { ApiCatalogSpec } from './api-types'
 export const apiSpecZh: ApiCatalogSpec = {
   project: 'LoomWard · 网关端点与 MCP 工具参考',
   subtitle:
-    '覆盖 Cloudflare Worker OAuth 2.1 + PKCE 网关端点、WSS 设备中继、Approve.cmd 精确批准沙箱约束，以及 10 个核心 MCP 工作区工具。',
+    '介绍 OAuth 2.1 网关、WSS 中继、本机审批及默认 Docker 模式的 10 项内置工具。可选原生模式的工作区、进程和服务工具见接口与安全契约。',
   environments: [
     { label: '生产 Worker 域名', value: 'https://bridge.example.com' },
     { label: '本地 Wrangler 调试', value: 'http://127.0.0.1:8797' },
@@ -382,7 +382,7 @@ curl -sS -X POST "{{BASE_URL}}/register" \\
 export const apiSpecEn: ApiCatalogSpec = {
   project: 'LoomWard · Gateway & MCP Reference',
   subtitle:
-    'Interactive specification covering Cloudflare Workers OAuth 2.1 + PKCE routes, WSS connector relay, exact Approve.cmd confirmation, and all 10 hardened MCP workspace tools.',
+    'OAuth 2.1 gateway routes, WSS relay, exact local approval and the 10 built-in tools in default Docker mode. The Contracts & Boundaries guide covers native workspace, process and service tools.',
   environments: [
     { label: 'Production Worker Domain', value: 'https://bridge.example.com' },
     { label: 'Local Wrangler Dev', value: 'http://127.0.0.1:8797' },

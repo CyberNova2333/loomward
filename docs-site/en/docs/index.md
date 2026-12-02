@@ -9,7 +9,9 @@ Translated/synchronized from the authoritative Chinese documentation ([简体中
 
 # Overview & Setup Workflow
 
-LoomWard is a **single-owner personal remote MCP gateway**. It connects remote MCP clients (such as ChatGPT) over Cloudflare Workers OAuth 2.1 + PKCE to your local workstation, waits for explicit human approval of exact arguments in a local terminal, and executes file and Bash tools inside a read-only Linux Docker container.
+LoomWard is a **single-owner personal remote MCP gateway**. It connects remote MCP clients (such as ChatGPT) over Cloudflare Workers OAuth 2.1 + PKCE to your local workstation, waits for explicit human approval of exact arguments in a local terminal, and runs tools in a read-only Linux Docker container by default. Installations can also use the native host backend.
+
+This walkthrough uses the default Docker backend. For direct access to selected host directories, process inventory and registered services, see [Native host mode](./configuration.md#native-host-mode).
 
 ## Runtime Scope & Platform Boundaries
 
