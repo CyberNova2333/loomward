@@ -1172,3 +1172,72 @@ test('Round 2 hardening: before-hook returning { blocked: true } without throwin
   assert.equal(reply.error?.data?.code, 'TOOL_HOOK_BLOCKED');
   assert.equal(reply.error?.data?.rule, 'R2-PRE-CHECK');
 });
+
+test('native host serves approved roots and registered operations through the ordinary approval pipeline', async t => {
+  const { base, stateDir, workspace } = await makeTempState(t);
+  if (process.platform === 'win32') {
+    // mkdir mode bits do not set a DACL on NTFS. Match the private state created by Secrets.ps1.
+    const { execFileSync } = await import('node:child_process');
+    const system32 = path.join(process.env.SystemRoot, 'System32');
+    const identity = execFileSync(path.join(system32, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' });
+    const sid = identity.match(/"(S-1-[0-9-]+)"\s*$/)?.[1];
+    assert.ok(sid, 'Expected the current Windows account SID');
+    execFileSync(path.join(system32, 'icacls.exe'), [
+      stateDir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F',
+    ], { windowsHide: true });
+  }
+  const plugins = path.join(base, 'plugin-settings');
+  await fs.mkdir(plugins, { mode: 0o700 });
+  const roots = [workspace, plugins];
+  const target = path.join(plugins, 'settings.json');
+  const config = { executionMode: 'native', stateDir, roots, defaultCwd: workspace, allowExec: true,
+    requireLocalApproval: true, sandbox: { enabled: false }, nativeServices: ['test-instance'] };
+  const daemon = await startLoomWardDaemon({ rootDir: REPO_ROOT, stateDir, workspaceRoots: roots,
+    sandboxConfig: config, enableMcpHub: false, relay: { autoStart: false } });
+  try {
+    const ingress = daemon.localIngress;
+    const call = (name, args = {}, options = {}) => ingress.dispatchRpc({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
+    }, options);
+    const list = async () => (await ingress.dispatchRpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).result.tools.map(tool => tool.name);
+    const tools = await list();
+    assert(tools.includes('list_processes') && tools.includes('start_service') && !tools.includes('exec_command'));
+    const context = (await call('computer_context')).result.structuredContent;
+    assert.equal(context.execution_mode, 'native');
+    assert.deepEqual(context.roots, roots);
+    assert.equal((await call('start_service', { name: 'test-instance' }, { scope: ['computer:read'] })).error.code, -32001);
+    assert.equal((await call('start_service', { name: 'test-instance' })).error.data.code, 'LOCAL_APPROVAL_REQUIRED');
+    assert.equal((await call('list_processes')).error.data.code, 'LOCAL_APPROVAL_REQUIRED');
+    assert.ok((await call('exec_command', { cmd: 'unused' })).error);
+    const payload = { path: target, content: '{"enabled":true}' };
+    const ask = await call('write_file', payload);
+    assert.equal(ask.error.data.code, 'LOCAL_APPROVAL_REQUIRED');
+    await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+    const approvalId = ask.error.data.approval_id;
+    const { reqFile } = await approvePendingOnDisk(stateDir, approvalId);
+    const bound = JSON.parse(await fs.readFile(reqFile, 'utf8')).request.execution;
+    assert.equal(bound.mode, 'native');
+    assert.equal(bound.defaultCwd, workspace);
+    assert.match(bound.policyDigest, /^[\da-f]{64}$/);
+    assert.equal((await call('write_file', payload)).result.structuredContent.path, target);
+    assert.equal(await fs.readFile(target, 'utf8'), payload.content);
+    if (process.platform === 'win32') {
+      const stream = { path: target + ':alternate' };
+      await approvePendingOnDisk(stateDir, (await call('read_file', stream)).error.data.approval_id);
+      const denied = (await call('read_file', stream)).result;
+      assert.equal(denied.isError, true);
+      assert.match(denied.content[0].text, /alternate streams/);
+    }
+    const read = { path: target };
+    await approvePendingOnDisk(stateDir, (await call('read_file', read)).error.data.approval_id);
+    assert.equal((await call('read_file', read)).result.structuredContent.content, payload.content);
+    const outside = { path: path.join(base, 'outside.conf'), content: 'denied' };
+    await approvePendingOnDisk(stateDir, (await call('write_file', outside)).error.data.approval_id);
+    assert.equal((await call('write_file', outside)).result.isError, true);
+    await assert.rejects(fs.stat(outside.path), { code: 'ENOENT' });
+    writeCapabilitiesSync(stateDir, { allowExec: false, fileWrite: false }, { configAllowExec: true, workspaceRoots: roots });
+    const restricted = await list();
+    assert(!restricted.includes('start_service') && !restricted.includes('write_file') && restricted.includes('service_status'));
+    assert.ok((await call('stop_service', { name: 'test-instance' })).error);
+  } finally { await daemon.stop(); }
+});

@@ -3,9 +3,9 @@
 import { createHash } from 'node:crypto';
 
 const toolScopes = new Map([
-  ...['computer_context', 'list_directory', 'read_file', 'search_files'].map(name => [name, ['computer:read']]),
+  ...['computer_context', 'list_directory', 'read_file', 'search_files', 'list_processes', 'service_status'].map(name => [name, ['computer:read']]),
   ...['write_file', 'edit_file', 'delete_file'].map(name => [name, ['computer:read', 'computer:write']]),
-  ...['exec_command', 'command_status', 'stop_command'].map(name => [name, ['computer:read', 'computer:execute']]),
+  ...['exec_command', 'command_status', 'stop_command', 'start_service', 'stop_service'].map(name => [name, ['computer:read', 'computer:execute']]),
 ]);
 export const getToolScopes = name => [...(toolScopes.get(name) || [])];
 export const EXTERNAL_SERVER_ID_PATTERN = '^[a-z0-9](?:(?:_(?!_)|[a-z0-9-]){0,30}[a-z0-9-])?$';

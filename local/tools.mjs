@@ -52,7 +52,7 @@ function ordinaryWindowsPath(value) {
   if (withoutDrive.includes(':') || /[\x00-\x1f]/.test(withoutDrive)) fail('NTFS alternate streams and control characters are not allowed.');
   for (const component of withoutDrive.split(/[\\/]+/)) {
     if (!component || component === '.' || component === '..') continue;
-    if (/[. ]$/.test(component) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(component)) fail('Windows device names and ambiguous trailing dots/spaces are not allowed.');
+    if (/[. ]$/.test(component) || /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\..*)?$/i.test(component)) fail('Windows device names and ambiguous trailing dots/spaces are not allowed.');
   }
 }
 // The Docker broker reuses these definitions and controls outbound access.
@@ -111,7 +111,7 @@ export async function createToolRuntime(config) {
         const file = config.auditFile;
         const info = await fs.stat(file).catch(() => null);
         if (info?.size > 2 * 1024 * 1024) { await fs.unlink(`${file}.1`).catch(() => {}); await fs.rename(file, `${file}.1`).catch(() => {}); }
-        await fs.appendFile(file, JSON.stringify({ time: new Date().toISOString(), tool: name, success }) + '\n', { mode: 0o600 });
+        await fs.appendFile(file, JSON.stringify({ time: new Date().toISOString(), tool: name, success, ...(config.executionMode === 'native' && { executionMode: 'native' }) }) + '\n', { mode: 0o600 });
       } catch { /* An audit write failure must not leak payloads into another logger. */ }
     });
     auditQueue = action.catch(() => {});
@@ -120,6 +120,11 @@ export async function createToolRuntime(config) {
 
   const handlers = {
     async computer_context() {
+      if (config.executionMode === 'native') {
+        return { name: 'LoomWard native host', execution_mode: 'native', platform: process.platform, roots,
+          default_cwd: defaultCwd, command_execution: false, registered_services: [...(config.nativeServices || [])],
+          command_security: 'Local account permissions apply. File operations and registered service actions require local approval.' };
+      }
       return { name: 'LoomWard File Worker', version: VERSION, platform: process.platform, architecture: process.arch, hostname: os.hostname(), roots, default_cwd: defaultCwd, command_execution: false, command_security: 'This runtime has no command execution capability. Commands are handled separately by the isolated Docker broker.', limits: { read_bytes: MAX_TEXT, edit_bytes: MAX_FILE, concurrent_file_operations: 4, file_timeout_ms: 15000 } };
     },
     async list_directory(args) {
@@ -330,5 +335,5 @@ export async function createToolRuntime(config) {
     closed = true;
     shutdown.abort();
   }
-  return { handleRpc, close };
+  return { handleRpc, close, audit };
 }

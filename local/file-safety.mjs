@@ -24,6 +24,11 @@ function regular(info) {
 export async function createFilePolicy(config, checkpoint) {
   const roots = [...new Set(await Promise.all(config.roots.map(p => fs.realpath(p))))];
   for (const root of roots) if (!(await fs.stat(root)).isDirectory()) throw new Error('Approved roots must be directories.');
+  // A mounted Linux workspace has its own mount boundary. In native mode also
+  // pin the chosen directory and compare its canonical spelling (including case).
+  const nativeRoots = config.executionMode === 'native'
+    ? new Map(await Promise.all(roots.map(async root => [root, identity(await fs.stat(root, { bigint: true }))]))) : null;
+  const inNativeRoot = (file, root) => file === root || file.startsWith(root + path.sep);
   const protectedPaths = [...new Set([config.stateDir, config.sourceRoot || path.resolve(import.meta.dirname, '..'), ...(config.protectedPaths || [])].map(p => path.resolve(p)))];
   for (let i = 0; i < protectedPaths.length; i++) protectedPaths[i] = await fs.realpath(protectedPaths[i]).catch(error => error.code === 'ENOENT' ? protectedPaths[i] : Promise.reject(error));
   for (const root of roots) {
@@ -32,7 +37,7 @@ export async function createFilePolicy(config, checkpoint) {
   const defaultCwd = await fs.realpath(config.defaultCwd || roots[0]);
   function permitted(file) {
     if (protectedPaths.some(protectedPath => beneath(file, protectedPath))) deny('The private connector state and trusted runtime paths are not exposed.');
-    if (!roots.some(root => beneath(file, root))) deny('Path is outside approved file roots.');
+    if (!roots.some(root => nativeRoots ? inNativeRoot(file, root) : beneath(file, root))) deny('Path is outside approved file roots.');
   }
   permitted(defaultCwd);
 
@@ -41,7 +46,11 @@ export async function createFilePolicy(config, checkpoint) {
     if (input !== undefined && (typeof input !== 'string' || !input.isWellFormed())) deny('Invalid Unicode file path.');
     const requested = path.resolve(defaultCwd, input ?? '.');
     permitted(requested);
-    const root = roots.filter(value => beneath(requested, value)).sort((a, b) => b.length - a.length)[0];
+    const root = roots.filter(value => nativeRoots ? inNativeRoot(requested, value) : beneath(requested, value))
+      .sort((a, b) => b.length - a.length)[0];
+    if (nativeRoots && (await fs.realpath(root) !== root || identity(await fs.lstat(root, { bigint: true })) !== nativeRoots.get(root))) {
+      deny('Approved directory changed. Restart the connector after reviewing the directory.');
+    }
     const components = path.relative(root, requested).split(path.sep).filter(Boolean);
     let cursor = root;
     for (let index = 0; index < components.length; index++) {
@@ -142,6 +151,7 @@ export async function createFilePolicy(config, checkpoint) {
       await handle.close(); handle = null;
       await resolve(temporary);
       if (identity(await fs.lstat(temporary)) !== identity(created)) deny('Temporary file identity changed.');
+      if (overwrite && prior !== null) await config.beforeReplace?.(file);
       if (overwrite) await assertVersion(file, prior);
       else await resolve(file, { create: true });
       checkpoint();

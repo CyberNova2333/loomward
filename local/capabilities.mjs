@@ -16,6 +16,10 @@ export const TOOL_CAPABILITY_GROUPS = Object.freeze({
   write_file: 'fileWrite',
   edit_file: 'fileWrite',
   delete_file: 'fileWrite',
+  list_processes: 'fileRead',
+  service_status: 'fileRead',
+  start_service: 'exec',
+  stop_service: 'exec',
   exec_command: 'exec',
   command_status: 'execControl',
   stop_command: 'execControl',
@@ -363,7 +367,7 @@ export function isToolEnabled(toolName, policy, { configAllowExec = true } = {})
     if (configAllowExec !== true || !effectivePolicy.allowExec) {
       return { enabled: false, capability: 'exec', reason: 'Command execution is disabled by local LoomWard capability settings.' };
     }
-    if (!effectivePolicy.fileRead) {
+    if (toolName === 'exec_command' && !effectivePolicy.fileRead) {
       return { enabled: false, capability: 'fileRead', reason: 'File reading is disabled; container command access to /workspace is blocked.' };
     }
     return checkIndividual();

@@ -182,6 +182,16 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal((await request('/mcp', { method: 'POST', headers: readonlyHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'write_file', arguments: {} } }) })).status, 403);
   assert.equal((await request('/mcp', { method: 'POST', headers: readonlyHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'exec_command', arguments: {} } }) })).status, 403);
 
+  for (const [name, status] of [['list_processes', 200], ['service_status', 200], ['start_service', 403], ['stop_service', 403]]) {
+    const response = await request('/mcp', {
+      method: 'POST', headers: readonlyHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call',
+        params: { name, arguments: name === 'list_processes' ? {} : { name: 'test-instance' } } }),
+    });
+    assert.equal(response.status, status, name);
+    await response.text();
+  }
+
   // Native Streamable SSE (Accept: text/event-stream) delivers sequential chunks and degraded single-response fallback.
   const sseRes = await request('/mcp', {
     method: 'POST',

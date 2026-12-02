@@ -9,9 +9,9 @@ import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpEr
 export { BridgeRelay };
 const providers = new Map();
 const generations = new Map();
-const READ_TOOLS = new Set(['computer_context', 'agentdock_context', 'list_directory', 'read_file', 'search_files']);
+const READ_TOOLS = new Set(['computer_context', 'agentdock_context', 'list_directory', 'read_file', 'search_files', 'list_processes', 'service_status']);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
-const EXEC_TOOLS = new Set(['exec_command', 'command_status', 'get_command', 'stop_command']);
+const EXEC_TOOLS = new Set(['exec_command', 'command_status', 'get_command', 'stop_command', 'start_service', 'stop_service']);
 
 function relay(env) { return env.RELAY.getByName('primary'); }
 

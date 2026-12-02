@@ -257,6 +257,15 @@ export function assertTrustedBinary(binaryPath, workspacePath) {
   return resolved;
 }
 
+// Missing executionMode denotes an older Docker installation only when its sandbox is enabled.
+// setup also writes a sandbox section, but has not published a protected runtime yet.
+export function protectedExecutionMode(config) {
+  if (config?.requireLocalApproval !== true) return null;
+  if ((config.executionMode === undefined || config.executionMode === 'docker') && config.sandbox?.enabled === true) return 'docker';
+  if (config.executionMode === 'native' && config.sandbox?.enabled === false) return 'native';
+  return null;
+}
+
 export function assertPinnedNode(config, stateDir) {
   let privateRoot = assertPrivateState(stateDir);
   if (config.nodeRoot) privateRoot = assertPrivateState(config.nodeRoot);

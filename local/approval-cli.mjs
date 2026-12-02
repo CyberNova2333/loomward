@@ -58,6 +58,9 @@ async function main() {
     if (!pending) { console.log('Cancelled.'); return; }
     console.log('\n=== REQUEST SUMMARY ===');
     const summaryArgs = pending.request.params?.arguments || {};
+    if (pending.request.execution?.mode === 'native') {
+      console.log(`Execution: native host · default directory: ${safeText(pending.request.execution.defaultCwd)}`);
+    }
     console.log(`Tool: ${safeText(pending.request.params?.name || '')}`);
     console.log(`Client: ${safeText(pending.request.authorization?.clientId || '')}`);
     if (typeof summaryArgs.path === 'string') console.log(`Path: ${safeText(summaryArgs.path)}`);

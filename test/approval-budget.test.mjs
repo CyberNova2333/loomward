@@ -49,6 +49,29 @@ test('valid nested metadata remains readable, exactly bound and approvable once'
   assert.notEqual(replay.id, first.id);
 });
 
+test('changing backend or native directory policy requires separate local approval', async t => {
+  const state = await fixture(t);
+  const approvals = new LocalApprovals(state, origin);
+  const body = call({});
+  const execution = { mode: 'native', defaultCwd: state, policyDigest: digest([state]) };
+  const grant = async opts => {
+    const pending = await approvals.authorize(body, auth, opts);
+    assert.equal(pending.approved, false);
+    await approveRequest(approvals.directory, await readJson(path.join(approvals.directory, pending.id + '.request.json')));
+    return pending.id;
+  };
+
+  const dockerId = await grant({});
+  const nativeId = await grant({ execution });
+  assert.notEqual(dockerId, nativeId);
+  const changed = { ...execution, policyDigest: digest([state, 'another directory']) };
+  const changedRequest = await approvals.authorize(body, auth, { execution: changed });
+  assert.equal(changedRequest.approved, false);
+  assert.notEqual(changedRequest.id, nativeId);
+  assert.equal((await approvals.authorize(body, auth, { execution })).approved, true);
+  assert.equal((await approvals.authorize(body, auth)).approved, true);
+});
+
 test('approval publication uses identical UTF-8 byte limits on write and read', async t => {
   const directory = await fixture(t);
   for (const maximum of [MAX_RECORD_BYTES, MAX_APPROVED_RECORD_BYTES]) {

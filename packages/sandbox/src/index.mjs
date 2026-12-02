@@ -16,6 +16,7 @@ import {
   isToolEnabled,
   readCapabilitiesSync,
 } from '../../../local/capabilities.mjs';
+import { buildNativeTools, createNativeRuntime } from '../../../local/native-runtime.mjs';
 import { getToolScopes } from '../../../local/request-policy.mjs';
 
 export { contract } from './contract.mjs';
@@ -38,10 +39,13 @@ export function createSandboxToolProvider({
   allowExec = true,
   allowOutbound = false,
   workspaceRoots,
+  nativeServices,
 } = {}) {
   let closed = false;
   const effectiveAllowExec = allowExec !== false;
-  const staticTools = buildSandboxTools(allowOutbound === true);
+  const native = nativeServices !== undefined;
+  const staticTools = native ? buildNativeTools(nativeServices) : buildSandboxTools(allowOutbound === true);
+  const available = new Set(staticTools.map(tool => tool.name));
 
   function isRuntimeLockedDown() {
     return typeof runtime?.isLockedDown === 'function' && runtime.isLockedDown() === true;
@@ -57,13 +61,14 @@ export function createSandboxToolProvider({
 
   return Object.freeze({
     id: 'sandbox-docker',
+    approvalContext: runtime?.approvalContext,
     executionBoundary: 'in-process-root',
     ownsTool(toolName) {
       return typeof toolName === 'string' && BUILTIN_SANDBOX_TOOL_SET.has(toolName);
     },
     getToolScopes() {
       const map = new Map();
-      for (const toolName of BUILTIN_SANDBOX_TOOLS) {
+      for (const toolName of available) {
         map.set(toolName, getToolScopes(toolName));
       }
       return map;
@@ -72,7 +77,7 @@ export function createSandboxToolProvider({
       if (closed) {
         return { enabled: false, capability: 'closed', reason: 'Sandbox tool provider is closed.' };
       }
-      if (!BUILTIN_SANDBOX_TOOL_SET.has(toolName)) {
+      if (!available.has(toolName)) {
         return { enabled: false, capability: 'unknown', reason: 'Unknown sandbox tool.' };
       }
       if (isRuntimeLockedDown() && !LOCKDOWN_EXEMPT_TOOLS.has(toolName)) {
@@ -94,10 +99,10 @@ export function createSandboxToolProvider({
     },
     async callTool(toolName, args = {}, options = {}) {
       if (closed) {
-        throw new Error('Sandbox Docker runtime is closed.');
+        throw new Error('Workspace runtime is closed.');
       }
       if (!runtime || typeof runtime.handleRpc !== 'function') {
-        throw new Error('Sandbox Docker runtime is not initialized.');
+        throw new Error('Workspace runtime is not initialized.');
       }
       const res = await runtime.handleRpc(
         { jsonrpc: '2.0', id: options?.rpcId ?? null, method: 'tools/call', params: { name: toolName, arguments: args ?? {} } },
@@ -112,10 +117,10 @@ export function createSandboxToolProvider({
     },
     async handleRpc(body, options = {}) {
       if (closed) {
-        throw new Error('Sandbox Docker runtime is closed.');
+        throw new Error('Workspace runtime is closed.');
       }
       if (!runtime || typeof runtime.handleRpc !== 'function') {
-        throw new Error('Sandbox Docker runtime is not initialized.');
+        throw new Error('Workspace runtime is not initialized.');
       }
       return runtime.handleRpc(body, options);
     },
@@ -125,7 +130,8 @@ export function createSandboxToolProvider({
         status: closed ? 'closed' : locked ? 'locked' : runtime ? 'ready' : 'standby',
         lockedDown: locked,
         allowExec: effectiveAllowExec,
-        allowOutbound: allowOutbound === true,
+        executionMode: native ? 'native' : 'docker',
+        allowOutbound: !native && allowOutbound === true,
       };
     },
     async close() {
@@ -146,7 +152,17 @@ export async function apply(ctx, config = {}) {
   const effectiveAllowOutbound = config.allowOutbound ?? config.sandboxConfig?.sandbox?.allowOutbound ?? false;
   const effectiveRoots = config.workspaceRoots ?? config.sandboxConfig?.roots;
 
+  const native = config.sandboxConfig?.executionMode === 'native';
   let runtime = config.runtime ?? null;
+  if (native && !runtime) {
+    runtime = await createNativeRuntime({
+      ...config.sandboxConfig,
+      stateDir: effectiveStateDir,
+      roots: effectiveRoots,
+      allowExec: effectiveAllowExec,
+      auditFile: config.sandboxConfig.auditFile || path.join(effectiveStateDir, 'audit.jsonl'),
+    });
+  }
   if (!runtime && config.sandboxConfig?.sandbox?.enabled === true) {
     const runtimeFactory = typeof config.createRuntime === 'function' ? config.createRuntime : createSandboxRuntime;
     const mergedConfig = {
@@ -166,6 +182,7 @@ export async function apply(ctx, config = {}) {
   }
   const provider = createSandboxToolProvider({
     runtime,
+    ...(native && { nativeServices: config.sandboxConfig.nativeServices ?? [] }),
     stateDir: effectiveStateDir,
     allowExec: effectiveAllowExec,
     allowOutbound: effectiveAllowOutbound,

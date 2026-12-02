@@ -21,12 +21,13 @@ export class LocalApprovals {
       if ((await fs.lstat(this.directory)).isSymbolicLink()) throw new Error('Approval directory must not be a link.');
     });
   }
-  authorize(body, authorization, { signal, force = false } = {}) {
+  authorize(body, authorization, { signal, force = false, execution } = {}) {
     if (!force && !requiresApproval(body)) return Promise.resolve({ approved: true });
     const action = this.queue.then(async () => {
       await this.ready;
       signal?.throwIfAborted();
       const subject = approvalSubject(this.origin, body, authorization);
+      if (execution) subject.execution = execution;
       const hash = digest(subject);
       const now = this.now();
       const entries = await fs.readdir(this.directory);

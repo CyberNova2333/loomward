@@ -5,11 +5,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { createToolRuntime } from '../local/tools.mjs';
 
-async function fixture(t) {
+async function fixture(t, executionMode) {
   const base = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-file-hardening-'));
   const root = path.join(base, 'workspace'), stateDir = path.join(base, 'state'), sourceRoot = path.join(base, 'runtime');
   await Promise.all([root, stateDir, sourceRoot].map(value => fs.mkdir(value)));
-  const runtime = await createToolRuntime({ roots: [root], stateDir, sourceRoot, allowExec: false });
+  const runtime = await createToolRuntime({ roots: [root], stateDir, sourceRoot, allowExec: false, executionMode });
   t.after(async () => {
     await runtime.close();
     assert.ok(path.resolve(base).startsWith(path.resolve(os.tmpdir()) + path.sep));
@@ -21,6 +21,17 @@ async function fixture(t) {
 }
 const ok = response => { assert.notEqual(response.result?.isError, true, response.result?.content?.[0]?.text); return response.result.structuredContent; };
 const denied = response => { assert.equal(response.result?.isError, true); return response.result.content[0].text; };
+
+test('native tools refuse a replaced registered root until the connector is restarted', async t => {
+  const { base, root, call } = await fixture(t, 'native');
+  ok(await call('write_file', { path: 'settings.txt', content: 'original' }));
+  await fs.rename(root, path.join(base, 'original-directory'));
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root, 'settings.txt'), 'replacement');
+  assert.match(denied(await call('read_file', { path: 'settings.txt' })), /directory changed/i);
+  assert.match(denied(await call('write_file', { path: 'another.txt', content: 'denied' })), /directory changed/i);
+  assert.deepEqual(await fs.readdir(root), ['settings.txt']);
+});
 
 test('runtime refuses workspaces overlapping private state or trusted code', async t => {
   const { base, root, stateDir, sourceRoot, call } = await fixture(t);
