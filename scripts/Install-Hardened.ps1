@@ -109,7 +109,18 @@ foreach($action in @('Start','Stop','Status','Password','Approve')) {
   Publish-Text (Join-Path $statePath ($action+'.cmd')) $content
 }
 $manifest=@{installedAt=[DateTime]::UtcNow.ToString('o');runtime=$destination;workspace=$workspacePath;image=$imageId;rpmManifestHash=$rpmManifestHash;sha256=@{}}
-Get-ChildItem -LiteralPath $destination -File -Recurse | Where-Object {$_.FullName -notlike '*\node_modules\*' -and $_.FullName -notlike '*\__pycache__\*' -and -not $_.Name.EndsWith('.pyc',[StringComparison]::OrdinalIgnoreCase)} | ForEach-Object {$manifest.sha256[$_.FullName.Substring($destination.Length+1).Replace('\','/')]=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+function Add-ReleaseHashes([string]$directory) {
+  foreach($item in Get-ChildItem -LiteralPath $directory -Force) {
+    if($item.PSIsContainer -and $item.Name -in @('node_modules','__pycache__')){continue}
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected link in protected runtime.'}
+    if($item.PSIsContainer){Add-ReleaseHashes $item.FullName}
+    elseif(-not $item.Name.EndsWith('.pyc',[StringComparison]::OrdinalIgnoreCase)){
+      $relative=$item.FullName.Substring($destination.Length+1).Replace('\','/')
+      $manifest.sha256[$relative]=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+  }
+}
+Add-ReleaseHashes $destination
 $manifestPath=Join-Path $statePath 'installation.json'
 if($old.sourceRoot -and [IO.Path]::GetDirectoryName($old.sourceRoot) -ieq $statePath -and [IO.Path]::GetFileName($old.sourceRoot) -cmatch '^runtime-\d{8}-\d{6}-[a-f0-9]{8}$'){
   $previous=$old.sourceRoot+'.installation.json'
