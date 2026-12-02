@@ -1,11 +1,11 @@
 ---
 title: 配置矩阵与运维脚本
-description: 完整列出 LoomWard · 织盾（原 AgentDock Bridge）的 wrangler.jsonc、Worker Secrets、本地 config.json、环境变量以及 PowerShell 与测试脚本矩阵。
+description: 完整列出 LoomWard · 织盾的 wrangler.jsonc、Worker Secrets、本地 config.json、环境变量以及 PowerShell 与测试脚本矩阵。
 ---
 
 # 配置矩阵与运维脚本
 
-LoomWard · 织盾（原 AgentDock Bridge）将配置明确划分为**云端网关**与**本机受保护状态目录**（默认 `%USERPROFILE%\.agentdock-bridge`）两层。任何真实域名、加密凭据与历史部署记录都不应进入 Git 版本库。
+LoomWard · 织盾将配置明确划分为**云端网关**与**本机受保护状态目录**（默认 `%USERPROFILE%\.agentdock-bridge`）两层。任何真实域名、加密凭据与历史部署记录都不应进入 Git 版本库。
 
 ## 1. Cloudflare Worker 配置（`wrangler.jsonc`）
 
@@ -13,7 +13,7 @@ LoomWard · 织盾（原 AgentDock Bridge）将配置明确划分为**云端网�
 
 | 配置字段 | 源模板默认示例 | 作用与约束 |
 | --- | --- | --- |
-| `name` | `agentdock-bridge` | Worker 服务名称 |
+| `name` | `loomward` | 新部署的 Worker 名称。已有部署沿用私有配置中的名称。 |
 | `main` | `cloud/index.mjs` | 云端入口模块（导出默认 `fetch` 与 `BridgeRelay`、`AuthCoordinator`） |
 | `compatibility_date` / `compatibility_flags` | `2026-10-28` / `["nodejs_compat", "global_fetch_strictly_public"]` | 启用 Node 兼容 API 并限制公共出站 fetch 行为 |
 | `preview_urls` | `false` | 关闭随机预览 URL，避免绕过 `PUBLIC_ORIGIN` 来源核对 |

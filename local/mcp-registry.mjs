@@ -369,10 +369,10 @@ export function assertSafeMcpHttpUrl(rawUrl, { blockedOrigins = [] } = {}) {
       const sameHostAndPort = bHost === hostname && bPort === pPort;
       const bothLoopbackSamePort = bLoopback && isLoopbackName && bPort === pPort;
       if (sameHostAndPort || bothLoopbackSamePort) {
-        throw new Error('HTTP MCP server URL cannot target AgentDock itself.');
+        throw new Error('HTTP MCP server URL cannot target LoomWard itself.');
       }
     } catch (err) {
-      if (err?.message?.includes('cannot target AgentDock')) throw err;
+      if (err?.message?.includes('cannot target LoomWard')) throw err;
     }
   }
   return parsed.toString();
@@ -394,7 +394,7 @@ export function assertSafeStdioCwd(rawCwd, stateDir) {
   if (stateDir) {
     const resolvedState = resolveRealPathAllowMissingLeaf(stateDir);
     if (beneath(resolvedCwd, resolvedState) || beneath(resolvedState, resolvedCwd)) {
-      throw new Error('MCP server cwd cannot overlap the protected AgentDock state directory.');
+      throw new Error('MCP server cwd cannot overlap the protected LoomWard state directory.');
     }
   }
   return resolvedCwd;

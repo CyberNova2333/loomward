@@ -132,6 +132,7 @@ test('JSON-RPC negotiation, malformed messages and disabled commands', async (t)
   const { runtime } = await fixture(t, { allowExec: false });
   const init = await runtime.handleRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
   assert.equal(init.result.protocolVersion, '2025-03-26');
+  assert.equal(init.result.serverInfo.name, 'loomward-file-worker');
   assert.equal(await runtime.handleRpc({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
   assert.equal((await runtime.handleRpc({ jsonrpc: '2.0', id: 'notif-1', method: 'notifications/initialized' })).error.code, -32601);
   assert.equal((await runtime.handleRpc([])).error.code, -32600);

@@ -1,11 +1,11 @@
 ---
 title: 项目定位与部署流程
-description: 了解 AgentDock Bridge 的三层信任模型、平台边界，以及从零到首次批准执行的完整部署步骤。
+description: 了解 LoomWard 的三层信任模型、平台边界，以及从零到首次批准执行的完整部署步骤。
 ---
 
 # 项目定位与部署流程
 
-AgentDock Bridge 是一个**单人专用的远程 MCP 代理网关**：把远端支持 MCP 与 OAuth 2.1 的客户端（如 ChatGPT）经由 Cloudflare Workers 连接到你自己的本机开发环境，并在每次敏感文件或命令调用前强制经过本机终端的人工逐参数批准，最后把实际操作隔离在只读 Linux Docker 容器中执行。
+LoomWard 是一个**单人专用的远程 MCP 代理网关**：把远端支持 MCP 与 OAuth 2.1 的客户端（如 ChatGPT）经由 Cloudflare Workers 连接到你自己的本机开发环境，并在每次敏感文件或命令调用前强制经过本机终端的人工逐参数批准，最后把实际操作隔离在只读 Linux Docker 容器中执行。
 
 ## 系统定位与平台边界
 
@@ -72,7 +72,7 @@ node scripts/host-cli.mjs upload-secrets
 使用仓库根目录上下文构建离线开发镜像，确保工具链与 `/opt/bridge` 内文件一致（`-t` 标签仅用于安装器查找并锁死 `sha256:...` 摘要）：
 
 ```powershell
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 ```
 
 ### 4. 安装受保护运行副本与部署云端网关

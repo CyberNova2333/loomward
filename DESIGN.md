@@ -1,7 +1,7 @@
 ---
 version: 1.0.0
-name: AgentDock Worker Remote Primer Design System
-description: 面向远程 MCP 桥接网关与 OAuth 2.1 授权页（agentdock-worker-remote）的 Primer 设计系统规范。与 CloudForge 同色系同风格，基于 GitHub Primer 功能原语定义零脚本（script-src 'none'）网关入口页与 OAuth 2.1 PKCE 授权同意书卡片的视觉与安全交互契约。
+name: LoomWard Primer Design System
+description: 面向远程 MCP 桥接网关与 OAuth 2.1 授权页（LoomWard）的 Primer 设计系统规范。与 CloudForge 同色系同风格，基于 GitHub Primer 功能原语定义零脚本（script-src 'none'）网关入口页与 OAuth 2.1 PKCE 授权同意书卡片的视觉与安全交互契约。
 colors:
   primary: '#0969da'
   accent-fg: '#0969da'
@@ -108,9 +108,9 @@ components:
     padding: '{spacing.xxs}'
 ---
 
-# AgentDock Worker Remote Primer 设计系统规范 (`DESIGN.md`)
+# LoomWard Primer 设计系统规范 (`DESIGN.md`)
 
-本文档是 [`agentdock-worker-remote`](README.md) 的设计系统规范，与 [`cloudforge/DESIGN.md`](https://github.com/CyberNova2333/cloudforge/blob/main/DESIGN.md) 保持**同色系同风格（GitHub Primer Functional Design System）**，专门指导 [`cloud/index.mjs`](cloud/index.mjs) 中的网关连接入口页（`documentPage`）与 OAuth 2.1 + PKCE 授权同意书页（`consentPage`）。
+本文档是 [LoomWard](README.md) 的设计系统规范，与 [`cloudforge/DESIGN.md`](https://github.com/CyberNova2333/cloudforge/blob/main/DESIGN.md) 保持**同色系同风格（GitHub Primer Functional Design System）**，专门指导 [`cloud/index.mjs`](cloud/index.mjs) 中的网关连接入口页（`documentPage`）与 OAuth 2.1 + PKCE 授权同意书页（`consentPage`）。
 
 ---
 

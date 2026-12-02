@@ -1,6 +1,6 @@
 ---
 title: Overview & Setup Workflow
-description: Scope boundaries, trust model, and end-to-end deployment flow for AgentDock Bridge.
+description: Scope boundaries, trust model, and end-to-end deployment flow for LoomWard.
 ---
 
 ::: warning AI Translation Notice
@@ -9,7 +9,7 @@ Translated/synchronized from the authoritative Chinese documentation ([简体中
 
 # Overview & Setup Workflow
 
-AgentDock Bridge is a **single-owner personal remote MCP gateway**. It connects remote MCP clients (such as ChatGPT) over Cloudflare Workers OAuth 2.1 + PKCE to your local workstation, waits for explicit human approval of exact arguments in a local terminal, and executes file and Bash tools inside a read-only Linux Docker container.
+LoomWard is a **single-owner personal remote MCP gateway**. It connects remote MCP clients (such as ChatGPT) over Cloudflare Workers OAuth 2.1 + PKCE to your local workstation, waits for explicit human approval of exact arguments in a local terminal, and executes file and Bash tools inside a read-only Linux Docker container.
 
 ## Runtime Scope & Platform Boundaries
 
@@ -61,7 +61,7 @@ Setup generates a 32-byte URL-safe `BRIDGE_TOKEN`, a 24-byte `OWNER_PASSWORD`, a
 ### 3. Build the Pinned Development Image
 
 ```sh
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 ```
 
 ### 4. Install the Hardened Host Copy & Deploy the Worker

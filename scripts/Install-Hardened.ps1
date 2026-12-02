@@ -3,7 +3,7 @@
 param(
   [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.agentdock-bridge')),
   [string]$Workspace='D:\Projects',
-  [string]$Image='agentdock-dev:2026-10-28',
+  [string]$Image='loomward-dev:2026-10-28',
   [string]$Context='desktop-linux',
   [switch]$AllowOutbound=$true,
   [string]$Proxy

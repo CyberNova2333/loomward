@@ -30,6 +30,7 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.ok(metadata.code_challenge_methods_supported.includes('S256'));
   const resource = await (await request('/.well-known/oauth-protected-resource/mcp')).json();
   assert.equal(resource.resource, `${origin}/mcp`);
+  assert.equal(resource.resource_name, 'LoomWard Personal Computer');
 
   const badRegistration = await request('/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Unsafe', redirect_uris: ['http://evil.example/callback'], token_endpoint_auth_method: 'none' }) });
   assert.equal(badRegistration.status, 400);
@@ -51,6 +52,7 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal(consent.headers.get('x-frame-options'), 'DENY');
   assert.equal(consent.headers.get('cache-control'), 'no-store');
   const page = await consent.text();
+  assert.match(page, /LoomWard · 织盾/);
   assert.ok(!page.includes('<img src=x'));
   assert.ok(page.includes('&#60;img src=x'));
   const handle = page.match(/name="handle" value="([^"]+)"/)?.[1];

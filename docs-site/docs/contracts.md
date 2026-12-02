@@ -1,6 +1,6 @@
 ---
 title: 接口与扩展契约
-description: 详述 AgentDock Bridge 的安全假设、云端 HTTP 与 OAuth 2.1 契约、10 项 MCP 工具上限、本机批准/防重放顺序及容器沙箱约束。
+description: 详述 LoomWard 的安全假设、云端 HTTP 与 OAuth 2.1 契约、10 项 MCP 工具上限、本机批准/防重放顺序及容器沙箱约束。
 ---
 
 # 接口与扩展契约

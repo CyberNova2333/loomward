@@ -1,7 +1,7 @@
 import type { ApiCatalogSpec } from './api-types'
 
 export const apiSpecZh: ApiCatalogSpec = {
-  project: 'AgentDock Bridge · 网关端点与 MCP 工具参考',
+  project: 'LoomWard · 网关端点与 MCP 工具参考',
   subtitle:
     '覆盖 Cloudflare Worker OAuth 2.1 + PKCE 网关端点、WSS 设备中继、Approve.cmd 精确批准沙箱约束，以及 10 个核心 MCP 工作区工具。',
   environments: [
@@ -380,7 +380,7 @@ curl -sS -X POST "{{BASE_URL}}/register" \\
 }
 
 export const apiSpecEn: ApiCatalogSpec = {
-  project: 'AgentDock Bridge · Gateway & MCP Reference',
+  project: 'LoomWard · Gateway & MCP Reference',
   subtitle:
     'Interactive specification covering Cloudflare Workers OAuth 2.1 + PKCE routes, WSS connector relay, exact Approve.cmd confirmation, and all 10 hardened MCP workspace tools.',
   environments: [

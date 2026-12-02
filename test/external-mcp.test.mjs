@@ -262,7 +262,7 @@ test('mcp-registry enforces outside-workspace isolation, 0600 fail-closed guards
   assert.throws(() => assertSafeMcpHttpUrl('https://user:pass@example.com/mcp'), /credentials/);
   assert.throws(
     () => assertSafeMcpHttpUrl('http://localhost:18797/api/capabilities', { blockedOrigins: ['http://127.0.0.1:18797'] }),
-    /cannot target AgentDock/,
+    /cannot target LoomWard/,
   );
 
   // Reject dangerous loader env overrides & stateDir cwd
@@ -280,7 +280,7 @@ test('mcp-registry enforces outside-workspace isolation, 0600 fail-closed guards
     transport: 'stdio',
     command: 'node',
     cwd: stateDir,
-  }, { workspaceRoots: [workspace] }), /protected AgentDock state directory/);
+  }, { workspaceRoots: [workspace] }), /protected LoomWard state directory/);
 
   // Save valid server with secret env, verify write-only summary and secret preservation on partial edit
   const saved = upsertMcpServerSync(stateDir, {
@@ -712,7 +712,7 @@ test('external MCP security hardening: C1 env/cwd isolation, H2 secret rotation 
   // H7: trailing-dot origin, cloud metadata, IPv4-mapped IPv6, and non-127.0.0.1 loopback blocked
   assert.throws(
     () => assertSafeMcpHttpUrl('https://bridge.example.test./mcp', { blockedOrigins: ['https://bridge.example.test'] }),
-    /cannot target AgentDock/,
+    /cannot target LoomWard/,
   );
   assert.throws(() => assertSafeMcpHttpUrl('https://169.254.169.254/latest/meta-data'), /blocked or reserved/);
   assert.throws(() => assertSafeMcpHttpUrl('http://127.0.0.2:8080/mcp'), /https/);

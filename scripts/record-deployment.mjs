@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import https from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { cloudflare } from './cloudflare-api.mjs';
+import { cloudflare, configuredWorkerName } from './cloudflare-api.mjs';
 import { proxyCandidates } from '../local/connector.mjs';
 
 const sha256File = filePath => new Promise((resolve, reject) => {
@@ -18,11 +18,11 @@ const sha256File = filePath => new Promise((resolve, reject) => {
 });
 
 const root = path.resolve(import.meta.dirname, '..');
-const worker = 'agentdock-bridge';
 const [account, hostname] = process.argv.slice(2);
 if (!/^[a-f0-9]{32}$/.test(account || '') || !/^[a-z0-9.-]+$/i.test(hostname || '')) {
   throw new Error('Usage: node scripts/record-deployment.mjs <cloudflare-account-id> <public-hostname>');
 }
+const worker = await configuredWorkerName();
 const [domains, deployments] = await Promise.all([
   cloudflare(`/accounts/${account}/workers/domains`),
   cloudflare(`/accounts/${account}/workers/scripts/${worker}/deployments`),

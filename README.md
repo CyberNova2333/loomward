@@ -23,7 +23,7 @@
   <a href="https://loomward.cbnv.me/">在线文档站</a> · <a href="docs-site/index.md">文档站源码</a> · <a href="repo-docs/README.md">源码阅读指南</a>
 </p>
 
-面向单人开发者的综合本地 Agent 安全管控平台（前身为 `AgentDock Bridge`，现已升级为 **LoomWard · 织盾** `pnpm workspace` monorepo）：以 **Cordis 4** 微内核、冻结根插件清单（RPM）与无状态 `PolicyTree` 为治理底座，结合 Cloudflare Workers OAuth 2.1 远程中继、跨平台（Windows / macOS / Linux）本机逐参人工审批、只读 Linux Docker 沙箱、第三方 MCP 聚合接入、R1–R7 防泄漏护栏与人机协作决策台账。
+面向单人开发者的综合本地 Agent 安全管控平台：以 **Cordis 4** 微内核、冻结根插件清单（RPM）与无状态 `PolicyTree` 为治理底座，结合 Cloudflare Workers OAuth 2.1 远程中继、跨平台（Windows / macOS / Linux）本机逐参人工审批、只读 Linux Docker 沙箱、第三方 MCP 聚合接入、R1–R7 防泄漏护栏与人机协作决策台账。
 
 ## Monorepo 结构与归档分支
 
@@ -87,7 +87,7 @@ pnpm install --frozen-lockfile && pnpm run check && pnpm test
 Copy-Item wrangler.jsonc.example wrangler.jsonc   # 按实际域名修改 PUBLIC_ORIGIN
 .\scripts\Setup.ps1 -Roots "<workspace-path>" -Origin "https://<your-bridge-domain>"
 .\scripts\Secrets.ps1 -Action Upload
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 .\scripts\Install-Hardened.ps1 -Workspace "<workspace-path>"
 pnpm run deploy
 & "$env:USERPROFILE\.agentdock-bridge\Start.cmd"
@@ -100,7 +100,7 @@ pnpm install --frozen-lockfile && pnpm run check && pnpm test
 cp wrangler.jsonc.example wrangler.jsonc          # 按实际域名修改 PUBLIC_ORIGIN
 node scripts/host-cli.mjs setup --roots "<workspace-path>" --origin "https://<your-bridge-domain>"
 node scripts/host-cli.mjs upload-secrets
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 node scripts/host-cli.mjs install --workspace "<workspace-path>"
 pnpm run deploy
 ~/.agentdock-bridge/start

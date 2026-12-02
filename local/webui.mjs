@@ -930,7 +930,7 @@ export async function collectStatusSnapshot({
           openWorldHint: true,
         },
         canDo: [
-          `经由 AgentDock 聚合调用第三方 MCP 服务「${srv.name}」（${srv.transport.toUpperCase()}）的工具 ${tool.name}`,
+          `经由 LoomWard 聚合调用第三方 MCP 服务「${srv.name}」（${srv.transport.toUpperCase()}）的工具 ${tool.name}`,
           '服务配置与密钥单独保存于挂载工作区之外的 0600 私有文件，修改后实时生效无需重启连接器',
         ],
         limits: [
@@ -1141,7 +1141,7 @@ export async function startWebUiServer({
   serviceController,
 } = {}) {
   if (!isLoopbackHost(host)) {
-    throw new Error('AgentDock WebUI must bind strictly to a loopback interface (127.0.0.1, localhost, or ::1).');
+    throw new Error('LoomWard WebUI must bind strictly to a loopback interface (127.0.0.1, localhost, or ::1).');
   }
   const resolvedState = validateStateDir(stateDir, requirePrivateState);
   const startupConfig = readTrustedJsonFile(path.join(resolvedState, 'config.json'), requirePrivateState);
@@ -1913,11 +1913,11 @@ export async function startWebUiServer({
           challengeId,
           publicKey: {
             challenge,
-            rp: { name: 'AgentDock Bridge WebUI', id: 'localhost' },
+            rp: { name: 'LoomWard Console', id: 'localhost' },
             user: {
               id: toBase64Url(crypto.createHash('sha256').update(resolvedState).digest().subarray(0, 16)),
               name: safeUserLabel(),
-              displayName: 'AgentDock Owner',
+              displayName: 'LoomWard Owner',
             },
             pubKeyCredParams: [
               { type: 'public-key', alg: -7 },

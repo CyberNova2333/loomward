@@ -230,7 +230,7 @@ function createStdioMcpSession(serverConfig, { stateDir } = {}) {
           safeWriteLine(JSON.stringify({
             jsonrpc: '2.0',
             id: msg.id,
-            error: { code: -32601, message: 'Method not supported by AgentDock MCP client.' },
+            error: { code: -32601, message: 'Method not supported by LoomWard MCP client.' },
           }));
         }
       }
@@ -448,7 +448,7 @@ function createStdioMcpSession(serverConfig, { stateDir } = {}) {
           pending.delete(id);
           clearTimeout(entry.timer);
         }
-        sendNotification('notifications/cancelled', { requestId: id, reason: 'Request cancelled by AgentDock' });
+        sendNotification('notifications/cancelled', { requestId: id, reason: 'Request cancelled by LoomWard' });
         const err = new Error('External MCP request cancelled.');
         err.category = 'cancelled';
         reject(err);
@@ -994,7 +994,7 @@ async function initializeAndList(session, { timeoutMs = 30000, signal } = {}) {
     {
       protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'agentdock-bridge', version: '2.0.0' },
+      clientInfo: { name: 'loomward', version: '2.0.0' },
     },
     { timeoutMs: remaining(), signal },
   );
@@ -1331,10 +1331,10 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
       return { enabled: false, capability: `mcp:${parsed.serverId}`, reason: `External MCP server "${parsed.serverId}" is not configured.` };
     }
     if (!server.enabled) {
-      return { enabled: false, capability: `mcp:${parsed.serverId}`, reason: `External MCP server "${server.name}" is disabled in local AgentDock settings.` };
+      return { enabled: false, capability: `mcp:${parsed.serverId}`, reason: `External MCP server "${server.name}" is disabled in local LoomWard settings.` };
     }
     if ((server.disabledTools || []).includes(parsed.toolName)) {
-      return { enabled: false, capability: `mcp:${fullToolName}`, reason: `External MCP tool "${fullToolName}" is individually disabled in local AgentDock settings.` };
+      return { enabled: false, capability: `mcp:${fullToolName}`, reason: `External MCP tool "${fullToolName}" is individually disabled in local LoomWard settings.` };
     }
     const tools = getServerTools(server);
     if (!tools.some(t => t.name === parsed.toolName)) {

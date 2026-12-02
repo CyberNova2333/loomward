@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { computeManifestHash } from '../packages/shared/src/index.mjs';
-import { cloudflare } from './cloudflare-api.mjs';
+import { cloudflare, configuredWorkerName } from './cloudflare-api.mjs';
 import { buildReleaseRpm } from './generate-rpm.mjs';
 import { defaultStateDirectory, proxyCandidates } from '../local/connector.mjs';
 const exec = promisify(execFile);
@@ -102,11 +102,12 @@ if (!config.nodeRoot || !/^[a-f0-9]{64}$/.test(config.nodeSha256 || '') || await
 const [account] = process.argv.slice(2);
 if (!/^[a-f0-9]{32}$/.test(account || '')) throw new Error('Usage: node scripts/record-hardening.mjs <cloudflare-account-id>');
 const hostname = new URL(config.origin).hostname;
+const worker = await configuredWorkerName();
 const [domains, deployments] = await Promise.all([
   cloudflare(`/accounts/${account}/workers/domains`),
-  cloudflare(`/accounts/${account}/workers/scripts/agentdock-bridge/deployments`),
+  cloudflare(`/accounts/${account}/workers/scripts/${worker}/deployments`),
 ]);
-if (!domains.some(domain => domain.hostname === hostname && domain.service === 'agentdock-bridge')) throw new Error('Domain binding mismatch');
+if (!domains.some(domain => domain.hostname === hostname && domain.service === worker)) throw new Error('Domain binding mismatch');
 const health = await probeHealth(config.origin);
 if (health.status !== 200 || !health.body.connectorOnline) throw new Error('Public connector is offline');
 const hashes = {};
@@ -165,6 +166,6 @@ for (const relative of Object.keys(hashes)) {
 }
 const inventory = await exec(config.sandbox.dockerPath, ['--context', config.sandbox.context, 'run', '--rm', '--network', 'none', '--read-only', '--entrypoint', '/bin/cat', config.sandbox.image, '/opt/bridge/os-packages.txt', '/opt/bridge/npm-packages.json'], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });
 await fs.writeFile(path.join(root, 'artifacts/container-packages.txt'), inventory.stdout);
-const record = { time: new Date().toISOString(), review: 'fix-round5-2026-10-30', fixedFindings: ['R5-01','R5-02','R5-03'], hardening: ['full consent CSP', 'private-state ancestor trust', 'bounded read-only Docker initialization retries'], accountId: account, worker: 'agentdock-bridge', mcpUrl: `${config.origin}/mcp`, deployment: deployments.deployments?.[0] || deployments[0], health, tests: { passed, failed, skipped, cancelled }, acceptance, lifecycle, runtime: config.sourceRoot, nodeRuntime: {path:config.nodePath,root:config.nodeRoot,sha256:config.nodeSha256}, workspace: config.roots, containerPath: '/workspace', image: config.sandbox.image, localApprovalRequired: true, secretsRotatedThisRound: false, oldOAuthGrantsInvalidated: false, stateDirectory: stateDir, sourceSha256: hashes, limitations: ['Full mounted-project access includes any project-local credentials.', 'Worker remains a trusted intermediary for content and output.', 'Custom Windows file ACLs cause file-tool replacements to be refused; approved shell access is unrestricted within projects.', 'CLIs are installed without copying host login credentials.', 'ChatGPT account connection is not tested.'] };
+const record = { time: new Date().toISOString(), review: 'fix-round5-2026-10-30', fixedFindings: ['R5-01','R5-02','R5-03'], hardening: ['full consent CSP', 'private-state ancestor trust', 'bounded read-only Docker initialization retries'], accountId: account, worker, mcpUrl: `${config.origin}/mcp`, deployment: deployments.deployments?.[0] || deployments[0], health, tests: { passed, failed, skipped, cancelled }, acceptance, lifecycle, runtime: config.sourceRoot, nodeRuntime: {path:config.nodePath,root:config.nodeRoot,sha256:config.nodeSha256}, workspace: config.roots, containerPath: '/workspace', image: config.sandbox.image, localApprovalRequired: true, secretsRotatedThisRound: false, oldOAuthGrantsInvalidated: false, stateDirectory: stateDir, sourceSha256: hashes, limitations: ['Full mounted-project access includes any project-local credentials.', 'Worker remains a trusted intermediary for content and output.', 'Custom Windows file ACLs cause file-tool replacements to be refused; approved shell access is unrestricted within projects.', 'CLIs are installed without copying host login credentials.', 'ChatGPT account connection is not tested.'] };
 await fs.writeFile(path.join(root, 'artifacts/hardening-deployment.json'), JSON.stringify(record, null, 2));
 console.log(JSON.stringify({ worker: record.worker, health: health.status, tests: record.tests, acceptance: acceptance.success, image: record.image }));

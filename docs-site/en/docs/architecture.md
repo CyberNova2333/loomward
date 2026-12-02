@@ -9,13 +9,13 @@ Translated/synchronized from the authoritative Chinese documentation ([架构全
 
 # Architecture & Security ADRs
 
-AgentDock Bridge enforces three strict separation planes: **no persisted workspace secrets on Cloudflare**, **no direct host command/file execution in the connector process**, and **no host tokens or default outbound networking inside the Linux container**.
+LoomWard enforces three strict separation planes: **no persisted workspace secrets on Cloudflare**, **no direct host command/file execution in the connector process**, and **no host tokens or default outbound networking inside the Linux container**.
 
 ## Interactive Topology Diagram
 
 <DiagramFrame
   src="/diagrams/worker-architecture.html"
-  title="AgentDock Bridge Topology (pan / zoom / inspect supported)"
+  title="LoomWard Topology (pan / zoom / inspect supported)"
   aspect="940 / 448"
   new-tab-label="Open Fullscreen ↗"
 />

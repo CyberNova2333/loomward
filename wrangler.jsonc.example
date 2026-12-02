@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "agentdock-bridge",
+  "name": "loomward",
   "main": "cloud/index.mjs",
   "compatibility_date": "2026-10-28",
   "compatibility_flags": [

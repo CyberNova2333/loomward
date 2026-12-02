@@ -12,7 +12,7 @@
   "category": "ai-agent",
   "featured": true,
   "order": 6,
-  "repository": "https://github.com/CyberNova2333/agentdock-worker-remote",
+  "repository": "https://github.com/CyberNova2333/loomward",
   "homepage": "https://loomward.cbnv.me",
   "docsUrl": "https://loomward.cbnv.me/docs/",
   "license": "AGPL-3.0-only",

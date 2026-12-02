@@ -43,6 +43,15 @@ async function resolveCloudflareToken() {
   throw new Error('Wrangler OAuth login or CLOUDFLARE_API_TOKEN not found');
 }
 
+export async function configuredWorkerName(configFile = path.resolve(import.meta.dirname, '../wrangler.jsonc')) {
+  const { unstable_readConfig } = await import('wrangler');
+  const { name } = unstable_readConfig({ config: configFile }, { hideWarnings: true });
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(name)) {
+    throw new Error('Set the deployed Worker name in the private Wrangler configuration.');
+  }
+  return name;
+}
+
 export async function cloudflare(pathname, options = {}) {
   if (typeof pathname !== 'string' || !pathname.startsWith('/') || pathname.startsWith('//')) {
     throw new Error('Cloudflare API resource path must begin with a single "/".');

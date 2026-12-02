@@ -340,19 +340,19 @@ export function isToolEnabled(toolName, policy, { configAllowExec = true } = {})
   }
   const group = TOOL_CAPABILITY_GROUPS[toolName];
   const checkIndividual = () => (effectivePolicy.tools?.[toolName] === false
-    ? { enabled: false, capability: `tool:${toolName}`, reason: `Tool "${toolName}" is individually disabled in local AgentDock settings.` }
+    ? { enabled: false, capability: `tool:${toolName}`, reason: `Tool "${toolName}" is individually disabled in local LoomWard settings.` }
     : { enabled: true, capability: group });
 
   if (group === 'context') return checkIndividual();
   if (group === 'fileRead') {
     return effectivePolicy.fileRead
       ? checkIndividual()
-      : { enabled: false, capability: 'fileRead', reason: 'File reading is disabled by local AgentDock capability settings.' };
+      : { enabled: false, capability: 'fileRead', reason: 'File reading is disabled by local LoomWard capability settings.' };
   }
   if (group === 'fileWrite') {
     return effectivePolicy.fileWrite
       ? checkIndividual()
-      : { enabled: false, capability: 'fileWrite', reason: 'File writing is disabled by local AgentDock capability settings.' };
+      : { enabled: false, capability: 'fileWrite', reason: 'File writing is disabled by local LoomWard capability settings.' };
   }
   if (group === 'execControl') {
     return configAllowExec === true
@@ -361,7 +361,7 @@ export function isToolEnabled(toolName, policy, { configAllowExec = true } = {})
   }
   if (group === 'exec') {
     if (configAllowExec !== true || !effectivePolicy.allowExec) {
-      return { enabled: false, capability: 'exec', reason: 'Command execution is disabled by local AgentDock capability settings.' };
+      return { enabled: false, capability: 'exec', reason: 'Command execution is disabled by local LoomWard capability settings.' };
     }
     if (!effectivePolicy.fileRead) {
       return { enabled: false, capability: 'fileRead', reason: 'File reading is disabled; container command access to /workspace is blocked.' };

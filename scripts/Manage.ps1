@@ -141,7 +141,7 @@ if($Action -eq 'Stop') {
 if($Action -eq 'Start') {
   $config=Get-Content -LiteralPath (Join-Path $statePath 'config.json') -Raw | ConvertFrom-Json
   if(-not $config.sandbox.enabled -or -not $config.requireLocalApproval){throw 'Install the hardened runtime and local approval policy first.'}
-  if($config.sourceRoot -ine $root){throw 'Start using the protected Start.cmd in the private AgentDockBridge directory.'}
+  if($config.sourceRoot -ine $root){throw 'Start using the protected Start.cmd in the private LoomWard state directory.'}
   $null=Assert-PinnedNode $config $statePath
   Clear-NodeOverrides
   if(OwnedProcess $processFile $self){'Already running.';exit}

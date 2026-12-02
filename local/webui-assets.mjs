@@ -16,7 +16,7 @@ export function renderWebUiHtml({ csrfToken }) {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="agentdock-csrf" content="${escapeHtmlAttr(csrfToken)}" />
-  <title>AgentDock Bridge · 本机控制台</title>
+  <title>LoomWard · 本机控制台</title>
   <link rel="stylesheet" href="/styles.css" />
   <script defer src="/app.js"></script>
 </head>
@@ -42,7 +42,7 @@ export function renderWebUiHtml({ csrfToken }) {
           </div>
           <div class="brand-copy">
             <div class="brand-title-row">
-              <h1>AgentDock Bridge</h1>
+              <h1>LoomWard · 织盾</h1>
               <span class="brand-tag">Console</span>
             </div>
             <p class="subtitle">受保护的本机沙盒控制台</p>
@@ -474,7 +474,7 @@ export function renderWebUiHtml({ csrfToken }) {
           <div class="panel-head panel-head-wrap">
             <div>
               <h2>第三方 MCP 服务接入与工具聚合</h2>
-              <p class="panel-note">支持接入本机 <code>stdio</code> 子进程或远程 <code>Streamable HTTP</code> MCP 服务；工具自动以 <code>mcp__&lt;serverId&gt;__&lt;tool&gt;</code> 聚合进 AgentDock。<strong>第三方 MCP 运行在 Docker 容器沙盒之外</strong>，每次调用仍须经本机精确审批，配置独立保存于工作区外 <code>0600</code> 私有文件 <code>mcp-servers.json</code>。</p>
+              <p class="panel-note">支持接入本机 <code>stdio</code> 子进程或远程 <code>Streamable HTTP</code> MCP 服务；工具自动以 <code>mcp__&lt;serverId&gt;__&lt;tool&gt;</code> 聚合进 LoomWard。<strong>第三方 MCP 运行在 Docker 容器沙盒之外</strong>，每次调用仍须经本机精确审批，配置独立保存于工作区外 <code>0600</code> 私有文件 <code>mcp-servers.json</code>。</p>
             </div>
             <div class="mcp-banner-stats">
               <span class="meta-pill is-brand" id="mcp-summary-servers">0 个服务</span>

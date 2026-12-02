@@ -23,7 +23,7 @@
   <a href="https://loomward.cbnv.me/en/">Live Documentation</a> · <a href="docs-site/en/index.md">Docs Source</a> · <a href="repo-docs/README.md">Source Walkthrough (ZH)</a>
 </p>
 
-Personal local Agent security and control plane (evolved from `AgentDock Bridge` into the **LoomWard** `pnpm workspace` monorepo): built on a **Cordis 4** microkernel with frozen Root Plugin Manifests (RPM) and stateless `PolicyTree` guards, unifying Cloudflare Workers OAuth 2.1 remote MCP relay, exact local approval on Windows/macOS/Linux, disposable read-only Linux Docker sandboxes, third-party MCP aggregation, R1–R7 anti-leak guardrails, and a Human-Agent decision ledger.
+Personal local Agent security and control plane: built on a **Cordis 4** microkernel with frozen Root Plugin Manifests (RPM) and stateless `PolicyTree` guards, unifying Cloudflare Workers OAuth 2.1 remote MCP relay, exact local approval on Windows/macOS/Linux, disposable read-only Linux Docker sandboxes, third-party MCP aggregation, R1–R7 anti-leak guardrails, and a Human-Agent decision ledger.
 
 ## Monorepo Layout & Archive Branches
 
@@ -45,7 +45,7 @@ Built-in LLM semantic moderation, model lifecycle management, and dedicated inje
 
 ## Capabilities & Explicit Non-Goals
 
-| Dimension | What AgentDock Bridge Delivers | Explicit Non-Goals & Hard Bounds |
+| Dimension | What LoomWard Delivers | Explicit Non-Goals & Hard Bounds |
 | --- | --- | --- |
 | Cloud Auth & Relay | OAuth 2.1 + PKCE S256, zero-script CSP consent HTML, generation-based password invalidation, outbound `WSS /bridge` | **No** multi-tenancy (single `owner` only) or SSE response streaming; Cloudflare & upstream AI platforms see payloads |
 | Local Approval | All tools outside `computer_context`, `command_status`, `stop_command` require exact local approval in the terminal or POSIX WebUI | `5`-minute pending TTL (`64` queue cap); **zero auto-replay** on `504`; headless Linux without a keyring uses `0600` file secrets |
@@ -73,7 +73,7 @@ pnpm install --frozen-lockfile && pnpm run check && pnpm test
 Copy-Item wrangler.jsonc.example wrangler.jsonc   # Set PUBLIC_ORIGIN to your domain
 .\scripts\Setup.ps1 -Roots "<workspace-path>" -Origin "https://<your-bridge-domain>"
 .\scripts\Secrets.ps1 -Action Upload
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 .\scripts\Install-Hardened.ps1 -Workspace "<workspace-path>"
 pnpm run deploy
 & "$env:USERPROFILE\.agentdock-bridge\Start.cmd"
@@ -86,7 +86,7 @@ pnpm install --frozen-lockfile && pnpm run check && pnpm test
 cp wrangler.jsonc.example wrangler.jsonc          # Set PUBLIC_ORIGIN to your domain
 node scripts/host-cli.mjs setup --roots "<workspace-path>" --origin "https://<your-bridge-domain>"
 node scripts/host-cli.mjs upload-secrets
-docker build -f container/Dockerfile -t agentdock-dev:2026-10-28 .
+docker build -f container/Dockerfile -t loomward-dev:2026-10-28 .
 node scripts/host-cli.mjs install --workspace "<workspace-path>"
 pnpm run deploy
 ~/.agentdock-bridge/start

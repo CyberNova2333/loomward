@@ -39,7 +39,7 @@ export default defineConfig({
           { text: '原理与导览', link: '/docs/architecture' },
         ],
         socialLinks: [
-          { icon: 'github', link: 'https://github.com/CyberNova2333/agentdock-worker-remote' },
+          { icon: 'github', link: 'https://github.com/CyberNova2333/loomward' },
         ],
         sidebar: [
           {
@@ -86,7 +86,7 @@ export default defineConfig({
           { text: 'Architecture', link: '/en/docs/architecture' },
         ],
         socialLinks: [
-          { icon: 'github', link: 'https://github.com/CyberNova2333/agentdock-worker-remote' },
+          { icon: 'github', link: 'https://github.com/CyberNova2333/loomward' },
         ],
         sidebar: [
           {

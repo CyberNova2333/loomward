@@ -15,6 +15,7 @@ Configuration is separated cleanly into **Cloudflare Worker configuration** and 
 
 | Setting | Example / Binding | Purpose |
 | --- | --- | --- |
+| `name` | `loomward` | Worker name for new deployments. Keep the existing name in private Wrangler configuration when upgrading. |
 | `main` | `cloud/index.mjs` | Edge entrypoint exporting default `fetch`, `BridgeRelay`, and `AuthCoordinator` |
 | `compatibility_date` / flags | `2026-10-28`, `nodejs_compat`, `global_fetch_strictly_public` | Enables Node compatibility and restricts Worker fetches to public endpoints |
 | `preview_urls` | `false` | Disables ephemeral preview hostnames that bypass `PUBLIC_ORIGIN` checks |

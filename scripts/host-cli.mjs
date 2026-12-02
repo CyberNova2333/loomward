@@ -290,7 +290,7 @@ export function setupHost({
 export async function installHardened({
   stateDir = defaultStateDirectory(),
   workspace,
-  image = 'agentdock-dev:2026-10-28',
+  image = 'loomward-dev:2026-10-28',
   context,
   docker,
   proxy,
@@ -921,7 +921,7 @@ export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = 
 
   const bridgeUnit = [
     '[Unit]',
-    'Description=AgentDock Bridge Local Connector',
+    'Description=LoomWard Local Connector',
     'After=network-online.target gnome-keyring-daemon.service dbus.service',
     'Wants=network-online.target',
     'StartLimitIntervalSec=0',
@@ -941,7 +941,7 @@ export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = 
 
   const webuiUnit = [
     '[Unit]',
-    'Description=AgentDock Bridge Local Monitoring WebUI',
+    'Description=LoomWard Local Monitoring WebUI',
     'After=network-online.target',
     'Wants=network-online.target',
     'StartLimitIntervalSec=0',
@@ -1229,7 +1229,7 @@ async function main() {
       const result = await installHardened({
         stateDir,
         workspace: flags.workspace,
-        image: flags.image || 'agentdock-dev:2026-10-28',
+        image: flags.image || 'loomward-dev:2026-10-28',
         context: flags.context,
         docker: flags.docker,
         proxy: flags.proxy,

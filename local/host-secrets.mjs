@@ -158,7 +158,7 @@ function writeBackendPayloadSync({ backend, stateDir, service, account, payload 
     assertKeyringIdentifier(service, account);
     const bin = secretToolExecutable();
     if (!bin) throw new Error('secret-tool is not installed.');
-    execFileSync(bin, ['store', `--label=AgentDock Bridge (${account})`, 'service', service, 'account', account], {
+    execFileSync(bin, ['store', `--label=LoomWard (${account})`, 'service', service, 'account', account], {
       input: encoded,
       encoding: 'utf8',
       timeout: 15000,
