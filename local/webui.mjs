@@ -8,7 +8,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { TOOL_DEFINITIONS } from './tools.mjs';
+import { buildNativeTools } from './native-runtime.mjs';
 import { buildSandboxTools } from './sandbox.mjs';
 import {
   APPROVAL_EXEMPT_TOOLS,
@@ -299,7 +299,14 @@ const TOOL_META_CATALOG = {
   },
 };
 
-const KNOWN_TOOL_NAMES = new Set(TOOL_DEFINITIONS.map(def => def.name));
+const NATIVE_TOOL_TITLES = {
+  computer_context: '宿主运行环境与工作区',
+  list_processes: '查看宿主进程',
+  service_status: '查看已登记服务状态',
+  start_service: '启动已登记服务',
+  stop_service: '停止已登记服务',
+};
+const KNOWN_TOOL_NAMES = new Set(Object.keys(TOOL_CAPABILITY_GROUPS));
 
 function emptyToolStats() {
   return {
@@ -314,7 +321,7 @@ function emptyToolStats() {
   };
 }
 
-function buildSampleArguments(def) {
+function buildSampleArguments(def, native = false) {
   const sampleMap = {
     computer_context: {},
     list_directory: { path: '/workspace', limit: 200 },
@@ -327,7 +334,11 @@ function buildSampleArguments(def) {
     command_status: { command_id: '<uuid>' },
     stop_command: { command_id: '<uuid>' },
   };
-  if (!def?.external && Object.hasOwn(sampleMap, def?.name)) return sampleMap[def.name];
+  if (!def?.external && Object.hasOwn(sampleMap, def?.name)) {
+    const sample = sampleMap[def.name];
+    if (native && sample.path) return { ...sample, path: sample.path === '/workspace' ? '.' : sample.path.slice('/workspace/'.length) };
+    return sample;
+  }
   const out = {};
   const rawProps = def?.inputSchema?.properties;
   if (!rawProps || typeof rawProps !== 'object' || Array.isArray(rawProps)) return out;
@@ -335,7 +346,8 @@ function buildSampleArguments(def) {
   for (const [k, s] of Object.entries(rawProps)) {
     if (count >= 64) break;
     if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
-    if (s.type === 'integer' || s.type === 'number') out[k] = Number.isFinite(s.minimum) ? s.minimum : 1;
+    if (Array.isArray(s.enum) && s.enum.length) out[k] = s.enum[0];
+    else if (s.type === 'integer' || s.type === 'number') out[k] = Number.isFinite(s.minimum) ? s.minimum : 1;
     else if (s.type === 'boolean') out[k] = false;
     else if (s.type === 'array') out[k] = [];
     else if (s.type === 'object') out[k] = {};
@@ -354,7 +366,7 @@ function stableLineEventKey(prefix, line, occMap) {
 
 function collectTelemetryAndEvents(stateDir, pendingApprovals) {
   const events = [];
-  const statsByTool = Object.fromEntries(TOOL_DEFINITIONS.map(def => [def.name, emptyToolStats()]));
+  const statsByTool = Object.fromEntries([...KNOWN_TOOL_NAMES].map(name => [name, emptyToolStats()]));
   const summaryStats = {
     totalAuditCalls: 0,
     totalAuditSuccess: 0,
@@ -414,6 +426,7 @@ function collectTelemetryAndEvents(stateDir, pendingApprovals) {
         if (durationMs !== null) detailParts.push(durationMs + 'ms');
 
         const meta = {};
+        if (raw.executionMode === 'native' || raw.executionMode === 'docker') meta.executionMode = raw.executionMode;
         if (reason) meta.reason = reason;
         if (durationMs !== null) meta.durationMs = durationMs;
         if (mountMode) meta.mountMode = mountMode;
@@ -606,6 +619,7 @@ function readPendingApprovalsMetadata(stateDir) {
             id: raw.id,
             idShort: raw.id.slice(0, 8),
             tool,
+            ...(raw.request?.execution?.mode === 'native' && { executionMode: 'native' }),
             clientId: typeof raw.request?.authorization?.clientId === 'string'
               ? safeText(raw.request.authorization.clientId.slice(0, 128))
               : '',
@@ -826,20 +840,22 @@ export async function collectStatusSnapshot({
     connectorStatus = readBoundedJsonNoFollowSync(path.join(stateDir, 'connector-status.json'));
   } catch {}
 
+  const native = config?.executionMode === 'native';
   const [gateway, docker, systemd] = await Promise.all([
     gatewayProbe(config?.origin),
-    dockerProbe(config, stateDir),
+    native ? null : dockerProbe(config, stateDir),
     systemdProbe(),
   ]);
 
   const approvals = readPendingApprovalsMetadata(stateDir);
   const { events, statsByTool, summaryStats } = collectTelemetryAndEvents(stateDir, approvals);
-  const sandboxTools = buildSandboxTools(config?.sandbox?.allowOutbound === true);
+  const services = native ? config.nativeServices || [] : [];
+  const tools = native ? buildNativeTools(services) : buildSandboxTools(config?.sandbox?.allowOutbound === true);
 
-  const effectiveTools = sandboxTools.map(def => {
+  const effectiveTools = tools.map(def => {
     const group = TOOL_CAPABILITY_GROUPS[def.name] || 'other';
     const verdict = isToolEnabled(def.name, capabilities, { configAllowExec });
-    const meta = TOOL_META_CATALOG[def.name] || { title: def.name, kind: group.toUpperCase(), canDo: [], limits: [] };
+    const meta = TOOL_META_CATALOG[def.name] || { title: def.name, kind: group === 'fileRead' ? 'READ' : group.toUpperCase(), canDo: [], limits: [] };
     const props = def.inputSchema?.properties || {};
     const requiredSet = new Set(Array.isArray(def.inputSchema?.required) ? def.inputSchema.required : []);
     const parameters = Object.entries(props).map(([paramName, schema]) => ({
@@ -854,7 +870,7 @@ export async function collectStatusSnapshot({
 
     return {
       name: def.name,
-      title: meta.title,
+      title: (native && NATIVE_TOOL_TITLES[def.name]) || meta.title,
       group,
       kind: meta.kind,
       enabled: verdict.enabled,
@@ -869,8 +885,8 @@ export async function collectStatusSnapshot({
         idempotentHint: Boolean(def.annotations?.idempotentHint),
         openWorldHint: Boolean(def.annotations?.openWorldHint),
       },
-      canDo: meta.canDo,
-      limits: meta.limits,
+      canDo: native ? [def.description] : meta.canDo,
+      limits: native ? [] : meta.limits,
       parameters,
       sampleCall: {
         jsonrpc: '2.0',
@@ -878,7 +894,7 @@ export async function collectStatusSnapshot({
         method: 'tools/call',
         params: {
           name: def.name,
-          arguments: buildSampleArguments(def),
+          arguments: buildSampleArguments(def, native),
         },
       },
       stats: statsByTool[def.name] || emptyToolStats(),
@@ -955,6 +971,8 @@ export async function collectStatusSnapshot({
 
   return {
     observedAt: new Date().toISOString(),
+    executionMode: native ? 'native' : 'docker',
+    ...(native && { native: { roots: [...new Set(config.roots || [])], services } }),
     security: publicWebUiAuthSummary(authRecord),
     daemon: {
       supervisorAlive: Boolean(supProc),
@@ -974,22 +992,24 @@ export async function collectStatusSnapshot({
       allowExec: capabilities.allowExec,
       updatedAt: capabilities.updatedAt,
       error: capabilities.error,
-      mountMode: capabilities.error ? 'locked' : capabilities.fileWrite ? 'readwrite' : 'readonly',
+      mountMode: native ? null : capabilities.error ? 'locked' : capabilities.fileWrite ? 'readwrite' : 'readonly',
       effectiveTools,
     },
     mcpServers,
     sandbox: {
       workspace: Array.isArray(config?.roots) && config.roots[0] ? config.roots[0] : null,
       configAllowExec,
-      imageDigest: typeof config?.sandbox?.image === 'string' ? config.sandbox.image : null,
-      imageShort: typeof config?.sandbox?.image === 'string' ? config.sandbox.image.slice(0, 19) : null,
-      dockerContext: typeof config?.sandbox?.context === 'string' ? config.sandbox.context : null,
-      allowOutbound: config?.sandbox?.allowOutbound === true,
       requireLocalApproval: config?.requireLocalApproval === true,
       nodeVersion: readNodeVersionLabel(config),
       secretBackend: readSecretBackendLabel(stateDir),
-      dockerOk: Boolean(docker?.dockerOk),
-      runningContainers: Array.isArray(docker?.runningContainers) ? docker.runningContainers : [],
+      ...(!native && {
+        imageDigest: typeof config?.sandbox?.image === 'string' ? config.sandbox.image : null,
+        imageShort: typeof config?.sandbox?.image === 'string' ? config.sandbox.image.slice(0, 19) : null,
+        dockerContext: typeof config?.sandbox?.context === 'string' ? config.sandbox.context : null,
+        allowOutbound: config?.sandbox?.allowOutbound === true,
+        dockerOk: Boolean(docker?.dockerOk),
+        runningContainers: Array.isArray(docker?.runningContainers) ? docker.runningContainers : [],
+      }),
     },
     systemd,
     approvals,
@@ -2344,7 +2364,7 @@ export async function startWebUiServer({
         const digest = policyDigest(pending);
         if (reviewing) {
           const requestText = JSON.stringify(pending.request, null, 2).split('\n').map(safeText).join('\n');
-          return sendJson(res, 200, { id: pending.id, digest, requestText });
+          return sendJson(res, 200, { id: pending.id, digest, requestText, executionMode: pending.request?.execution?.mode === 'native' ? 'native' : 'docker' });
         }
         if (!timingSafeEqualText(digest, body.digest)) {
           return sendJson(res, 409, { error: 'Approval request changed during review; refresh and inspect again.' });

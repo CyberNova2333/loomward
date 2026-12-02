@@ -877,7 +877,7 @@
     if (tool.group === "fileRead") return Boolean(caps.fileRead);
     if (tool.group === "fileWrite") return Boolean(caps.fileWrite);
     if (tool.group === "execControl") return allowExecConfig;
-    if (tool.group === "exec") return Boolean(caps.fileRead && caps.allowExec && allowExecConfig);
+    if (tool.group === "exec") return Boolean(caps.allowExec && allowExecConfig && (tool.name !== "exec_command" || caps.fileRead));
     return true;
   }
   function getSingleToolStatusLabel(snap, tool) {
@@ -946,10 +946,19 @@
       ]);
     });
   }
-  function classifyToolBoundary(toolName, isExternal = false) {
+  function classifyToolBoundary(toolName, isExternal = false, executionMode = state.snapshot?.executionMode) {
     const name = String(toolName || "");
     if (isExternal || name.startsWith("mcp__")) {
-      return { icon: "globe", label: "\u8FDB\u7A0B\u5916 MCP\uFF08\u975E\u5BB9\u5668\uFF09", tone: "warn", desc: "\u7ECF\u63D2\u4EF6\u6216\u7B2C\u4E09\u65B9 MCP \u670D\u52A1\u8FD0\u884C\u4E8E\u5BB9\u5668\u5916\uFF0C\u53D7\u6743\u9650\u4E0E\u5185\u5BB9\u5BA1\u67E5\u7EA6\u675F" };
+      return { icon: "globe", label: "\u8FDB\u7A0B\u5916 MCP\uFF08\u975E\u5BB9\u5668\uFF09", tone: "warn", desc: "\u7531\u672C\u673A stdio \u5B50\u8FDB\u7A0B\u6216\u5916\u90E8 HTTP \u670D\u52A1\u5904\u7406\uFF0C\u53D7\u672C\u673A\u5BA1\u6279\u548C\u5DE5\u5177\u6743\u9650\u7EA6\u675F\u3002" };
+    }
+    if (executionMode === "native") {
+      const serviceAction = name === "start_service" || name === "stop_service";
+      return {
+        icon: serviceAction ? "terminal" : "server",
+        label: "\u5BBF\u4E3B\u539F\u751F",
+        tone: serviceAction ? "warn" : "info",
+        desc: serviceAction ? "\u7531\u5BBF\u4E3B\u7CFB\u7EDF\u7BA1\u7406\u5DF2\u767B\u8BB0\u670D\u52A1\uFF0C\u542F\u505C\u987B\u9010\u6B21\u5BA1\u6279\u3002" : "\u7531\u8FDE\u63A5\u5668\u4EE5\u5BBF\u4E3B\u8D26\u6237\u6743\u9650\u6267\u884C\u3002"
+      };
     }
     if (/exec|command|bash|shell/i.test(name)) {
       return { icon: "terminal", label: "Docker \u547D\u4EE4\u6C99\u7BB1", tone: "warn", desc: "\u4EC5\u9650\u65E0\u5165\u7AD9\u7F51\u7EDC\u7684\u4E00\u6B21\u6027\u53D7\u9650 Linux \u5BB9\u5668\u5185\u6267\u884C\u547D\u4EE4" };
@@ -1345,6 +1354,7 @@
     const units = kernel?.units;
     const roots = kernel?.roots;
     const unknown = "\u672A\u4E0A\u62A5";
+    const native = snap.executionMode === "native";
     const mount = { readonly: "\u53EA\u8BFB", readwrite: "\u53EF\u8BFB\u5199", locked: "\u5DF2\u9501\u5B9A" }[cap?.mountMode] || unknown;
     const relay = daemon?.online === true ? "\u5728\u7EBF" : daemon?.online === false ? "\u79BB\u7EBF" : unknown;
     function statusCard(label, value, hint, icon, tone, pageId) {
@@ -1422,7 +1432,7 @@
         ]),
         el("div", { class: "lw-flow-hub" }, [makeIcon("shield"), el("strong", { text: "LoomWard \u5BBF\u4E3B" })]),
         el("div", { class: "lw-flow-branches" }, [
-          flowNode("sandbox", "Docker \u6C99\u7BB1", mount, "terminal", "capabilities"),
+          flowNode("sandbox", native ? "\u5BBF\u4E3B\u539F\u751F" : "Docker \u6C99\u7BB1", native ? snap.native.roots.length + " \u4E2A\u5DE5\u4F5C\u533A" : mount, "terminal", "capabilities"),
           flowNode("fencing", "\u5B89\u5168\u56F4\u680F", antileakFlowValue, "shieldCheck", "fencing"),
           flowNode("extensions", "\u8FDB\u7A0B\u5916\u6269\u5C55", standaloneWebui ? "\u72EC\u7ACB WebUI" : units ? units.length + " \u4E2A\u5355\u5143" : unknown, "layers", "panels")
         ])
@@ -1433,7 +1443,7 @@
       el("div", { class: "lw-status-grid" }, [
         statusCard("\u5F85\u5BA1\u6279\u8BF7\u6C42", pending ?? "\u2014", pending > 0 ? "\u524D\u5F80\u5904\u7406" : "\u67E5\u770B\u5BA1\u6279\u961F\u5217", "clipboardCheck", pending > 0 ? "amber" : "blue", "approvals"),
         statusCard("\u4E91\u7AEF\u4E2D\u7EE7", relay, "\u67E5\u770B\u5BBF\u4E3B\u670D\u52A1", "cloud", daemon?.online ? "green" : "slate", "capabilities"),
-        statusCard("\u5DE5\u4F5C\u533A\u6302\u8F7D", mount, "\u67E5\u770B\u6C99\u7BB1\u6743\u9650", "lock", cap?.mountMode === "readonly" ? "green" : cap?.mountMode ? "amber" : "slate", "capabilities"),
+        native ? statusCard("\u6267\u884C\u6A21\u5F0F", "\u5BBF\u4E3B\u539F\u751F", "\u67E5\u770B\u5DE5\u4F5C\u533A\u548C\u670D\u52A1", "server", "blue", "capabilities") : statusCard("\u5DE5\u4F5C\u533A\u6302\u8F7D", mount, "\u67E5\u770B\u6C99\u7BB1\u6743\u9650", "lock", cap?.mountMode === "readonly" ? "green" : cap?.mountMode ? "amber" : "slate", "capabilities"),
         statusCard("\u8FDB\u7A0B\u5916\u6269\u5C55", units?.length ?? "\u2014", "\u67E5\u770B\u6269\u5C55\u9762\u677F", "layers", "violet", "panels")
       ]),
       el("div", { class: "lw-board-grid" }, [
@@ -1454,7 +1464,7 @@
           el("dl", { class: "lw-board-facts" }, [
             fact("\u6587\u4EF6\u8BFB\u53D6", switchValue(cap?.fileRead)),
             fact("\u6587\u4EF6\u5199\u5165", switchValue(cap?.fileWrite)),
-            fact("\u5BB9\u5668\u547D\u4EE4\u6267\u884C", switchValue(cap?.allowExec)),
+            fact(native ? "\u5DF2\u767B\u8BB0\u670D\u52A1\u542F\u505C" : "\u5BB9\u5668\u547D\u4EE4\u6267\u884C", switchValue(cap?.allowExec)),
             fact("\u5DF2\u542F\u7528\u5DE5\u5177", cap?.effectiveTools?.filter((tool) => tool.enabled).length ?? unknown)
           ])
         ]),
@@ -1517,7 +1527,7 @@
         y: 236,
         w: 308,
         h: 42,
-        title: "4. \u6C99\u7BB1/\u6269\u5C55\u6267\u884C + 24h \u9632\u91CD\u653E\u767B\u8BB0",
+        title: state.snapshot?.executionMode === "native" ? "4. \u5BBF\u4E3B/\u6269\u5C55\u6267\u884C + 24h \u9632\u91CD\u653E\u767B\u8BB0" : "4. \u6C99\u7BB1/\u6269\u5C55\u6267\u884C + 24h \u9632\u91CD\u653E\u767B\u8BB0",
         sub: "\u540C\u4E00\u51ED\u8BC1\u4E25\u7981\u4E8C\u6B21\u91CD\u653E\u6216\u5E76\u53D1\u6D88\u8D39",
         stateCls: "is-ok"
       })
@@ -1525,7 +1535,7 @@
     const queueContent = items.length ? el("div", { class: "lw-setting-list" }, items.map((item) => {
       const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1e3));
       const clampedSec = Math.max(0, Math.min(300, leftSec));
-      const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith("mcp__"));
+      const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith("mcp__"), item.executionMode || "docker");
       return el("div", { class: "lw-approval-row" }, [
         el("div", { class: "lw-approval-main" }, [
           el("div", { class: "lw-row" }, [
@@ -1627,7 +1637,19 @@
       splitLayout
     ]);
   }
+  function renderNativeScope(scope) {
+    const section = (title, values, empty) => el("section", { class: "lw-section" }, [
+      el("h3", { text: title }),
+      values.length ? el("ul", { class: "lw-stack-sm lw-break-text" }, values.map((value) => el("li", {}, [el("code", { text: value })]))) : el("p", { class: "lw-muted", text: empty })
+    ]);
+    return el("aside", { class: "lw-doc-aside" }, [
+      section("\u5BBF\u4E3B\u5DE5\u4F5C\u533A", scope.roots, "\u5F53\u524D\u6CA1\u6709\u767B\u8BB0\u5DE5\u4F5C\u533A\u3002"),
+      section("\u767B\u8BB0\u7684\u7CFB\u7EDF\u670D\u52A1", scope.services, "\u5F53\u524D\u6CA1\u6709\u767B\u8BB0\u7CFB\u7EDF\u670D\u52A1\u3002")
+    ]);
+  }
   function renderCapabilitiesPage() {
+    const native = state.snapshot?.executionMode === "native";
+    const execLabel = native ? "\u5DF2\u767B\u8BB0\u670D\u52A1\u542F\u505C" : "\u5BB9\u5668\u547D\u4EE4";
     const cap = state.snapshot?.capabilities || {};
     const persistence = state.auth?.sessionPersistence || "tab";
     const mountRw = cap.mountMode === "readwrite" || Boolean(cap.fileWrite);
@@ -1648,7 +1670,7 @@
       })
     });
     const daemonOnline = Boolean(state.snapshot?.daemon?.online);
-    const boundarySvg = svgEl("svg", {
+    const boundarySvg = native ? null : svgEl("svg", {
       viewBox: "0 0 356 254",
       class: "lw-svg-diagram",
       role: "img",
@@ -1716,28 +1738,28 @@
       el("div", { class: "lw-doc-main" }, [
         makeStatStrip([
           { icon: "eye", label: "\u6587\u4EF6\u8BFB\u53D6", value: cap.fileRead ? "\u5141\u8BB8\u8BFB\u53D6" : "\u5DF2\u7194\u65AD\u62E6\u622A", tone: cap.fileRead ? "ok" : "err" },
-          { icon: "lock", label: "\u5DE5\u4F5C\u533A\u6302\u8F7D", value: mountRw ? "\u8BFB\u5199\u5F00\u653E (rw)" : "\u53EA\u8BFB\u9501\u5B9A (:ro)", tone: mountRw ? "warn" : "ok" },
-          { icon: "terminal", label: "\u5BB9\u5668\u547D\u4EE4", value: cap.allowExec ? "\u6C99\u7BB1\u6267\u884C\u5F00\u653E" : "\u5DF2\u5B89\u5168\u7981\u7528", tone: cap.allowExec ? "warn" : "ok" },
+          { icon: "lock", label: native ? "\u5DE5\u4F5C\u533A\u5199\u5165" : "\u5DE5\u4F5C\u533A\u6302\u8F7D", value: native ? cap.fileWrite ? "\u5141\u8BB8" : "\u5173\u95ED" : mountRw ? "\u8BFB\u5199\u5F00\u653E (rw)" : "\u53EA\u8BFB\u9501\u5B9A (:ro)", tone: mountRw ? "warn" : "ok" },
+          { icon: "terminal", label: execLabel, value: cap.allowExec ? native ? "\u5141\u8BB8\u542F\u505C" : "\u6C99\u7BB1\u6267\u884C\u5F00\u653E" : "\u5DF2\u5B89\u5168\u7981\u7528", tone: cap.allowExec ? "warn" : "ok" },
           { icon: "shieldCheck", label: "\u4F1A\u8BDD\u9694\u79BB", value: persistence === "tab" ? "\u6807\u7B7E\u9875\u4EE4\u724C\u9694\u79BB" : "\u6D4F\u89C8\u5668\u5171\u4EAB\u4F1A\u8BDD" }
         ]),
         el("section", { class: "lw-section" }, [
           el("div", { class: "lw-section-head" }, [
             el("div", {}, [
               el("h3", { text: "\u6838\u5FC3\u80FD\u529B\u7194\u65AD\u5F00\u5173" }),
-              el("p", { text: "\u5207\u6362\u5F00\u5173\u7ACB\u5373\u539F\u5B50\u5199\u5165 <stateDir>/capabilities.json \u5E76\u751F\u6548\u4E8E\u6C99\u7BB1\u5BB9\u5668\uFF0C\u65E0\u9700\u91CD\u542F\u8FDE\u63A5\u5668\u3002" })
+              el("p", { text: native ? "\u5F00\u5173\u7ACB\u5373\u5E94\u7528\u4E8E\u8FDE\u63A5\u5668\u7684\u539F\u751F\u5DE5\u5177\u3002\u6587\u4EF6\u8BBF\u95EE\u9650\u4E8E\u767B\u8BB0\u7684\u5DE5\u4F5C\u533A\u3002" : "\u5207\u6362\u5F00\u5173\u7ACB\u5373\u539F\u5B50\u5199\u5165 <stateDir>/capabilities.json \u5E76\u751F\u6548\u4E8E\u6C99\u7BB1\u5BB9\u5668\uFF0C\u65E0\u9700\u91CD\u542F\u8FDE\u63A5\u5668\u3002" })
             ]),
-            el("span", { class: `lw-pill ${mountRw ? "lw-pill-warn" : "lw-pill-ok"}`, text: `mount: ${cap.mountMode || "readonly"}` })
+            el("span", { class: `lw-pill ${mountRw ? "lw-pill-warn" : "lw-pill-ok"}`, text: native ? "\u5BBF\u4E3B\u539F\u751F" : `mount: ${cap.mountMode || "readonly"}` })
           ]),
           el("div", { class: "lw-btn-group" }, [
             makeIconButton({
-              text: canExecConfig ? "\u5B8C\u6574\u8BFB\u5199\uFF08\u542B\u5BB9\u5668\u547D\u4EE4\uFF09" : "\u5B8C\u6574\u8BFB\u5199\uFF08\u65E0\u547D\u4EE4\u6743\u9650\uFF09",
+              text: native ? canExecConfig ? "\u5141\u8BB8\u8BFB\u5199\u548C\u670D\u52A1\u542F\u505C" : "\u5141\u8BB8\u6587\u4EF6\u8BFB\u5199" : canExecConfig ? "\u5B8C\u6574\u8BFB\u5199\uFF08\u542B\u5BB9\u5668\u547D\u4EE4\uFF09" : "\u5B8C\u6574\u8BFB\u5199\uFF08\u65E0\u547D\u4EE4\u6743\u9650\uFF09",
               iconName: "bolt",
               className: `lw-btn lw-btn-sm ${cap.fileRead && cap.fileWrite && (!canExecConfig || cap.allowExec) ? "lw-btn-primary" : ""}`,
               disabled: state.busy,
               onClick: () => applyCapPreset("\u5B8C\u6574\u8BFB\u5199", { fileRead: true, fileWrite: true, ...canExecConfig ? { allowExec: true } : {} })
             }),
             makeIconButton({
-              text: "\u4EC5\u53EA\u8BFB\u9501\u5B9A (:ro)",
+              text: native ? "\u53EA\u5141\u8BB8\u8BFB\u53D6" : "\u4EC5\u53EA\u8BFB\u9501\u5B9A (:ro)",
               iconName: "eye",
               className: `lw-btn lw-btn-sm ${cap.fileRead && !cap.fileWrite && !cap.allowExec ? "lw-btn-primary" : ""}`,
               disabled: state.busy,
@@ -1762,7 +1784,7 @@
               checked: Boolean(cap.fileRead),
               onChange: (next) => updateCap("\u6587\u4EF6\u8BFB\u53D6 (fileRead)", "fileRead", next),
               title: "\u6587\u4EF6\u8BFB\u53D6 (fileRead)",
-              subtitle: "\u63A7\u5236 read_file / list_directory / search_files \u53CA\u5DE5\u4F5C\u533A\u8BFB\u53D6\u6743\u9650",
+              subtitle: native ? "\u63A7\u5236\u5DE5\u4F5C\u533A\u8BFB\u53D6\u3001\u8FDB\u7A0B\u5217\u8868\u548C\u5DF2\u767B\u8BB0\u670D\u52A1\u72B6\u6001\u67E5\u8BE2\u3002" : "\u63A7\u5236 read_file / list_directory / search_files \u53CA\u5DE5\u4F5C\u533A\u8BFB\u53D6\u6743\u9650",
               pillText: cap.fileRead ? "\u5DF2\u542F\u7528" : "\u5DF2\u5173\u95ED",
               pillTone: cap.fileRead ? "ok" : "err",
               iconName: "eye",
@@ -1772,7 +1794,7 @@
               checked: Boolean(cap.fileWrite),
               onChange: (next) => updateCap("\u6587\u4EF6\u5199\u5165 (fileWrite)", "fileWrite", next),
               title: "\u6587\u4EF6\u5199\u5165 (fileWrite)",
-              subtitle: "\u5173\u95ED\u540E\u5F7B\u5E95\u5C01\u9501\u5199\u5165\uFF0C\u5E76\u5C06 Linux Docker /workspace \u81EA\u52A8\u964D\u7EA7\u4E3A\u53EA\u8BFB\u6302\u8F7D (:readonly)",
+              subtitle: native ? "\u63A7\u5236\u767B\u8BB0\u5DE5\u4F5C\u533A\u5185\u7684 write_file\u3001edit_file \u548C delete_file\u3002" : "\u5173\u95ED\u540E\u5F7B\u5E95\u5C01\u9501\u5199\u5165\uFF0C\u5E76\u5C06 Linux Docker /workspace \u81EA\u52A8\u964D\u7EA7\u4E3A\u53EA\u8BFB\u6302\u8F7D (:readonly)",
               pillText: cap.fileWrite ? "\u8BFB\u5199\u5F00\u653E" : "\u53EA\u8BFB\u4FDD\u62A4\u4E2D",
               pillTone: cap.fileWrite ? "warn" : "ok",
               iconName: "lock",
@@ -1780,19 +1802,19 @@
             }),
             makeSwitchCard({
               checked: Boolean(cap.allowExec),
-              onChange: (next) => updateCap("\u5BB9\u5668\u547D\u4EE4 (allowExec)", "allowExec", next),
-              title: "\u5BB9\u5668\u547D\u4EE4 (allowExec)",
-              subtitle: "\u63A7\u5236\u4E00\u6B21\u6027\u53EA\u8BFB Linux \u5BB9\u5668\u5185 exec_command \u6267\u884C\u80FD\u529B\uFF08\u9ED8\u8BA4\u65E0\u51FA\u7AD9\u7F51\u7EDC\uFF09",
+              onChange: (next) => updateCap(execLabel, "allowExec", next),
+              title: execLabel + " (allowExec)",
+              subtitle: native ? "\u5141\u8BB8\u5BA1\u6279\u5DF2\u767B\u8BB0\u7CFB\u7EDF\u670D\u52A1\u7684\u542F\u52A8\u4E0E\u505C\u6B62\u3002\u670D\u52A1\u72B6\u6001\u53EF\u5355\u72EC\u67E5\u8BE2\u3002" : "\u63A7\u5236\u4E00\u6B21\u6027\u53EA\u8BFB Linux \u5BB9\u5668\u5185 exec_command \u6267\u884C\u80FD\u529B\uFF08\u9ED8\u8BA4\u65E0\u51FA\u7AD9\u7F51\u7EDC\uFF09",
               pillText: cap.allowExec ? "\u5DF2\u542F\u7528" : "\u5DF2\u7981\u7528",
               pillTone: cap.allowExec ? "warn" : "ok",
               iconName: "terminal",
-              disabled: state.busy
+              disabled: state.busy || native && !canExecConfig
             })
           ]),
           el("div", { class: "lw-tool-chip-block" }, [
             el("div", { class: "lw-tool-chip-head" }, [
               el("div", { class: "lw-stack-2xs" }, [
-                el("strong", { text: "\u5355\u5DE5\u5177\u72EC\u7ACB\u5F00\u5173\u77E9\u9635\uFF08\u5185\u7F6E\u6C99\u7BB1 + \u7B2C\u4E09\u65B9 MCP\uFF09" }),
+                el("strong", { text: native ? "\u539F\u751F\u5DE5\u5177\u4E0E\u7B2C\u4E09\u65B9 MCP \u5F00\u5173" : "\u5355\u5DE5\u5177\u72EC\u7ACB\u5F00\u5173\u77E9\u9635\uFF08\u5185\u7F6E\u6C99\u7BB1 + \u7B2C\u4E09\u65B9 MCP\uFF09" }),
                 el("span", { class: "lw-muted", text: "\u70B9\u51FB\u5DE6\u4FA7\u5DE5\u5177\u540D\u76F4\u8FBE API \u63A5\u53E3\u5DE5\u4F5C\u53F0\u67E5\u770B\u5951\u7EA6\uFF1B\u53F3\u4FA7\u62E8\u7247\u53EF\u9010\u9879\u5355\u72EC\u505C\u7528\u6216\u6062\u590D\u5355\u4E2A MCP \u5DE5\u5177\u3002" })
               ]),
               el("span", {
@@ -1873,7 +1895,7 @@
           ])
         ])
       ]),
-      el("aside", { class: "lw-doc-aside" }, [
+      native ? renderNativeScope(state.snapshot.native) : el("aside", { class: "lw-doc-aside" }, [
         el("div", { class: "lw-section-head" }, [
           el("div", {}, [
             el("h3", { text: "\u5B9E\u65F6\u7269\u7406\u8FB9\u754C\u6001\u52BF" }),
@@ -1899,7 +1921,7 @@
       ])
     ]);
     return el("div", { class: "lw-stack-md" }, [
-      makePageHeader("\u80FD\u529B\u4E0E\u670D\u52A1", "\u7BA1\u7406\u5DE5\u4F5C\u533A\u8BFB\u5199\u3001\u547D\u4EE4\u6267\u884C\u548C\u5BBF\u4E3B\u670D\u52A1\u3002"),
+      makePageHeader("\u80FD\u529B\u4E0E\u670D\u52A1", native ? "\u7BA1\u7406\u539F\u751F\u5DE5\u4F5C\u533A\u8BFB\u5199\u548C\u5DF2\u767B\u8BB0\u7CFB\u7EDF\u670D\u52A1\u7684\u542F\u505C\u6743\u9650\u3002" : "\u7BA1\u7406\u5DE5\u4F5C\u533A\u8BFB\u5199\u3001\u547D\u4EE4\u6267\u884C\u548C\u5BBF\u4E3B\u670D\u52A1\u3002"),
       splitLayout
     ]);
   }
@@ -2220,7 +2242,7 @@
   ];
   function buildAuditTransportPayload(ev) {
     const meta = ev.meta || {};
-    const transportBoundary = ev.source === "audit" ? meta.serverId ? "external-mcp-out-of-process" : "linux-docker-sandbox" : "host-control-plane";
+    const transportBoundary = ev.source === "audit" ? meta.serverId ? "external-mcp-out-of-process" : meta.executionMode === "native" ? "host-native" : "linux-docker-sandbox" : "host-control-plane";
     return {
       key: ev.key || null,
       time: ev.time || null,
@@ -2237,10 +2259,10 @@
   }
   function renderAuditTraceDetail(ev) {
     const meta = ev.meta || {};
-    const boundaryLabel = ev.source === "audit" ? meta.serverId ? "\u8FDB\u7A0B\u5916\u7B2C\u4E09\u65B9 MCP\uFF08\u975E\u5BB9\u5668\uFF09" : "Linux Docker \u53EA\u8BFB/\u53D7\u9650\u6C99\u7BB1" : "\u5BBF\u4E3B\u63A7\u5236\u53F0 / \u8FDE\u63A5\u5668\u9065\u6D4B";
+    const boundaryLabel = ev.source === "audit" ? meta.serverId ? "\u8FDB\u7A0B\u5916\u7B2C\u4E09\u65B9 MCP" : meta.executionMode === "native" ? "\u5BBF\u4E3B\u539F\u751F" : "Linux Docker \u53EA\u8BFB/\u53D7\u9650\u6C99\u7BB1" : "\u5BBF\u4E3B\u63A7\u5236\u53F0 / \u8FDE\u63A5\u5668\u9065\u6D4B";
     const kvPairs = [
       ["\u65F6\u95F4\u6233", ev.time || "\u2014"],
-      ["\u8BB0\u5F55\u6765\u6E90", ev.source === "audit" ? "\u6C99\u76D2\u5BA1\u8BA1 audit.jsonl" : "\u8FDE\u63A5\u5668\u72B6\u6001 connector.log"],
+      ["\u8BB0\u5F55\u6765\u6E90", ev.source === "audit" ? "\u6267\u884C\u5BA1\u8BA1 audit.jsonl" : "\u8FDE\u63A5\u5668\u72B6\u6001 connector.log"],
       ["\u4F20\u8F93\u8FB9\u754C", boundaryLabel]
     ];
     for (const [k, label] of AUDIT_META_LABELS) {
@@ -2501,8 +2523,8 @@
       bodyExample: { fileRead: true, fileWrite: false, allowExec: false, tools: { read_file: true } },
       params: [
         { name: "fileRead", type: "boolean", required: false, description: "\u662F\u5426\u5141\u8BB8 read_file / list_directory / search_files" },
-        { name: "fileWrite", type: "boolean", required: false, description: "\u5173\u95ED\u65F6\u5F3A\u5236\u5BB9\u5668\u5DE5\u4F5C\u533A\u964D\u7EA7\u4E3A :readonly \u53EA\u8BFB\u6302\u8F7D" },
-        { name: "allowExec", type: "boolean", required: false, description: "\u662F\u5426\u5F00\u653E exec_command\uFF08\u4E0D\u53EF\u7A81\u7834\u914D\u7F6E\u4E0A\u9650\uFF09" },
+        { name: "fileWrite", type: "boolean", required: false, description: "\u5173\u95ED\u5DE5\u4F5C\u533A\u5199\u5DE5\u5177\u3002\u5728 Docker \u6A21\u5F0F\u4E0B\u540C\u65F6\u9650\u5236\u5DE5\u4F5C\u533A\u6302\u8F7D\u4E3A\u53EA\u8BFB\u3002" },
+        { name: "allowExec", type: "boolean", required: false, description: "Docker \u6A21\u5F0F\u63A7\u5236\u547D\u4EE4\u6267\u884C\uFF0C\u539F\u751F\u6A21\u5F0F\u63A7\u5236\u5DF2\u767B\u8BB0\u670D\u52A1\u7684\u542F\u505C\u3002\u53D7\u5B89\u88C5\u914D\u7F6E\u4E0A\u9650\u7EA6\u675F\u3002" },
         { name: "tools", type: "object", required: false, description: "\u6309\u5DE5\u5177\u540D\u5355\u72EC\u7981\u7528/\u6062\u590D\u7684\u6620\u5C04\uFF08false \u4E3A\u505C\u7528\uFF09" }
       ],
       bounds: ["\u9700\u6821\u9A8C X-LoomWard-CSRF + Origin + Same-Site", "\u4E0D\u5141\u8BB8\u5728\u5DE5\u4F5C\u533A\u76EE\u5F55\u5185\u5B58\u50A8\u914D\u7F6E\u6587\u4EF6"]
@@ -2703,11 +2725,12 @@
     if (mode === "mcp") {
       const visibleTools = getFilteredToolsList(allTools);
       const activeTool = visibleTools.find((t) => t.name === state.selectedToolName) || visibleTools[0] || allTools.find((t) => t.name === state.selectedToolName) || allTools[0];
+      const native = state.snapshot?.executionMode === "native";
       const groupTitles = {
         context: "\u5DE5\u4F5C\u533A\u4E0E\u8FD0\u884C\u4E0A\u4E0B\u6587",
-        fileRead: "\u53EA\u8BFB\u6587\u4EF6\u7CFB\u7EDF (Docker :ro)",
+        fileRead: native ? "\u5BBF\u4E3B\u53EA\u8BFB\u5DE5\u5177" : "\u53EA\u8BFB\u6587\u4EF6\u7CFB\u7EDF (Docker :ro)",
         fileWrite: "\u5DE5\u4F5C\u533A\u5199\u5165\uFF08\u9700 fileWrite + \u6279\u51C6\uFF09",
-        exec: "\u6C99\u7BB1\u547D\u4EE4\u6267\u884C\uFF08\u4E00\u6B21\u6027\u5BB9\u5668\uFF09",
+        exec: native ? "\u5DF2\u767B\u8BB0\u670D\u52A1\u542F\u505C" : "\u6C99\u7BB1\u547D\u4EE4\u6267\u884C\uFF08\u4E00\u6B21\u6027\u5BB9\u5668\uFF09",
         execControl: "\u540E\u53F0\u547D\u4EE4\u63A7\u5236",
         mcp: "\u7B2C\u4E09\u65B9\u5916\u90E8 MCP \u8FDB\u7A0B\u5DE5\u5177"
       };
@@ -2779,6 +2802,7 @@
     return list.length ? list : [el("div", { class: "lw-muted lw-pad-14", text: "\u65E0\u5339\u914D\u63A7\u5236\u9762\u7AEF\u70B9\u3002" })];
   }
   function renderToolsPage() {
+    const native = state.snapshot?.executionMode === "native";
     const allTools = state.snapshot?.capabilities?.effectiveTools || [];
     const externalCount = allTools.filter((t) => t.external).length;
     const sandboxCount = allTools.length - externalCount;
@@ -2810,10 +2834,10 @@
       const chipDefs = [
         ["all", "\u5168\u90E8"],
         ["context", "\u4E0A\u4E0B\u6587"],
-        ["fileRead", "\u6587\u4EF6\u8BFB"],
+        ["fileRead", native ? "\u8BFB\u53D6\u4E0E\u67E5\u8BE2" : "\u6587\u4EF6\u8BFB"],
         ["fileWrite", "\u6587\u4EF6\u5199"],
-        ["exec", "\u547D\u4EE4"],
-        ["execControl", "\u547D\u4EE4\u63A7\u5236"],
+        ["exec", native ? "\u670D\u52A1\u542F\u505C" : "\u547D\u4EE4"],
+        ...!native ? [["execControl", "\u547D\u4EE4\u63A7\u5236"]] : [],
         ["mcp", "\u5916\u90E8 MCP"]
       ];
       groupChipsNode = el("div", { class: "lw-apifox-chip-row" }, chipDefs.map(([val, label]) => el("button", {
@@ -2826,7 +2850,7 @@
         }
       })));
       if (!activeTool) {
-        rightDetailNode = el("div", { class: "lw-doc-callout", text: "\u6682\u672A\u53D1\u73B0\u53EF\u7528\u5DE5\u5177\u5951\u7EA6\uFF1B\u8BF7\u5728\u300C\u80FD\u529B\u5F00\u5173\u4E0E\u670D\u52A1\u300D\u786E\u8BA4\u5BB9\u5668\u5C31\u7EEA\uFF0C\u6216\u5728\u300CAgent \u5B89\u5168\u56F4\u680F -> \u7B2C\u4E09\u65B9 MCP\u300D\u63A5\u5165\u65B0\u670D\u52A1\u3002" });
+        rightDetailNode = el("div", { class: "lw-doc-callout", text: native ? "\u5F53\u524D\u672A\u53D1\u73B0\u539F\u751F\u5DE5\u5177\u3002\u8BF7\u68C0\u67E5\u5BBF\u4E3B\u8FDE\u63A5\u5668\u914D\u7F6E\u3002" : "\u6682\u672A\u53D1\u73B0\u53EF\u7528\u5DE5\u5177\u5951\u7EA6\uFF1B\u8BF7\u5728\u300C\u80FD\u529B\u5F00\u5173\u4E0E\u670D\u52A1\u300D\u786E\u8BA4\u5BB9\u5668\u5C31\u7EEA\uFF0C\u6216\u5728\u300CAgent \u5B89\u5168\u56F4\u680F -> \u7B2C\u4E09\u65B9 MCP\u300D\u63A5\u5165\u65B0\u670D\u52A1\u3002" });
       } else {
         const boundary = classifyToolBoundary(activeTool.name, activeTool.external);
         const argsDraft = getToolDraftArgs(activeTool);
@@ -2974,7 +2998,7 @@
             el("div", { class: "lw-section-head" }, [
               el("div", {}, [
                 el("h3", { text: "\u8F93\u5165\u53C2\u6570 Schema" }),
-                el("p", { text: "\u7531\u6C99\u7BB1\u5B9A\u4E49\u6216\u7B2C\u4E09\u65B9 MCP tools/list \u81EA\u52A8\u91C7\u96C6\u7684\u7ED3\u6784\u5316\u7EA6\u675F\u3002" })
+                el("p", { text: "\u6765\u81EA\u5F53\u524D\u5DE5\u5177\u5B9A\u4E49\u7684\u53C2\u6570\u548C\u7EA6\u675F\u3002" })
               ]),
               el("span", { class: "lw-pill", text: `${(activeTool.parameters || []).length} \u4E2A\u5B57\u6BB5` })
             ]),
@@ -3005,7 +3029,7 @@
           el("div", { class: "lw-apifox-split-grid" }, [
             el("section", { class: "lw-section" }, [
               el("h3", { text: "\u80FD\u529B\u4FDD\u8BC1 (canDo)" }),
-              (activeTool.canDo || []).length ? el("ul", { class: "lw-bounds-list" }, activeTool.canDo.map((item) => el("li", { text: item }))) : el("div", { class: "lw-muted", text: "\u7531\u4E3B\u673A\u4E0E\u6C99\u7BB1\u5B9A\u4E49\u9ED8\u8BA4\u5951\u7EA6\u3002" })
+              (activeTool.canDo || []).length ? el("ul", { class: "lw-bounds-list" }, activeTool.canDo.map((item) => el("li", { text: item }))) : el("div", { class: "lw-muted", text: "\u6B64\u5DE5\u5177\u6CA1\u6709\u989D\u5916\u53C2\u6570\u7EA6\u675F\u3002" })
             ]),
             el("section", { class: "lw-section" }, [
               el("h3", { text: "\u786C\u6027\u5B89\u5168\u8FB9\u754C (limits)" }),
@@ -3108,7 +3132,7 @@ ${sampleBodyStr}` : curlSnippet })
       makePageHeader("API \u5DE5\u4F5C\u53F0", "\u68C0\u7D22\u5DE5\u5177\u548C\u63A7\u5236\u53F0\u63A5\u53E3\uFF0C\u67E5\u770B\u53C2\u6570\u3001\u6743\u9650\u4E0E\u8C03\u8BD5\u7ED3\u679C\u3002"),
       makeStatStrip([
         { icon: "code", label: "MCP \u5DE5\u5177\u603B\u8BA1", value: `${allTools.length} \u9879` },
-        { icon: "lock", label: "Docker \u6C99\u7BB1\u63A5\u53E3", value: `${sandboxCount} \u9879`, tone: "ok" },
+        { icon: "lock", label: native ? "\u5BBF\u4E3B\u539F\u751F\u5DE5\u5177" : "Docker \u6C99\u7BB1\u63A5\u53E3", value: `${sandboxCount} \u9879`, tone: "ok" },
         { icon: "plug", label: "\u8FDB\u7A0B\u5916 MCP \u5DE5\u5177", value: `${externalCount} \u9879`, tone: externalCount > 0 ? "warn" : "" },
         { icon: "check", label: "\u5F53\u524D\u5F00\u542F\u53EF\u7528", value: `${enabledCount} \u9879`, tone: enabledCount > 0 ? "ok" : "err" }
       ]),
@@ -3651,6 +3675,7 @@ ${sampleBodyStr}` : curlSnippet })
     return split;
   }
   function renderFencingMcpTab() {
+    const native = state.snapshot?.executionMode === "native";
     const mcp = state.snapshot?.mcpServers || {
       serverCount: 0,
       enabledServerCount: 0,
@@ -3716,9 +3741,9 @@ ${sampleBodyStr}` : curlSnippet })
         y: 180,
         w: 336,
         h: 68,
-        title: "3. \u8FDB\u7A0B\u5916\u7B2C\u4E09\u65B9 MCP \u670D\u52A1\uFF08\u6C99\u76D2\u5916\uFF09",
+        title: native ? "3. \u8FDB\u7A0B\u5916\u7B2C\u4E09\u65B9 MCP \u670D\u52A1" : "3. \u8FDB\u7A0B\u5916\u7B2C\u4E09\u65B9 MCP \u670D\u52A1\uFF08\u6C99\u76D2\u5916\uFF09",
         sub: `${mcp.enabledServerCount} \u53F0\u542F\u7528\u4E2D \xB7 \u652F\u6301 stdio \u5B50\u8FDB\u7A0B / Streamable HTTP`,
-        badge: "\u6CE8\u610F\uFF1A\u5916\u90E8\u7AEF\u70B9\u4E0D\u53D7 Linux Docker \u5BB9\u5668\u53EA\u8BFB\u4FDD\u62A4",
+        badge: native ? "\u5916\u90E8\u5DE5\u5177\u6309\u5176\u670D\u52A1\u8FDB\u7A0B\u7684\u6743\u9650\u6267\u884C" : "\u6CE8\u610F\uFF1A\u5916\u90E8\u7AEF\u70B9\u4E0D\u53D7 Linux Docker \u5BB9\u5668\u53EA\u8BFB\u4FDD\u62A4",
         stateCls: mcp.enabledServerCount > 0 ? "is-warn" : "is-off",
         badgeCls: "is-warn"
       })
@@ -3775,7 +3800,7 @@ ${sampleBodyStr}` : curlSnippet })
           { icon: "code", label: "\u5DF2\u53D1\u73B0\u5916\u90E8\u5DE5\u5177", value: `${mcp.totalToolCount} \u9879` },
           { icon: "shieldCheck", label: "\u5141\u8BB8\u8C03\u7528\u5DE5\u5177\u6570", value: `${mcp.enabledToolCount} \u9879`, tone: mcp.enabledToolCount > 0 ? "warn" : "" }
         ]),
-        el("div", { class: "lw-doc-callout is-warn", text: "\u5B89\u5168\u8FB9\u754C\u58F0\u660E\uFF1A\u7B2C\u4E09\u65B9 MCP \u670D\u52A1\u5728 Docker \u6C99\u76D2\u5916\u6267\u884C\uFF08stdio \u5B50\u8FDB\u7A0B\u6216\u5916\u90E8 Streamable HTTP\uFF09\uFF1B\u5199\u5165\u7684 env/headers \u51ED\u636E\u91C7\u7528\u53EA\u5199\u6A21\u578B\uFF08\u4FDD\u5B58\u540E\u6C38\u4E0D\u56DE\u663E\uFF09\uFF0C\u6BCF\u6B21\u8C03\u7528\u4ECD\u9700\u672C\u673A\u4EBA\u5DE5\u9010\u53C2\u6279\u51C6\u3002" }),
+        el("div", { class: "lw-doc-callout is-warn", text: (native ? "\u7B2C\u4E09\u65B9 MCP \u901A\u8FC7\u672C\u673A\u5B50\u8FDB\u7A0B\u6216\u8FDC\u7AEF Streamable HTTP \u8FD0\u884C\u3002" : "\u5B89\u5168\u8FB9\u754C\u58F0\u660E\uFF1A\u7B2C\u4E09\u65B9 MCP \u670D\u52A1\u5728 Docker \u6C99\u76D2\u5916\u6267\u884C\uFF08stdio \u5B50\u8FDB\u7A0B\u6216\u5916\u90E8 Streamable HTTP\uFF09\u3002") + "\u5199\u5165\u7684 env/headers \u51ED\u636E\u91C7\u7528\u53EA\u5199\u6A21\u578B\uFF08\u4FDD\u5B58\u540E\u6C38\u4E0D\u56DE\u663E\uFF09\uFF0C\u6BCF\u6B21\u8C03\u7528\u4ECD\u9700\u672C\u673A\u4EBA\u5DE5\u9010\u53C2\u6279\u51C6\u3002" }),
         el("section", { class: "lw-section" }, [
           el("div", { class: "lw-section-head" }, [
             el("div", {}, [
@@ -4214,7 +4239,7 @@ ${sampleBodyStr}` : curlSnippet })
     const modal = state.reviewModal;
     if (!modal) return null;
     const leftSec = Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1e3));
-    const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith("mcp__"));
+    const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith("mcp__"), modal.executionMode || "docker");
     return el("div", { class: "lw-modal-backdrop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lw-review-title", "data-request-id": modal.id }, [
       el("div", { class: "lw-modal" }, [
         el("div", { class: "lw-row lw-between" }, [

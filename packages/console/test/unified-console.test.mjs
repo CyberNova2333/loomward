@@ -17,6 +17,7 @@ import {
 } from '@loomward/shared';
 import { startUnifiedConsole, connectControlSocket } from '../src/index.mjs';
 import { startLoomWardDaemon } from '../../host/src/daemon.mjs';
+import { writeCapabilitiesSync } from '../../../local/capabilities.mjs';
 import { issueSetupTicketSync } from '../../../local/webui-auth.mjs';
 import { toBase64Url } from '../../../local/webauthn.mjs';
 import { digest as policyDigest } from '../../../local/request-policy.mjs';
@@ -173,6 +174,59 @@ function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
     },
   };
 }
+
+test('standalone console reports native roots and service permissions without contacting Docker', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const second = path.join(path.dirname(workspace), 'other-workspace');
+  await fs.mkdir(second, { mode: 0o700 });
+  const configPath = path.join(stateDir, 'config.json');
+  const config = {
+    ...JSON.parse(await fs.readFile(configPath, 'utf8')),
+    executionMode: 'native',
+    roots: [workspace, second],
+    nativeServices: ['example-service'],
+    sandbox: { enabled: false },
+  };
+  await fs.writeFile(configPath, JSON.stringify(config));
+  writeCapabilitiesSync(stateDir, { fileRead: false, allowExec: true });
+  let probes = 0;
+  const srv = await startUnifiedConsole({
+    stateDir,
+    consolePort: 0,
+    previewAutoSession: true,
+    enableControlSocket: false,
+    pollIntervalMs: 0,
+    dockerProbe: async () => { probes++; return {}; },
+    gatewayProbe: async () => ({ reachable: false }),
+    systemdProbe: async () => ({ supported: false }),
+  });
+  t.after(() => srv.close());
+  assert.equal((await httpCall(srv.url, '/api/status')).status, 401);
+  const auth = await httpCall(srv.url, '/api/auth/state');
+  const headers = { cookie: mergeCookieHeader('', auth.headers['set-cookie']), 'x-loomward-tab-auth': auth.json().tabToken };
+  const status = await httpCall(srv.url, '/api/status', { headers });
+  assert.equal(status.status, 200);
+  const snap = status.json();
+  assert.equal(snap.executionMode, 'native');
+  assert.deepEqual(snap.native, { roots: [workspace, second], services: ['example-service'] });
+  assert.equal(probes, 0);
+  assert.equal(snap.capabilities.mountMode, null);
+  assert.equal(snap.sandbox.dockerOk, undefined);
+  assert.equal(snap.sandbox.allowOutbound, undefined);
+  const catalog = new Map(snap.capabilities.effectiveTools.map(tool => [tool.name, tool]));
+  assert.equal(catalog.has('exec_command'), false);
+  assert.equal(catalog.get('list_processes').annotations.readOnlyHint, true);
+  assert.equal(catalog.get('list_processes').enabled, false);
+  assert.equal(catalog.get('service_status').enabled, false);
+  assert.equal(catalog.get('service_status').kind, 'READ');
+  assert.equal(catalog.get('service_status').requiresApproval, true);
+  assert.equal(catalog.get('start_service').enabled, true);
+  assert.equal(catalog.get('stop_service').enabled, true);
+  assert.equal(catalog.get('start_service').requiresApproval, true);
+  assert.deepEqual(catalog.get('start_service').sampleCall.params.arguments, { name: 'example-service' });
+  assert.equal(catalog.get('read_file').sampleCall.params.arguments.path, 'README.md');
+  assert.doesNotMatch(JSON.stringify(catalog.get('computer_context')), /Docker|容器|2 GiB/);
+});
 
 test('Unified Console enforces loopback security, tab isolation, logout revocation, and control.sock SSE push', async t => {
   const { stateDir, workspace } = await makeTempState(t);

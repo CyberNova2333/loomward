@@ -649,7 +649,7 @@ function isToolParentEnabled(snap, tool) {
   if (tool.group === 'fileRead') return Boolean(caps.fileRead);
   if (tool.group === 'fileWrite') return Boolean(caps.fileWrite);
   if (tool.group === 'execControl') return allowExecConfig;
-  if (tool.group === 'exec') return Boolean(caps.fileRead && caps.allowExec && allowExecConfig);
+  if (tool.group === 'exec') return Boolean(caps.allowExec && allowExecConfig && (tool.name !== 'exec_command' || caps.fileRead));
   return true;
 }
 
@@ -724,10 +724,15 @@ function formatMetaChips(meta) {
   });
 }
 
-function classifyToolBoundary(toolName, isExternal = false) {
+function classifyToolBoundary(toolName, isExternal = false, executionMode = state.snapshot?.executionMode) {
   const name = String(toolName || '');
   if (isExternal || name.startsWith('mcp__')) {
-    return { icon: 'globe', label: '进程外 MCP（非容器）', tone: 'warn', desc: '经插件或第三方 MCP 服务运行于容器外，受权限与内容审查约束' };
+    return { icon: 'globe', label: '进程外 MCP（非容器）', tone: 'warn', desc: '由本机 stdio 子进程或外部 HTTP 服务处理，受本机审批和工具权限约束。' };
+  }
+  if (executionMode === 'native') {
+    const serviceAction = name === 'start_service' || name === 'stop_service';
+    return { icon: serviceAction ? 'terminal' : 'server', label: '宿主原生', tone: serviceAction ? 'warn' : 'info',
+      desc: serviceAction ? '由宿主系统管理已登记服务，启停须逐次审批。' : '由连接器以宿主账户权限执行。' };
   }
   if (/exec|command|bash|shell/i.test(name)) {
     return { icon: 'terminal', label: 'Docker 命令沙箱', tone: 'warn', desc: '仅限无入站网络的一次性受限 Linux 容器内执行命令' };
@@ -1115,6 +1120,7 @@ function renderOverviewPage() {
   const units = kernel?.units;
   const roots = kernel?.roots;
   const unknown = '未上报';
+  const native = snap.executionMode === 'native';
   const mount = { readonly: '只读', readwrite: '可读写', locked: '已锁定' }[cap?.mountMode] || unknown;
   const relay = daemon?.online === true ? '在线' : daemon?.online === false ? '离线' : unknown;
 
@@ -1196,7 +1202,7 @@ function renderOverviewPage() {
       ]),
       el('div', { class: 'lw-flow-hub' }, [makeIcon('shield'), el('strong', { text: 'LoomWard 宿主' })]),
       el('div', { class: 'lw-flow-branches' }, [
-        flowNode('sandbox', 'Docker 沙箱', mount, 'terminal', 'capabilities'),
+        flowNode('sandbox', native ? '宿主原生' : 'Docker 沙箱', native ? snap.native.roots.length + ' 个工作区' : mount, 'terminal', 'capabilities'),
         flowNode('fencing', '安全围栏', antileakFlowValue, 'shieldCheck', 'fencing'),
         flowNode('extensions', '进程外扩展', standaloneWebui ? '独立 WebUI' : (units ? units.length + ' 个单元' : unknown), 'layers', 'panels'),
       ]),
@@ -1208,7 +1214,8 @@ function renderOverviewPage() {
     el('div', { class: 'lw-status-grid' }, [
       statusCard('待审批请求', pending ?? '—', pending > 0 ? '前往处理' : '查看审批队列', 'clipboardCheck', pending > 0 ? 'amber' : 'blue', 'approvals'),
       statusCard('云端中继', relay, '查看宿主服务', 'cloud', daemon?.online ? 'green' : 'slate', 'capabilities'),
-      statusCard('工作区挂载', mount, '查看沙箱权限', 'lock', cap?.mountMode === 'readonly' ? 'green' : cap?.mountMode ? 'amber' : 'slate', 'capabilities'),
+      native ? statusCard('执行模式', '宿主原生', '查看工作区和服务', 'server', 'blue', 'capabilities')
+        : statusCard('工作区挂载', mount, '查看沙箱权限', 'lock', cap?.mountMode === 'readonly' ? 'green' : cap?.mountMode ? 'amber' : 'slate', 'capabilities'),
       statusCard('进程外扩展', units?.length ?? '—', '查看扩展面板', 'layers', 'violet', 'panels'),
     ]),
     el('div', { class: 'lw-board-grid' }, [
@@ -1227,7 +1234,7 @@ function renderOverviewPage() {
         el('dl', { class: 'lw-board-facts' }, [
           fact('文件读取', switchValue(cap?.fileRead)),
           fact('文件写入', switchValue(cap?.fileWrite)),
-          fact('容器命令执行', switchValue(cap?.allowExec)),
+          fact(native ? '已登记服务启停' : '容器命令执行', switchValue(cap?.allowExec)),
           fact('已启用工具', cap?.effectiveTools?.filter(tool => tool.enabled).length ?? unknown),
         ]),
       ]),
@@ -1282,7 +1289,7 @@ function renderApprovalsPage() {
     }),
     svgNodeBox({
       x: 24, y: 236, w: 308, h: 42,
-      title: '4. 沙箱/扩展执行 + 24h 防重放登记',
+      title: state.snapshot?.executionMode === 'native' ? '4. 宿主/扩展执行 + 24h 防重放登记' : '4. 沙箱/扩展执行 + 24h 防重放登记',
       sub: '同一凭证严禁二次重放或并发消费',
       stateCls: 'is-ok',
     }),
@@ -1292,7 +1299,7 @@ function renderApprovalsPage() {
     ? el('div', { class: 'lw-setting-list' }, items.map(item => {
         const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
         const clampedSec = Math.max(0, Math.min(300, leftSec));
-        const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith('mcp__'));
+        const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith('mcp__'), item.executionMode || 'docker');
         return el('div', { class: 'lw-approval-row' }, [
           el('div', { class: 'lw-approval-main' }, [
             el('div', { class: 'lw-row' }, [
@@ -1402,7 +1409,21 @@ function renderApprovalsPage() {
   ]);
 }
 
+function renderNativeScope(scope) {
+  const section = (title, values, empty) => el('section', { class: 'lw-section' }, [
+    el('h3', { text: title }),
+    values.length ? el('ul', { class: 'lw-stack-sm lw-break-text' }, values.map(value => el('li', {}, [el('code', { text: value })])))
+      : el('p', { class: 'lw-muted', text: empty }),
+  ]);
+  return el('aside', { class: 'lw-doc-aside' }, [
+    section('宿主工作区', scope.roots, '当前没有登记工作区。'),
+    section('登记的系统服务', scope.services, '当前没有登记系统服务。'),
+  ]);
+}
+
 function renderCapabilitiesPage() {
+  const native = state.snapshot?.executionMode === 'native';
+  const execLabel = native ? '已登记服务启停' : '容器命令';
   const cap = state.snapshot?.capabilities || {};
   const persistence = state.auth?.sessionPersistence || 'tab';
   const mountRw = cap.mountMode === 'readwrite' || Boolean(cap.fileWrite);
@@ -1426,7 +1447,7 @@ function renderCapabilitiesPage() {
   });
 
   const daemonOnline = Boolean(state.snapshot?.daemon?.online);
-  const boundarySvg = svgEl('svg', {
+  const boundarySvg = native ? null : svgEl('svg', {
     viewBox: '0 0 356 254',
     class: 'lw-svg-diagram',
     role: 'img',
@@ -1485,28 +1506,28 @@ function renderCapabilitiesPage() {
     el('div', { class: 'lw-doc-main' }, [
       makeStatStrip([
         { icon: 'eye', label: '文件读取', value: cap.fileRead ? '允许读取' : '已熔断拦截', tone: cap.fileRead ? 'ok' : 'err' },
-        { icon: 'lock', label: '工作区挂载', value: mountRw ? '读写开放 (rw)' : '只读锁定 (:ro)', tone: mountRw ? 'warn' : 'ok' },
-        { icon: 'terminal', label: '容器命令', value: cap.allowExec ? '沙箱执行开放' : '已安全禁用', tone: cap.allowExec ? 'warn' : 'ok' },
+        { icon: 'lock', label: native ? '工作区写入' : '工作区挂载', value: native ? (cap.fileWrite ? '允许' : '关闭') : mountRw ? '读写开放 (rw)' : '只读锁定 (:ro)', tone: mountRw ? 'warn' : 'ok' },
+        { icon: 'terminal', label: execLabel, value: cap.allowExec ? (native ? '允许启停' : '沙箱执行开放') : '已安全禁用', tone: cap.allowExec ? 'warn' : 'ok' },
         { icon: 'shieldCheck', label: '会话隔离', value: persistence === 'tab' ? '标签页令牌隔离' : '浏览器共享会话' },
       ]),
       el('section', { class: 'lw-section' }, [
         el('div', { class: 'lw-section-head' }, [
           el('div', {}, [
             el('h3', { text: '核心能力熔断开关' }),
-            el('p', { text: '切换开关立即原子写入 <stateDir>/capabilities.json 并生效于沙箱容器，无需重启连接器。' }),
+            el('p', { text: native ? '开关立即应用于连接器的原生工具。文件访问限于登记的工作区。' : '切换开关立即原子写入 <stateDir>/capabilities.json 并生效于沙箱容器，无需重启连接器。' }),
           ]),
-          el('span', { class: `lw-pill ${mountRw ? 'lw-pill-warn' : 'lw-pill-ok'}`, text: `mount: ${cap.mountMode || 'readonly'}` }),
+          el('span', { class: `lw-pill ${mountRw ? 'lw-pill-warn' : 'lw-pill-ok'}`, text: native ? '宿主原生' : `mount: ${cap.mountMode || 'readonly'}` }),
         ]),
         el('div', { class: 'lw-btn-group' }, [
           makeIconButton({
-            text: canExecConfig ? '完整读写（含容器命令）' : '完整读写（无命令权限）',
+            text: native ? (canExecConfig ? '允许读写和服务启停' : '允许文件读写') : canExecConfig ? '完整读写（含容器命令）' : '完整读写（无命令权限）',
             iconName: 'bolt',
             className: `lw-btn lw-btn-sm ${cap.fileRead && cap.fileWrite && (!canExecConfig || cap.allowExec) ? 'lw-btn-primary' : ''}`,
             disabled: state.busy,
             onClick: () => applyCapPreset('完整读写', { fileRead: true, fileWrite: true, ...(canExecConfig ? { allowExec: true } : {}) }),
           }),
           makeIconButton({
-            text: '仅只读锁定 (:ro)',
+            text: native ? '只允许读取' : '仅只读锁定 (:ro)',
             iconName: 'eye',
             className: `lw-btn lw-btn-sm ${cap.fileRead && !cap.fileWrite && !cap.allowExec ? 'lw-btn-primary' : ''}`,
             disabled: state.busy,
@@ -1531,7 +1552,7 @@ function renderCapabilitiesPage() {
             checked: Boolean(cap.fileRead),
             onChange: next => updateCap('文件读取 (fileRead)', 'fileRead', next),
             title: '文件读取 (fileRead)',
-            subtitle: '控制 read_file / list_directory / search_files 及工作区读取权限',
+            subtitle: native ? '控制工作区读取、进程列表和已登记服务状态查询。' : '控制 read_file / list_directory / search_files 及工作区读取权限',
             pillText: cap.fileRead ? '已启用' : '已关闭',
             pillTone: cap.fileRead ? 'ok' : 'err',
             iconName: 'eye',
@@ -1541,7 +1562,7 @@ function renderCapabilitiesPage() {
             checked: Boolean(cap.fileWrite),
             onChange: next => updateCap('文件写入 (fileWrite)', 'fileWrite', next),
             title: '文件写入 (fileWrite)',
-            subtitle: '关闭后彻底封锁写入，并将 Linux Docker /workspace 自动降级为只读挂载 (:readonly)',
+            subtitle: native ? '控制登记工作区内的 write_file、edit_file 和 delete_file。' : '关闭后彻底封锁写入，并将 Linux Docker /workspace 自动降级为只读挂载 (:readonly)',
             pillText: cap.fileWrite ? '读写开放' : '只读保护中',
             pillTone: cap.fileWrite ? 'warn' : 'ok',
             iconName: 'lock',
@@ -1549,19 +1570,19 @@ function renderCapabilitiesPage() {
           }),
           makeSwitchCard({
             checked: Boolean(cap.allowExec),
-            onChange: next => updateCap('容器命令 (allowExec)', 'allowExec', next),
-            title: '容器命令 (allowExec)',
-            subtitle: '控制一次性只读 Linux 容器内 exec_command 执行能力（默认无出站网络）',
+            onChange: next => updateCap(execLabel, 'allowExec', next),
+            title: execLabel + ' (allowExec)',
+            subtitle: native ? '允许审批已登记系统服务的启动与停止。服务状态可单独查询。' : '控制一次性只读 Linux 容器内 exec_command 执行能力（默认无出站网络）',
             pillText: cap.allowExec ? '已启用' : '已禁用',
             pillTone: cap.allowExec ? 'warn' : 'ok',
             iconName: 'terminal',
-            disabled: state.busy,
+            disabled: state.busy || (native && !canExecConfig),
           }),
         ]),
         el('div', { class: 'lw-tool-chip-block' }, [
           el('div', { class: 'lw-tool-chip-head' }, [
             el('div', { class: 'lw-stack-2xs' }, [
-              el('strong', { text: '单工具独立开关矩阵（内置沙箱 + 第三方 MCP）' }),
+              el('strong', { text: native ? '原生工具与第三方 MCP 开关' : '单工具独立开关矩阵（内置沙箱 + 第三方 MCP）' }),
               el('span', { class: 'lw-muted', text: '点击左侧工具名直达 API 接口工作台查看契约；右侧拨片可逐项单独停用或恢复单个 MCP 工具。' }),
             ]),
             el('span', {
@@ -1644,7 +1665,7 @@ function renderCapabilitiesPage() {
         ]),
       ]),
     ]),
-    el('aside', { class: 'lw-doc-aside' }, [
+    native ? renderNativeScope(state.snapshot.native) : el('aside', { class: 'lw-doc-aside' }, [
       el('div', { class: 'lw-section-head' }, [
         el('div', {}, [
           el('h3', { text: '实时物理边界态势' }),
@@ -1671,7 +1692,7 @@ function renderCapabilitiesPage() {
   ]);
 
   return el('div', { class: 'lw-stack-md' }, [
-    makePageHeader('能力与服务', '管理工作区读写、命令执行和宿主服务。'),
+    makePageHeader('能力与服务', native ? '管理原生工作区读写和已登记系统服务的启停权限。' : '管理工作区读写、命令执行和宿主服务。'),
     splitLayout,
   ]);
 }
@@ -2006,7 +2027,7 @@ const AUDIT_META_LABELS = [
 function buildAuditTransportPayload(ev) {
   const meta = ev.meta || {};
   const transportBoundary = ev.source === 'audit'
-    ? (meta.serverId ? 'external-mcp-out-of-process' : 'linux-docker-sandbox')
+    ? (meta.serverId ? 'external-mcp-out-of-process' : meta.executionMode === 'native' ? 'host-native' : 'linux-docker-sandbox')
     : 'host-control-plane';
   return {
     key: ev.key || null,
@@ -2026,11 +2047,11 @@ function buildAuditTransportPayload(ev) {
 function renderAuditTraceDetail(ev) {
   const meta = ev.meta || {};
   const boundaryLabel = ev.source === 'audit'
-    ? (meta.serverId ? '进程外第三方 MCP（非容器）' : 'Linux Docker 只读/受限沙箱')
+    ? (meta.serverId ? '进程外第三方 MCP' : meta.executionMode === 'native' ? '宿主原生' : 'Linux Docker 只读/受限沙箱')
     : '宿主控制台 / 连接器遥测';
   const kvPairs = [
     ['时间戳', ev.time || '—'],
-    ['记录来源', ev.source === 'audit' ? '沙盒审计 audit.jsonl' : '连接器状态 connector.log'],
+    ['记录来源', ev.source === 'audit' ? '执行审计 audit.jsonl' : '连接器状态 connector.log'],
     ['传输边界', boundaryLabel],
   ];
   for (const [k, label] of AUDIT_META_LABELS) {
@@ -2296,8 +2317,8 @@ const CONSOLE_HTTP_CONTRACTS = [
     bodyExample: { fileRead: true, fileWrite: false, allowExec: false, tools: { read_file: true } },
     params: [
       { name: 'fileRead', type: 'boolean', required: false, description: '是否允许 read_file / list_directory / search_files' },
-      { name: 'fileWrite', type: 'boolean', required: false, description: '关闭时强制容器工作区降级为 :readonly 只读挂载' },
-      { name: 'allowExec', type: 'boolean', required: false, description: '是否开放 exec_command（不可突破配置上限）' },
+      { name: 'fileWrite', type: 'boolean', required: false, description: '关闭工作区写工具。在 Docker 模式下同时限制工作区挂载为只读。' },
+      { name: 'allowExec', type: 'boolean', required: false, description: 'Docker 模式控制命令执行，原生模式控制已登记服务的启停。受安装配置上限约束。' },
       { name: 'tools', type: 'object', required: false, description: '按工具名单独禁用/恢复的映射（false 为停用）' },
     ],
     bounds: ['需校验 X-LoomWard-CSRF + Origin + Same-Site', '不允许在工作区目录内存储配置文件'],
@@ -2510,11 +2531,12 @@ function buildToolsCatalogListNodes(mode, allTools) {
       || visibleTools[0]
       || allTools.find(t => t.name === state.selectedToolName)
       || allTools[0];
+    const native = state.snapshot?.executionMode === 'native';
     const groupTitles = {
       context: '工作区与运行上下文',
-      fileRead: '只读文件系统 (Docker :ro)',
+      fileRead: native ? '宿主只读工具' : '只读文件系统 (Docker :ro)',
       fileWrite: '工作区写入（需 fileWrite + 批准）',
-      exec: '沙箱命令执行（一次性容器）',
+      exec: native ? '已登记服务启停' : '沙箱命令执行（一次性容器）',
       execControl: '后台命令控制',
       mcp: '第三方外部 MCP 进程工具',
     };
@@ -2583,6 +2605,7 @@ function buildToolsCatalogListNodes(mode, allTools) {
 }
 
 function renderToolsPage() {
+  const native = state.snapshot?.executionMode === 'native';
   const allTools = state.snapshot?.capabilities?.effectiveTools || [];
   const externalCount = allTools.filter(t => t.external).length;
   const sandboxCount = allTools.length - externalCount;
@@ -2621,10 +2644,10 @@ function renderToolsPage() {
     const chipDefs = [
       ['all', '全部'],
       ['context', '上下文'],
-      ['fileRead', '文件读'],
+      ['fileRead', native ? '读取与查询' : '文件读'],
       ['fileWrite', '文件写'],
-      ['exec', '命令'],
-      ['execControl', '命令控制'],
+      ['exec', native ? '服务启停' : '命令'],
+      ...(!native ? [['execControl', '命令控制']] : []),
       ['mcp', '外部 MCP'],
     ];
     groupChipsNode = el('div', { class: 'lw-apifox-chip-row' }, chipDefs.map(([val, label]) => el('button', {
@@ -2635,7 +2658,7 @@ function renderToolsPage() {
     })));
 
     if (!activeTool) {
-      rightDetailNode = el('div', { class: 'lw-doc-callout', text: '暂未发现可用工具契约；请在「能力开关与服务」确认容器就绪，或在「Agent 安全围栏 -> 第三方 MCP」接入新服务。' });
+      rightDetailNode = el('div', { class: 'lw-doc-callout', text: native ? '当前未发现原生工具。请检查宿主连接器配置。' : '暂未发现可用工具契约；请在「能力开关与服务」确认容器就绪，或在「Agent 安全围栏 -> 第三方 MCP」接入新服务。' });
     } else {
       const boundary = classifyToolBoundary(activeTool.name, activeTool.external);
       const argsDraft = getToolDraftArgs(activeTool);
@@ -2787,7 +2810,7 @@ function renderToolsPage() {
           el('div', { class: 'lw-section-head' }, [
             el('div', {}, [
               el('h3', { text: '输入参数 Schema' }),
-              el('p', { text: '由沙箱定义或第三方 MCP tools/list 自动采集的结构化约束。' }),
+              el('p', { text: '来自当前工具定义的参数和约束。' }),
             ]),
             el('span', { class: 'lw-pill', text: `${(activeTool.parameters || []).length} 个字段` }),
           ]),
@@ -2822,7 +2845,7 @@ function renderToolsPage() {
             el('h3', { text: '能力保证 (canDo)' }),
             (activeTool.canDo || []).length
               ? el('ul', { class: 'lw-bounds-list' }, activeTool.canDo.map(item => el('li', { text: item })))
-              : el('div', { class: 'lw-muted', text: '由主机与沙箱定义默认契约。' }),
+              : el('div', { class: 'lw-muted', text: '此工具没有额外参数约束。' }),
           ]),
           el('section', { class: 'lw-section' }, [
             el('h3', { text: '硬性安全边界 (limits)' }),
@@ -2932,7 +2955,7 @@ function renderToolsPage() {
     makePageHeader('API 工作台', '检索工具和控制台接口，查看参数、权限与调试结果。'),
     makeStatStrip([
       { icon: 'code', label: 'MCP 工具总计', value: `${allTools.length} 项` },
-      { icon: 'lock', label: 'Docker 沙箱接口', value: `${sandboxCount} 项`, tone: 'ok' },
+      { icon: 'lock', label: native ? '宿主原生工具' : 'Docker 沙箱接口', value: `${sandboxCount} 项`, tone: 'ok' },
       { icon: 'plug', label: '进程外 MCP 工具', value: `${externalCount} 项`, tone: externalCount > 0 ? 'warn' : '' },
       { icon: 'check', label: '当前开启可用', value: `${enabledCount} 项`, tone: enabledCount > 0 ? 'ok' : 'err' },
     ]),
@@ -3454,6 +3477,7 @@ function renderFencingAntileakTab() {
 }
 
 function renderFencingMcpTab() {
+  const native = state.snapshot?.executionMode === 'native';
   const mcp = state.snapshot?.mcpServers || {
     serverCount: 0,
     enabledServerCount: 0,
@@ -3512,9 +3536,9 @@ function renderFencingMcpTab() {
     }),
     svgNodeBox({
       x: 10, y: 180, w: 336, h: 68,
-      title: '3. 进程外第三方 MCP 服务（沙盒外）',
+      title: native ? '3. 进程外第三方 MCP 服务' : '3. 进程外第三方 MCP 服务（沙盒外）',
       sub: `${mcp.enabledServerCount} 台启用中 · 支持 stdio 子进程 / Streamable HTTP`,
-      badge: '注意：外部端点不受 Linux Docker 容器只读保护',
+      badge: native ? '外部工具按其服务进程的权限执行' : '注意：外部端点不受 Linux Docker 容器只读保护',
       stateCls: mcp.enabledServerCount > 0 ? 'is-warn' : 'is-off',
       badgeCls: 'is-warn',
     }),
@@ -3576,7 +3600,7 @@ function renderFencingMcpTab() {
         { icon: 'code', label: '已发现外部工具', value: `${mcp.totalToolCount} 项` },
         { icon: 'shieldCheck', label: '允许调用工具数', value: `${mcp.enabledToolCount} 项`, tone: mcp.enabledToolCount > 0 ? 'warn' : '' },
       ]),
-      el('div', { class: 'lw-doc-callout is-warn', text: '安全边界声明：第三方 MCP 服务在 Docker 沙盒外执行（stdio 子进程或外部 Streamable HTTP）；写入的 env/headers 凭据采用只写模型（保存后永不回显），每次调用仍需本机人工逐参批准。' }),
+      el('div', { class: 'lw-doc-callout is-warn', text: (native ? '第三方 MCP 通过本机子进程或远端 Streamable HTTP 运行。' : '安全边界声明：第三方 MCP 服务在 Docker 沙盒外执行（stdio 子进程或外部 Streamable HTTP）。') + '写入的 env/headers 凭据采用只写模型（保存后永不回显），每次调用仍需本机人工逐参批准。' }),
       el('section', { class: 'lw-section' }, [
         el('div', { class: 'lw-section-head' }, [
           el('div', {}, [
@@ -3991,7 +4015,7 @@ function renderReviewModal() {
   const modal = state.reviewModal;
   if (!modal) return null;
   const leftSec = Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1000));
-  const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith('mcp__'));
+  const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith('mcp__'), modal.executionMode || 'docker');
   return el('div', { class: 'lw-modal-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'lw-review-title', 'data-request-id': modal.id }, [
     el('div', { class: 'lw-modal' }, [
       el('div', { class: 'lw-row lw-between' }, [

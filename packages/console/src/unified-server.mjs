@@ -9,11 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { TOOL_DEFINITIONS } from '../../../local/tools.mjs';
 import { isValidExternalToolName, digest as policyDigest } from '../../../local/request-policy.mjs';
 import { APPROVAL_ID, MAX_RECORD_BYTES, readJson, validRequest } from '../../../local/approval-store.mjs';
 import { approveRequest } from '../../../local/approval-cli.mjs';
-import { writeCapabilitiesSync } from '../../../local/capabilities.mjs';
+import { TOOL_CAPABILITY_GROUPS, writeCapabilitiesSync } from '../../../local/capabilities.mjs';
 import {
   readAntileakCacheHealthSync,
   readAntileakConfigSync,
@@ -68,7 +67,7 @@ import {
 import { CONSOLE_PREVIEW_LOCKED_COOKIE, CONSOLE_SID_COOKIE } from './session-broker.mjs';
 import { BRAND_ICON_SVG, loadBuiltAsset, renderConsoleHtml } from './html.mjs';
 
-const KNOWN_TOOL_NAMES = new Set(TOOL_DEFINITIONS.map(def => def.name));
+const KNOWN_TOOL_NAMES = new Set(Object.keys(TOOL_CAPABILITY_GROUPS));
 const MAX_SSE_CLIENTS = 16;
 const MAX_FENCING_TEST_BODY = 256 * 1024 + 16 * 1024;
 const MAX_CONCURRENT_FENCING_TASKS = 3;
@@ -1338,7 +1337,7 @@ export async function createUnifiedConsoleServer({
         if (reviewing) {
           const { safeText } = await import('../../../local/approval-cli.mjs');
           const requestText = JSON.stringify(pending.request, null, 2).split('\n').map(safeText).join('\n');
-          return sendJson(res, 200, { id: pending.id, digest, requestText });
+          return sendJson(res, 200, { id: pending.id, digest, requestText, executionMode: pending.request?.execution?.mode === 'native' ? 'native' : 'docker' });
         }
         if (!timingSafeEqualText(digest, body.digest)) {
           return sendJson(res, 409, { error: 'Approval request changed during review; refresh and inspect again.' });
