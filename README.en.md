@@ -20,10 +20,16 @@
 </p>
 
 <p align="center">
-  <a href="https://loomward.cbnv.me/en/">Live Documentation</a> · <a href="docs-site/en/index.md">Docs Source</a> · <a href="repo-docs/README.md">Source Walkthrough (ZH)</a>
+  <a href="https://docs.cbnv.me/loomward/en/">Live Documentation</a> · <a href="https://loomward.cbnv.me/">Read-only Console Demo</a> · <a href="docs-site/en/index.md">Docs Source</a> · <a href="repo-docs/README.md">Source Walkthrough (ZH)</a>
 </p>
 
 Personal local Agent security and control plane: built on a **Cordis 4** microkernel with frozen Root Plugin Manifests (RPM) and stateless `PolicyTree` guards, unifying Cloudflare Workers OAuth 2.1 remote MCP relay, exact local approval on Windows/macOS/Linux, a default Docker sandbox for files and commands, an optional native backend for host workspaces, process inventory and registered services, third-party MCP aggregation, R1–R7 anti-leak guardrails, and a Human-Agent decision ledger.
+
+## Public read-only console demo
+
+The [online demo](https://loomward.cbnv.me/) uses the same console source as the local application. Explore navigation, synthetic approval parameters, audit views and the API workbench. All records are original built-in examples: no device, gateway or MCP server is connected, and approval, execution, writes, service management and credential input are unavailable. Real operations require a protected local installation.
+
+The public preview workflow builds and verifies the exact `main` revision before publishing to GitHub Pages. The page links to its precise source commit, licenses and `demo-info.json` receipt. See the [preview maintenance guide](repo-docs/modules/public-preview.md) for verification commands and boundaries. Documentation remains on the [central documentation site](https://docs.cbnv.me/loomward/en/); the public site never starts the local `pnpm preview` daemon.
 
 ## Monorepo Layout & Archive Branches
 

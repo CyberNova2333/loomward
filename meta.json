@@ -14,7 +14,7 @@
   "order": 6,
   "repository": "https://github.com/CyberNova2333/loomward",
   "homepage": "https://loomward.cbnv.me",
-  "docsUrl": "https://loomward.cbnv.me/docs/",
+  "docsUrl": "https://docs.cbnv.me/loomward/",
   "license": "AGPL-3.0-only",
   "primaryLanguage": "JavaScript",
   "techStack": [
@@ -68,5 +68,11 @@
   "additionalTermsConsent": {
     "CyberNova": true
   },
-  "updatedAt": "2026-12-02"
+  "updatedAt": "2026-12-03",
+  "demoUrl": "https://loomward.cbnv.me/",
+  "demoMode": "playground",
+  "demoLabel": {
+    "zh": "公开只读控制台演示",
+    "en": "Read-only console demo"
+  }
 }

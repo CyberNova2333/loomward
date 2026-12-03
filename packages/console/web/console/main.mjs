@@ -14,6 +14,7 @@ import {
 
 
 const client = createOriginClient({ storageKey: 'loomward_console_tab_token' });
+const publicPreview = client.publicPreview === true;
 const theme = initThemeToggle();
 const root = document.getElementById('app');
 
@@ -310,6 +311,7 @@ function startLiveStream() {
       }
     },
   });
+  if (publicPreview) return; // The public fixture has no live expiry or device event stream.
   state.countdownTimer = setInterval(() => {
     if (state.snapshot?.approvals?.pendingCount > 0 || state.reviewModal) {
       updateLiveCountdowns();
@@ -903,7 +905,7 @@ function renderTopbar() {
   const authed = Boolean(state.auth?.authenticated);
   const group = NAV_GROUPS.find(g => g.pages.some(p => p.id === state.page));
   const live = state.sseStatus === 'connected' || state.sseStatus === 'open';
-  const streamLabel = live ? '推送在线' : state.sseStatus === 'connecting' ? '正在连接' : '推送未连接';
+  const streamLabel = publicPreview ? '离线示例' : live ? '推送在线' : state.sseStatus === 'connecting' ? '正在连接' : '推送未连接';
   const dark = theme.current() === 'dark';
   return el('header', { class: 'lw-topbar' }, [
     el('div', { class: 'lw-topbar-inner' }, [
@@ -927,7 +929,7 @@ function renderTopbar() {
 function renderSidebar() {
   const pending = state.snapshot?.approvals?.pendingCount;
   const cacheStatus = state.fencingData?.cache?.status;
-  const session = state.auth?.previewMode ? '本地预览' : state.auth?.authMethod === 'passkey' ? 'PassKey 会话' : '密码会话';
+  const session = publicPreview ? '公开只读演示' : state.auth?.previewMode ? '本地预览' : state.auth?.authMethod === 'passkey' ? 'PassKey 会话' : '密码会话';
   return el('aside', {
     id: 'lw-navigation', class: `lw-sidebar ${state.mobileNavOpen ? 'open' : ''}`, 'aria-label': '控制台导航',
   }, [
@@ -954,7 +956,7 @@ function renderSidebar() {
       makeIcon('lock'),
       el('div', {}, [
         el('strong', { text: session }),
-        el('span', { text: state.auth?.sessionPersistence === 'browser' ? '浏览器会话' : '标签页隔离' }),
+        el('span', { text: publicPreview ? '未连接设备 · 不接收凭据' : state.auth?.sessionPersistence === 'browser' ? '浏览器会话' : '标签页隔离' }),
       ]),
     ]),
   ]);
@@ -1111,7 +1113,7 @@ function renderAuthGate() {
 }
 
 function renderOverviewPage() {
-  const heading = makePageHeader('系统概览', '查看待办审批、工作区权限与最近的工具调用。');
+  const heading = makePageHeader('系统概览', publicPreview ? '浏览真实控制台界面。所有记录均为内置示例，操作不会连接设备。' : '查看待办审批、工作区权限与最近的工具调用。');
   const snap = state.snapshot;
   if (!snap) return el('div', { class: 'lw-stack-md' }, [heading, el('p', { role: 'status', text: '等待运行状态…' })]);
 
@@ -1241,12 +1243,14 @@ function renderOverviewPage() {
       el('section', { class: 'lw-board-panel' }, [
         sectionBar('扩展与凭据', '管理密钥', 'secrets'),
         el('dl', { class: 'lw-board-facts' }, [
-          fact('根插件', standaloneWebui ? '未接入内核 IPC' : unitNames(roots)),
-          fact('进程外单元', standaloneWebui ? '独立 webui 模式' : unitNames(units)),
+          fact('根插件', publicPreview ? '未连接设备' : standaloneWebui ? '未接入内核 IPC' : unitNames(roots)),
+          fact('进程外单元', publicPreview ? '无实际运行单元' : standaloneWebui ? '独立 webui 模式' : unitNames(units)),
           fact('声明式面板', snap.panels?.length ?? unknown),
           fact('只写密钥', state.pluginSecretUnits == null ? unknown : state.pluginSecretUnits.reduce((n, unit) => n + (unit.keys?.length || 0), 0)),
         ]),
-        standaloneWebui
+        publicPreview
+          ? el('div', { class: 'lw-doc-callout is-info lw-mt-8', text: '数据来自内置示例，未读取本机状态目录。审批、能力开关、防泄漏配置与密钥操作均不可用；扩展面板也仅展示合成数据。' })
+          : standaloneWebui
           ? el('div', { class: 'lw-doc-callout is-info lw-mt-8', text: '当前为独立 webui 模式（未连接宿主内核 IPC），仅读取状态目录快照；审批、能力开关与防泄漏策略可正常操作，实时内核单元与扩展面板需由集成守护进程提供。' })
           : null,
       ]),
@@ -1297,7 +1301,7 @@ function renderApprovalsPage() {
 
   const queueContent = items.length
     ? el('div', { class: 'lw-setting-list' }, items.map(item => {
-        const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
+        const leftSec = publicPreview ? 300 : Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1000));
         const clampedSec = Math.max(0, Math.min(300, leftSec));
         const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith('mcp__'), item.executionMode || 'docker');
         return el('div', { class: 'lw-approval-row' }, [
@@ -1310,7 +1314,7 @@ function renderApprovalsPage() {
                 class: `lw-pill ${leftSec <= 30 ? 'lw-pill-err' : 'lw-pill-warn'}`,
                 'data-countdown-expires': item.expiresAt,
                 'data-warn-threshold': '30',
-                text: `剩余 ${leftSec}s`,
+                text: publicPreview ? '示例请求 · 不会执行' : `剩余 ${leftSec}s`,
               }),
             ]),
             el('div', { class: 'lw-muted lw-mono', text: `client=${item.clientId || 'unknown'} · ${item.alreadyApproved ? '已签发单次许可（等待连接器消费）' : '等待点击复核完整未脱敏参数'}` }),
@@ -2185,7 +2189,7 @@ function renderAuditPage() {
   return el('div', { class: 'lw-stack-md' }, [
     makePageHeader('实时审计', '查看最近的工具调用与内核事件，展开记录可核对详情。'),
     makeStatStrip([
-      { icon: 'activity', label: 'SSE 实时通道', value: sseOk ? '在线推送中' : state.sseStatus, tone: sseOk ? 'ok' : 'warn' },
+      { icon: 'activity', label: 'SSE 实时通道', value: publicPreview ? '公开演示 · 未连接' : sseOk ? '在线推送中' : state.sseStatus, tone: sseOk ? 'ok' : 'warn' },
       { icon: 'terminal', label: '内核控制事件', value: `${state.liveKernelEvents.length} 条` },
       { icon: 'clipboardCheck', label: '审计遥测记录', value: `${events.length} 条` },
       { icon: 'lock', label: '遥测脱敏策略', value: '仅元数据 · 零正文', tone: 'ok' },
@@ -2878,7 +2882,7 @@ function renderToolsPage() {
     const activeEp = visibleHttp.find(ep => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
     if (activeEp && state.selectedHttpId !== activeEp.id) state.selectedHttpId = activeEp.id;
 
-    const originUrl = window.location.origin;
+    const originUrl = publicPreview ? 'http://127.0.0.1:18797' : window.location.origin;
     const sampleBodyStr = activeEp.method === 'POST' ? JSON.stringify(activeEp.bodyExample || {}, null, 2) : '';
     const curlSnippet = activeEp.method === 'GET'
       ? `curl -sS -b "loomward_console_sid=<sid>" -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"`
@@ -2900,7 +2904,7 @@ function renderToolsPage() {
           }),
           activeEp.canTryGet
             ? makeIconButton({
-                text: '发送实时 GET 探测',
+                text: publicPreview ? '查看内置响应示例' : '发送实时 GET 探测',
                 iconName: 'play',
                 className: 'lw-btn lw-btn-sm lw-btn-primary',
                 disabled: state.busy,
@@ -2921,8 +2925,8 @@ function renderToolsPage() {
       state.toolHttpTryResult && state.toolHttpTryResult.id === activeEp.id
         ? el('section', { class: 'lw-section' }, [
             el('div', { class: 'lw-section-head' }, [
-              el('h3', { text: '实时探测响应 (Live 200 OK)' }),
-              el('span', { class: 'lw-pill lw-pill-ok', text: `${state.toolHttpTryResult.ms} ms · 已脱敏` }),
+              el('h3', { text: publicPreview ? '内置响应示例（未发送请求）' : '实时探测响应 (Live 200 OK)' }),
+              el('span', { class: 'lw-pill lw-pill-ok', text: publicPreview ? '内存示例 · 未连接设备' : `${state.toolHttpTryResult.ms} ms · 已脱敏` }),
             ]),
             el('pre', { class: 'lw-pre lw-mono', text: clipText(state.toolHttpTryResult.jsonText, 2400) }),
           ])
@@ -4014,22 +4018,22 @@ function renderFencingPage() {
 function renderReviewModal() {
   const modal = state.reviewModal;
   if (!modal) return null;
-  const leftSec = Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1000));
+  const leftSec = publicPreview ? 300 : Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1000));
   const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith('mcp__'), modal.executionMode || 'docker');
   return el('div', { class: 'lw-modal-backdrop', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'lw-review-title', 'data-request-id': modal.id }, [
     el('div', { class: 'lw-modal' }, [
       el('div', { class: 'lw-row lw-between' }, [
-        el('h3', { id: 'lw-review-title', text: `精确参数复核 · ${modal.tool}` }),
+        el('h3', { id: 'lw-review-title', text: `${publicPreview ? '示例参数查看' : '精确参数复核'} · ${modal.tool}` }),
         el('span', {
           class: `lw-pill ${leftSec <= 20 ? 'lw-pill-err' : 'lw-pill-warn'}`,
           'data-countdown-expires': modal.expiresAt,
           'data-warn-threshold': '20',
-          text: `剩余 ${leftSec}s`,
+          text: publicPreview ? '示例请求 · 不会执行' : `剩余 ${leftSec}s`,
         }),
       ]),
       makeStatStrip([
         { icon: boundary.icon, label: '执行边界', value: boundary.label, tone: boundary.tone },
-        { icon: 'lock', label: '授权额度', value: '仅限本次 1 次调用' },
+        { icon: 'lock', label: '授权额度', value: publicPreview ? '无 · 演示不授予执行权' : '仅限本次 1 次调用' },
         { icon: 'shieldCheck', label: '防重放保护', value: '24h 账本不可重用' },
         { icon: 'clock', label: '过期策略', value: '超时自动作废' },
       ]),

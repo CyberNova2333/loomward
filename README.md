@@ -20,10 +20,16 @@
 </p>
 
 <p align="center">
-  <a href="https://loomward.cbnv.me/">在线文档站</a> · <a href="docs-site/index.md">文档站源码</a> · <a href="repo-docs/README.md">源码阅读指南</a>
+  <a href="https://docs.cbnv.me/loomward/">在线文档站</a> · <a href="https://loomward.cbnv.me/">公开只读演示</a> · <a href="docs-site/index.md">文档站源码</a> · <a href="repo-docs/README.md">源码阅读指南</a>
 </p>
 
 面向单人开发者的综合本地 Agent 安全管控平台：以 **Cordis 4** 微内核、冻结根插件清单（RPM）与无状态 `PolicyTree` 为治理底座，结合 Cloudflare Workers OAuth 2.1 远程中继、跨平台（Windows / macOS / Linux）本机逐参人工审批、Docker 沙箱或多目录宿主原生模式、第三方 MCP 聚合接入、R1–R7 防泄漏护栏与人机协作决策台账。
+
+## 公开只读控制台演示
+
+打开 [LoomWard 在线演示](https://loomward.cbnv.me/) 可以浏览与本地版本同源的控制台布局、导航、审批参数示例、审计视图和 API 工作台。所有内容都是内置原创示例，没有连接设备、网关或 MCP；批准、执行、写入、服务管理和凭据输入均不可用。真实操作须使用本机受保护安装。
+
+演示由 `main` 的公开预览工作流构建、浏览器验证并发布到 GitHub Pages。页面同时提供精确源码提交、许可证与 `demo-info.json` 回执；[公开预览维护说明](repo-docs/modules/public-preview.md) 记录本地验证命令和边界。文档独立发布到 [统一文档站](https://docs.cbnv.me/loomward/)，公开演示不会运行本机的 `pnpm preview` 守护入口。
 
 ## Monorepo 结构与归档分支
 

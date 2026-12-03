@@ -7,6 +7,7 @@ const guidePages: Record<string, string> = {
   'code-map.md': 'docs/code-map',
   'modules/cloud-oauth-and-relay.md': 'docs/contracts#cloud-oauth-relay',
   'modules/local-approval-and-replay.md': 'docs/contracts#local-approval-replay',
+  'modules/public-preview.md': 'docs/public-preview',
   'modules/container-sandbox-and-file-policy.md': 'docs/contracts#container-sandbox-policy',
   'glossary.md': 'docs/architecture#glossary-index',
   'references/source-evidence.md': 'docs/architecture#evidence-and-boundaries',
@@ -48,6 +49,7 @@ export default defineConfig({
               { text: '项目定位与部署流程', link: '/docs/' },
               { text: '配置矩阵与运维脚本', link: '/docs/configuration' },
               { text: '部署与运行排错 FAQ', link: '/docs/faq' },
+              { text: '公开只读预览', link: '/docs/public-preview' },
             ],
           },
           {
@@ -95,6 +97,7 @@ export default defineConfig({
               { text: 'Overview & Setup Workflow', link: '/en/docs/' },
               { text: 'Configuration & Scripts Matrix', link: '/en/docs/configuration' },
               { text: 'Deployment & Runtime FAQ', link: '/en/docs/faq' },
+              { text: 'Public Read-only Preview', link: '/en/docs/public-preview' },
             ],
           },
           {

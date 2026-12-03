@@ -85,7 +85,11 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
   function initThemeToggle() {
-    const saved = window.localStorage.getItem("loomward-theme");
+    let saved;
+    try {
+      saved = window.localStorage.getItem("loomward-theme");
+    } catch {
+    }
     const initial = saved === "dark" || saved === "light" ? saved : window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
     document.documentElement.dataset.theme = initial;
     return {
@@ -269,6 +273,7 @@
 
   // web/console/main.mjs
   var client = createOriginClient({ storageKey: "loomward_console_tab_token" });
+  var publicPreview = client.publicPreview === true;
   var theme = initThemeToggle();
   var root = document.getElementById("app");
   var state = {
@@ -546,6 +551,7 @@
         }
       }
     });
+    if (publicPreview) return;
     state.countdownTimer = setInterval(() => {
       if (state.snapshot?.approvals?.pendingCount > 0 || state.reviewModal) {
         updateLiveCountdowns();
@@ -1122,7 +1128,7 @@
     const authed = Boolean(state.auth?.authenticated);
     const group = NAV_GROUPS.find((g) => g.pages.some((p) => p.id === state.page));
     const live = state.sseStatus === "connected" || state.sseStatus === "open";
-    const streamLabel = live ? "\u63A8\u9001\u5728\u7EBF" : state.sseStatus === "connecting" ? "\u6B63\u5728\u8FDE\u63A5" : "\u63A8\u9001\u672A\u8FDE\u63A5";
+    const streamLabel = publicPreview ? "\u79BB\u7EBF\u793A\u4F8B" : live ? "\u63A8\u9001\u5728\u7EBF" : state.sseStatus === "connecting" ? "\u6B63\u5728\u8FDE\u63A5" : "\u63A8\u9001\u672A\u8FDE\u63A5";
     const dark = theme.current() === "dark";
     return el("header", { class: "lw-topbar" }, [
       el("div", { class: "lw-topbar-inner" }, [
@@ -1150,7 +1156,7 @@
   function renderSidebar() {
     const pending = state.snapshot?.approvals?.pendingCount;
     const cacheStatus = state.fencingData?.cache?.status;
-    const session = state.auth?.previewMode ? "\u672C\u5730\u9884\u89C8" : state.auth?.authMethod === "passkey" ? "PassKey \u4F1A\u8BDD" : "\u5BC6\u7801\u4F1A\u8BDD";
+    const session = publicPreview ? "\u516C\u5F00\u53EA\u8BFB\u6F14\u793A" : state.auth?.previewMode ? "\u672C\u5730\u9884\u89C8" : state.auth?.authMethod === "passkey" ? "PassKey \u4F1A\u8BDD" : "\u5BC6\u7801\u4F1A\u8BDD";
     return el("aside", {
       id: "lw-navigation",
       class: `lw-sidebar ${state.mobileNavOpen ? "open" : ""}`,
@@ -1182,7 +1188,7 @@
         makeIcon("lock"),
         el("div", {}, [
           el("strong", { text: session }),
-          el("span", { text: state.auth?.sessionPersistence === "browser" ? "\u6D4F\u89C8\u5668\u4F1A\u8BDD" : "\u6807\u7B7E\u9875\u9694\u79BB" })
+          el("span", { text: publicPreview ? "\u672A\u8FDE\u63A5\u8BBE\u5907 \xB7 \u4E0D\u63A5\u6536\u51ED\u636E" : state.auth?.sessionPersistence === "browser" ? "\u6D4F\u89C8\u5668\u4F1A\u8BDD" : "\u6807\u7B7E\u9875\u9694\u79BB" })
         ])
       ])
     ]);
@@ -1346,7 +1352,7 @@
     ]);
   }
   function renderOverviewPage() {
-    const heading = makePageHeader("\u7CFB\u7EDF\u6982\u89C8", "\u67E5\u770B\u5F85\u529E\u5BA1\u6279\u3001\u5DE5\u4F5C\u533A\u6743\u9650\u4E0E\u6700\u8FD1\u7684\u5DE5\u5177\u8C03\u7528\u3002");
+    const heading = makePageHeader("\u7CFB\u7EDF\u6982\u89C8", publicPreview ? "\u6D4F\u89C8\u771F\u5B9E\u63A7\u5236\u53F0\u754C\u9762\u3002\u6240\u6709\u8BB0\u5F55\u5747\u4E3A\u5185\u7F6E\u793A\u4F8B\uFF0C\u64CD\u4F5C\u4E0D\u4F1A\u8FDE\u63A5\u8BBE\u5907\u3002" : "\u67E5\u770B\u5F85\u529E\u5BA1\u6279\u3001\u5DE5\u4F5C\u533A\u6743\u9650\u4E0E\u6700\u8FD1\u7684\u5DE5\u5177\u8C03\u7528\u3002");
     const snap = state.snapshot;
     if (!snap) return el("div", { class: "lw-stack-md" }, [heading, el("p", { role: "status", text: "\u7B49\u5F85\u8FD0\u884C\u72B6\u6001\u2026" })]);
     const { approvals, capabilities: cap, daemon, kernel, events } = snap;
@@ -1471,12 +1477,12 @@
         el("section", { class: "lw-board-panel" }, [
           sectionBar("\u6269\u5C55\u4E0E\u51ED\u636E", "\u7BA1\u7406\u5BC6\u94A5", "secrets"),
           el("dl", { class: "lw-board-facts" }, [
-            fact("\u6839\u63D2\u4EF6", standaloneWebui ? "\u672A\u63A5\u5165\u5185\u6838 IPC" : unitNames(roots)),
-            fact("\u8FDB\u7A0B\u5916\u5355\u5143", standaloneWebui ? "\u72EC\u7ACB webui \u6A21\u5F0F" : unitNames(units)),
+            fact("\u6839\u63D2\u4EF6", publicPreview ? "\u672A\u8FDE\u63A5\u8BBE\u5907" : standaloneWebui ? "\u672A\u63A5\u5165\u5185\u6838 IPC" : unitNames(roots)),
+            fact("\u8FDB\u7A0B\u5916\u5355\u5143", publicPreview ? "\u65E0\u5B9E\u9645\u8FD0\u884C\u5355\u5143" : standaloneWebui ? "\u72EC\u7ACB webui \u6A21\u5F0F" : unitNames(units)),
             fact("\u58F0\u660E\u5F0F\u9762\u677F", snap.panels?.length ?? unknown),
             fact("\u53EA\u5199\u5BC6\u94A5", state.pluginSecretUnits == null ? unknown : state.pluginSecretUnits.reduce((n, unit) => n + (unit.keys?.length || 0), 0))
           ]),
-          standaloneWebui ? el("div", { class: "lw-doc-callout is-info lw-mt-8", text: "\u5F53\u524D\u4E3A\u72EC\u7ACB webui \u6A21\u5F0F\uFF08\u672A\u8FDE\u63A5\u5BBF\u4E3B\u5185\u6838 IPC\uFF09\uFF0C\u4EC5\u8BFB\u53D6\u72B6\u6001\u76EE\u5F55\u5FEB\u7167\uFF1B\u5BA1\u6279\u3001\u80FD\u529B\u5F00\u5173\u4E0E\u9632\u6CC4\u6F0F\u7B56\u7565\u53EF\u6B63\u5E38\u64CD\u4F5C\uFF0C\u5B9E\u65F6\u5185\u6838\u5355\u5143\u4E0E\u6269\u5C55\u9762\u677F\u9700\u7531\u96C6\u6210\u5B88\u62A4\u8FDB\u7A0B\u63D0\u4F9B\u3002" }) : null
+          publicPreview ? el("div", { class: "lw-doc-callout is-info lw-mt-8", text: "\u6570\u636E\u6765\u81EA\u5185\u7F6E\u793A\u4F8B\uFF0C\u672A\u8BFB\u53D6\u672C\u673A\u72B6\u6001\u76EE\u5F55\u3002\u5BA1\u6279\u3001\u80FD\u529B\u5F00\u5173\u3001\u9632\u6CC4\u6F0F\u914D\u7F6E\u4E0E\u5BC6\u94A5\u64CD\u4F5C\u5747\u4E0D\u53EF\u7528\uFF1B\u6269\u5C55\u9762\u677F\u4E5F\u4EC5\u5C55\u793A\u5408\u6210\u6570\u636E\u3002" }) : standaloneWebui ? el("div", { class: "lw-doc-callout is-info lw-mt-8", text: "\u5F53\u524D\u4E3A\u72EC\u7ACB webui \u6A21\u5F0F\uFF08\u672A\u8FDE\u63A5\u5BBF\u4E3B\u5185\u6838 IPC\uFF09\uFF0C\u4EC5\u8BFB\u53D6\u72B6\u6001\u76EE\u5F55\u5FEB\u7167\uFF1B\u5BA1\u6279\u3001\u80FD\u529B\u5F00\u5173\u4E0E\u9632\u6CC4\u6F0F\u7B56\u7565\u53EF\u6B63\u5E38\u64CD\u4F5C\uFF0C\u5B9E\u65F6\u5185\u6838\u5355\u5143\u4E0E\u6269\u5C55\u9762\u677F\u9700\u7531\u96C6\u6210\u5B88\u62A4\u8FDB\u7A0B\u63D0\u4F9B\u3002" }) : null
         ])
       ])
     ]);
@@ -1533,7 +1539,7 @@
       })
     ]);
     const queueContent = items.length ? el("div", { class: "lw-setting-list" }, items.map((item) => {
-      const leftSec = Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1e3));
+      const leftSec = publicPreview ? 300 : Math.max(0, Math.ceil((Date.parse(item.expiresAt) - Date.now()) / 1e3));
       const clampedSec = Math.max(0, Math.min(300, leftSec));
       const boundary = classifyToolBoundary(item.tool, item.tool?.startsWith("mcp__"), item.executionMode || "docker");
       return el("div", { class: "lw-approval-row" }, [
@@ -1546,7 +1552,7 @@
               class: `lw-pill ${leftSec <= 30 ? "lw-pill-err" : "lw-pill-warn"}`,
               "data-countdown-expires": item.expiresAt,
               "data-warn-threshold": "30",
-              text: `\u5269\u4F59 ${leftSec}s`
+              text: publicPreview ? "\u793A\u4F8B\u8BF7\u6C42 \xB7 \u4E0D\u4F1A\u6267\u884C" : `\u5269\u4F59 ${leftSec}s`
             })
           ]),
           el("div", { class: "lw-muted lw-mono", text: `client=${item.clientId || "unknown"} \xB7 ${item.alreadyApproved ? "\u5DF2\u7B7E\u53D1\u5355\u6B21\u8BB8\u53EF\uFF08\u7B49\u5F85\u8FDE\u63A5\u5668\u6D88\u8D39\uFF09" : "\u7B49\u5F85\u70B9\u51FB\u590D\u6838\u5B8C\u6574\u672A\u8131\u654F\u53C2\u6570"}` }),
@@ -2391,7 +2397,7 @@
     return el("div", { class: "lw-stack-md" }, [
       makePageHeader("\u5B9E\u65F6\u5BA1\u8BA1", "\u67E5\u770B\u6700\u8FD1\u7684\u5DE5\u5177\u8C03\u7528\u4E0E\u5185\u6838\u4E8B\u4EF6\uFF0C\u5C55\u5F00\u8BB0\u5F55\u53EF\u6838\u5BF9\u8BE6\u60C5\u3002"),
       makeStatStrip([
-        { icon: "activity", label: "SSE \u5B9E\u65F6\u901A\u9053", value: sseOk ? "\u5728\u7EBF\u63A8\u9001\u4E2D" : state.sseStatus, tone: sseOk ? "ok" : "warn" },
+        { icon: "activity", label: "SSE \u5B9E\u65F6\u901A\u9053", value: publicPreview ? "\u516C\u5F00\u6F14\u793A \xB7 \u672A\u8FDE\u63A5" : sseOk ? "\u5728\u7EBF\u63A8\u9001\u4E2D" : state.sseStatus, tone: sseOk ? "ok" : "warn" },
         { icon: "terminal", label: "\u5185\u6838\u63A7\u5236\u4E8B\u4EF6", value: `${state.liveKernelEvents.length} \u6761` },
         { icon: "clipboardCheck", label: "\u5BA1\u8BA1\u9065\u6D4B\u8BB0\u5F55", value: `${events.length} \u6761` },
         { icon: "lock", label: "\u9065\u6D4B\u8131\u654F\u7B56\u7565", value: "\u4EC5\u5143\u6570\u636E \xB7 \u96F6\u6B63\u6587", tone: "ok" }
@@ -3062,7 +3068,7 @@
       });
       const activeEp = visibleHttp.find((ep) => ep.id === state.selectedHttpId) || visibleHttp[0] || CONSOLE_HTTP_CONTRACTS[0];
       if (activeEp && state.selectedHttpId !== activeEp.id) state.selectedHttpId = activeEp.id;
-      const originUrl = window.location.origin;
+      const originUrl = publicPreview ? "http://127.0.0.1:18797" : window.location.origin;
       const sampleBodyStr = activeEp.method === "POST" ? JSON.stringify(activeEp.bodyExample || {}, null, 2) : "";
       const curlSnippet = activeEp.method === "GET" ? `curl -sS -b "loomward_console_sid=<sid>" -H "X-LoomWard-Tab-Auth: <tabToken>" "${originUrl}${activeEp.path}"` : `curl -sS -X POST -b "loomward_console_sid=<sid>" -H "Origin: ${originUrl}" -H "Content-Type: application/json" -H "X-LoomWard-CSRF: <csrf>" -H "X-LoomWard-Tab-Auth: <tabToken>" -d '${JSON.stringify(activeEp.bodyExample || {})}' "${originUrl}${activeEp.path}"`;
       rightDetailNode = [
@@ -3080,7 +3086,7 @@
               onClick: () => void copyTextToClipboard(curlSnippet, `curl-${activeEp.id}`)
             }),
             activeEp.canTryGet ? makeIconButton({
-              text: "\u53D1\u9001\u5B9E\u65F6 GET \u63A2\u6D4B",
+              text: publicPreview ? "\u67E5\u770B\u5185\u7F6E\u54CD\u5E94\u793A\u4F8B" : "\u53D1\u9001\u5B9E\u65F6 GET \u63A2\u6D4B",
               iconName: "play",
               className: "lw-btn lw-btn-sm lw-btn-primary",
               disabled: state.busy,
@@ -3099,8 +3105,8 @@
         ]),
         state.toolHttpTryResult && state.toolHttpTryResult.id === activeEp.id ? el("section", { class: "lw-section" }, [
           el("div", { class: "lw-section-head" }, [
-            el("h3", { text: "\u5B9E\u65F6\u63A2\u6D4B\u54CD\u5E94 (Live 200 OK)" }),
-            el("span", { class: "lw-pill lw-pill-ok", text: `${state.toolHttpTryResult.ms} ms \xB7 \u5DF2\u8131\u654F` })
+            el("h3", { text: publicPreview ? "\u5185\u7F6E\u54CD\u5E94\u793A\u4F8B\uFF08\u672A\u53D1\u9001\u8BF7\u6C42\uFF09" : "\u5B9E\u65F6\u63A2\u6D4B\u54CD\u5E94 (Live 200 OK)" }),
+            el("span", { class: "lw-pill lw-pill-ok", text: publicPreview ? "\u5185\u5B58\u793A\u4F8B \xB7 \u672A\u8FDE\u63A5\u8BBE\u5907" : `${state.toolHttpTryResult.ms} ms \xB7 \u5DF2\u8131\u654F` })
           ]),
           el("pre", { class: "lw-pre lw-mono", text: clipText(state.toolHttpTryResult.jsonText, 2400) })
         ]) : null,
@@ -4238,22 +4244,22 @@ ${sampleBodyStr}` : curlSnippet })
   function renderReviewModal() {
     const modal = state.reviewModal;
     if (!modal) return null;
-    const leftSec = Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1e3));
+    const leftSec = publicPreview ? 300 : Math.max(0, Math.ceil((Date.parse(modal.expiresAt) - Date.now()) / 1e3));
     const boundary = classifyToolBoundary(modal.tool, modal.tool?.startsWith("mcp__"), modal.executionMode || "docker");
     return el("div", { class: "lw-modal-backdrop", role: "dialog", "aria-modal": "true", "aria-labelledby": "lw-review-title", "data-request-id": modal.id }, [
       el("div", { class: "lw-modal" }, [
         el("div", { class: "lw-row lw-between" }, [
-          el("h3", { id: "lw-review-title", text: `\u7CBE\u786E\u53C2\u6570\u590D\u6838 \xB7 ${modal.tool}` }),
+          el("h3", { id: "lw-review-title", text: `${publicPreview ? "\u793A\u4F8B\u53C2\u6570\u67E5\u770B" : "\u7CBE\u786E\u53C2\u6570\u590D\u6838"} \xB7 ${modal.tool}` }),
           el("span", {
             class: `lw-pill ${leftSec <= 20 ? "lw-pill-err" : "lw-pill-warn"}`,
             "data-countdown-expires": modal.expiresAt,
             "data-warn-threshold": "20",
-            text: `\u5269\u4F59 ${leftSec}s`
+            text: publicPreview ? "\u793A\u4F8B\u8BF7\u6C42 \xB7 \u4E0D\u4F1A\u6267\u884C" : `\u5269\u4F59 ${leftSec}s`
           })
         ]),
         makeStatStrip([
           { icon: boundary.icon, label: "\u6267\u884C\u8FB9\u754C", value: boundary.label, tone: boundary.tone },
-          { icon: "lock", label: "\u6388\u6743\u989D\u5EA6", value: "\u4EC5\u9650\u672C\u6B21 1 \u6B21\u8C03\u7528" },
+          { icon: "lock", label: "\u6388\u6743\u989D\u5EA6", value: publicPreview ? "\u65E0 \xB7 \u6F14\u793A\u4E0D\u6388\u4E88\u6267\u884C\u6743" : "\u4EC5\u9650\u672C\u6B21 1 \u6B21\u8C03\u7528" },
           { icon: "shieldCheck", label: "\u9632\u91CD\u653E\u4FDD\u62A4", value: "24h \u8D26\u672C\u4E0D\u53EF\u91CD\u7528" },
           { icon: "clock", label: "\u8FC7\u671F\u7B56\u7565", value: "\u8D85\u65F6\u81EA\u52A8\u4F5C\u5E9F" }
         ]),

@@ -20,7 +20,9 @@
     "check": "pnpm run check:workspace && node --check cloud/index.mjs && node --check cloud/auth-store.mjs && node --check cloud/auth-queue.mjs && node --check cloud/auth-transactions.mjs && node --check cloud/liveness.mjs && node --check cloud/relay.mjs && node --check cloud/security.mjs && node --check local/approval-cli.mjs && node --check local/approval-store.mjs && node --check local/approvals.mjs && node --check local/connector.mjs && node --check local/capabilities.mjs && node --check local/docker-query.mjs && node --check local/file-safety.mjs && node --check local/mcp-registry.mjs && node --check local/mcp-client.mjs && node --check local/antileak-config.mjs && node --check local/receipts.mjs && node --check local/request-policy.mjs && node --check local/sandbox.mjs && node --check local/native-runtime.mjs && node --check local/native-services.mjs && node --check local/tools.mjs && node --check local/webauthn.mjs && node --check local/webui-auth.mjs && node --check local/webui.mjs && node --check local/webui-assets.mjs && node --check local/windows-acl.mjs && node --check local/host-safety.mjs && node --check local/host-secrets.mjs && node --check local/node-toolchains.mjs && node --check packages/console/web/shared/client.mjs && node --check packages/console/web/console/main.mjs && node --check scripts/host-cli.mjs && node --check scripts/generate-rpm.mjs && node --check scripts/preview-console.mjs && node --check scripts/acceptance.mjs && node --check scripts/acceptance-v2.mjs && node --check scripts/cloudflare-api.mjs && node --check scripts/launch-active.mjs && node --check scripts/record-deployment.mjs && node --check scripts/record-hardening.mjs && node --check scripts/safe-tail.mjs && node --check scripts/verify-lifecycle.mjs && node --check tools/acceptance/docker-readiness.mjs && node --check tools/acceptance/guest.mjs && node --check tools/acceptance/keyboard.mjs && node --check tools/acceptance/native-browser.mjs && node --check container/runner.mjs && node --check container/file-worker.mjs && python3 -B -m py_compile tools/repo_maintenance_guard.py tools/acceptance/run.py .github/scripts/sync_assets_licenses.py",
     "dev": "wrangler dev --ip 127.0.0.1 --port 8797",
     "deploy": "wrangler deploy",
-    "start": "node local/connector.mjs"
+    "start": "node local/connector.mjs",
+    "build:preview": "node scripts/build-public-preview.mjs",
+    "test:preview": "node scripts/verify-public-preview.mjs"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.2.4",
@@ -30,6 +32,7 @@
   "devDependencies": {
     "esbuild": "0.28.2",
     "miniflare": "5.20261023.1-beta",
+    "playwright": "1.65.1",
     "pnpm": "12.6.0",
     "wrangler": "4.154.0"
   },

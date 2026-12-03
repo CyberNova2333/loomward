@@ -369,8 +369,14 @@ test('requirePrivateState: false allows relaxed dirs/files while keeping O_NOFOL
   assert.deepEqual(relaxedRead.config.expectedOwners, ['demo']);
 
   if (process.platform !== 'win32') {
-    // Strict mode (requirePrivateState: true) rejects 0644/0755 via fstat/assertPrivateState.
-    assert.throws(() => readAntileakConfigSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: true }));
+    // 文件读取错误按现有 UI 契约返回；宽权限内容不能进入有效配置。
+    const strictRead = readAntileakConfigSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: true });
+    assert.equal(strictRead.exists, false);
+    assert.match(strictRead.error, /permissions.*0600/);
+    assert.equal(strictRead.config.expectedOwners.includes('demo'), false);
+    // 目录权限属于前置安全检查，仍然直接拒绝。
+    await fs.chmod(path.join(stateDir, 'antileak'), 0o755);
+    assert.throws(() => readAntileakConfigSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: true }), /0700/);
 
     // Even with requirePrivateState: false, symlinks and hardlinks are still rejected!
     const linkAlias = path.join(stateDir, 'antileak', 'hardlink-alias.json');

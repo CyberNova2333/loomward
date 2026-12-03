@@ -92,7 +92,8 @@ export function clearNode(node) {
 }
 
 export function initThemeToggle() {
-  const saved = window.localStorage.getItem('loomward-theme');
+  let saved;
+  try { saved = window.localStorage.getItem('loomward-theme'); } catch { /* 禁用存储时继续使用系统主题。 */ }
   const initial = saved === 'dark' || saved === 'light'
     ? saved
     : (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light');

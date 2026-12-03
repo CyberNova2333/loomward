@@ -7,7 +7,7 @@
 **上游仓库地址：** `https://github.com/CyberNova2333/agentdock-worker-remote`  
 **所对应的仓库版本及发行物：** `main` 分支（更名为 LoomWard 并建立 Cordis 4 monorepo 骨架）  
 **记录覆盖范围及尚未核实部分：** 已核实本仓库全部受 Git 跟踪的 monorepo 工作区源码（`packages/*`、`plugins/*`）、既有 Cloudflare Worker / 本地桥接 / 容器运行器源码（`cloud/`、`local/`、`container/`、`scripts/`）与 `docs-site/` 自托管字体及脚本，以及 `package.json` 依赖树（含 `cordis` 等均为 MIT / Apache-2.0 / ISC / BSD 等宽松许可，无 copyleft 冲突）。未核实范围：用户运行环境自备的 Docker 引擎、Cloudflare Workers 运行时及 `docs-site` 开发期工具链。  
-**清单最后更新日期：** `2026-12-01`  
+**清单最后更新日期：** `2026-12-03`<br>
 **配套附加条款：** [中文完整文本](./LICENSE-ADDITIONAL_TERMS-zh-CN.md)；[英文参考译文](./LICENSE-ADDITIONAL_TERMS-en.md)；[工程实施指南](./IMPLEMENTATION-GUIDE.zh-en.md)
 
 > **填写状态：本清单已依据本仓库实际文件、Git 提交历史与各上游/字体原始许可文本核实填写。** 四个分区的排列与配套附加条款 v1.6.7-r4 第 3.2、7.1 款一致；本清单如实记录已核实范围与未覆盖范围，不扩大或缩减任何上游有效许可证授予的权利，也不以列名方式向第三方材料追加限制。
@@ -71,12 +71,14 @@
 | 组件编号及名称 | 类型与实际引入方式 | 仓库位置、发行物位置或调用关系 | 上游来源及所采用版本、提交或归档标识 | 原始作者、版权持有人及相关贡献署名出处 | 实际核实范围与备注 |
 | --- | --- | --- | --- | --- | --- |
 | `C-01`；Anime.js 4.5.0 | 第三方内嵌脚本（静态复制） | `docs-site/.vitepress/theme/vendor/animejs/` | https://github.com/juliangarnier/anime（v4.5.0） | Julian Garnier（`Copyright (c) 2025 Julian Garnier`） | 已核实仓内随附 MIT 许可原文与静态脚本文件；未修改上游逻辑 |
+| `C-02`；Playwright 及 playwright-core 1.65.1 | 锁定开发依赖，仅用于真实浏览器验收 | `package.json`、`pnpm-lock.yaml`；`scripts/verify-public-preview.mjs` | https://github.com/microsoft/playwright（1.65.1） | Microsoft Corporation 及上游贡献者，见依赖包 LICENSE、NOTICE 与 ThirdPartyNotices.txt | 不进入公开浏览器包或静态演示；仅在开发机与 CI 测试进程使用 |
 
 ### 3.2 原始许可、本地修改与组合边界
 
 | 组件编号 | 原始部分的有效许可证及完整文本位置 | 本地新增或修改部分及其有效授权 | 构建、链接或交互方式与适用边界 | 原始材料的附加条款状态 |
 | --- | --- | --- | --- | --- |
 | `C-01` | MIT（`docs-site/.vitepress/theme/vendor/animejs/LICENSE.md`） | 无本地源码修改（原样静态内嵌） | 作为独立前端／文档站动效库静态分发，与 AGPL-3.0-only 兼容 | [附加条款：不适用（遵循原上游许可证）] |
+| `C-02` | Apache-2.0；安装依赖后的 `node_modules/playwright/LICENSE`、`NOTICE`、`ThirdPartyNotices.txt`，以及 playwright-core 对应声明 | 无上游源码修改 | 仅测试工具，不静态链接或复制到公开演示；浏览器及其第三方声明随各自发行物保留 | [附加条款：不适用（遵循原上游许可证）] |
 
 ### 3.3 需保留的许可、NOTICE 与版权声明索引
 

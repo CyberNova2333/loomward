@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+@import "../console/console.css";
+
+:root { --preview-banner-height: 76px; }
+.lw-preview-banner {
+  position: sticky; top: 0; z-index: 100; display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 10px 24px; padding: 12px 24px; background: var(--bg-elevated);
+  border-bottom: 2px solid var(--primary); box-shadow: var(--shadow-sm);
+}
+.lw-preview-banner-copy { min-width: 0; }
+.lw-preview-banner strong { display: block; color: var(--primary); font-size: 14px; }
+.lw-preview-banner p { margin: 3px 0 0; color: var(--text-2); font-size: 12px; }
+.lw-preview-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.lw-preview-links a { color: var(--primary); font-weight: 600; text-decoration: none; font-size: 12px; }
+.lw-preview-links a:hover { text-decoration: underline; }
+.lw-preview-banner a:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+.lw-preview .lw-app-frame { min-height: calc(100dvh - var(--preview-banner-height)); }
+.lw-preview .lw-sidebar { top: var(--preview-banner-height); height: calc(100dvh - var(--preview-banner-height)); }
+.lw-preview .lw-topbar { top: var(--preview-banner-height); }
+.lw-preview .lw-modal-backdrop { top: var(--preview-banner-height); }
+.lw-preview [data-preview-unavailable] { cursor: not-allowed; opacity: .58; }
+.lw-preview .lw-preview-start { padding: 64px 24px; max-width: 720px; margin: auto; }
+.lw-preview-start img { width: 64px; height: 64px; }
+.lw-preview .lw-pre, .lw-preview code { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .lw-preview .lw-sidebar { inset: var(--preview-banner-height) auto 0 0; }
+  .lw-preview .lw-sidebar-backdrop.open { inset: var(--preview-banner-height) 0 0; }
+}
+@media (max-width: 520px) {
+  .lw-preview-banner { padding: 10px 12px; gap: 6px; }
+  .lw-preview-banner p { font-size: 11px; }
+  .lw-preview-links { gap: 6px 14px; }
+  .lw-preview .lw-topbar-actions { gap: 4px; }
+  .lw-preview .lw-stream-state { font-size: 11px; }
+}

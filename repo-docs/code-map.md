@@ -23,6 +23,10 @@
 | [宿主核心与调度流水线](../packages/host/src/index.mjs) | 提供闭锁凭据后端（`vault.mjs`）、按扩展 `unitId` 分仓的 `0600` 密钥库（`plugin-secrets.mjs`，提供 `plugin:secrets@1` 与 `host:plugin-secrets-admin`）、统一安全调度与原生流式流水线（`pipeline.mjs`：`policy:rule@1` → `tool:invoke@1@before` → 精确本机批准先删后记 24h 账本 → 专用 `stop_command` 通道 → `tool:provider@1` / `tool:stream@1` 分块暂留/中止 → `tool:invoke@1@after`）、远程 WSS/本地直连双入口（`ingress-relay.mjs` / `ingress-local.mjs`，含 `handleStreamRequest`/`dispatchRpcStream`）与完整守护装配（`daemon.mjs`） | `createHostVaultBackend` / `createPluginSecretsStore` / `createToolDispatchPipeline` / `createCloudflareRelayIngress` / `createLocalMcpIngress` / `startLoomWardDaemon` | Cordis `host:dispatch` / `gateway:ingress@1` 与[调度守护集成测试](../packages/host/test/pipeline-and-daemon.test.mjs) |
 | [单源统一回环控制台](../packages/console/src/index.mjs) | 统一回环安全控制台（`unified-server.mjs`，默认 `127.0.0.1:18797`，在单一严格同源 CSP 与标签页令牌隔离会话下承接 PassKey/强密码、两步逐参审批、能力总开关与快速姿态预设、Agent 安全围栏 `/api/fencing/*` 及第三方 MCP 管理 `/api/mcp-servers/*`、只写插件密钥托管，并提供 SSE 实时流、APIFox 双栏接口工作台（MCP 工具 + 控制台 HTTP API + 单工具启停 + 在线参数调试）及纯 JSON 声明式 `console:panel@1` 宿主），配套单源会话代理（`session-broker.mjs`）、进程内/私有 `0600` `control.sock` 控制通道（`control-channel.mjs`）及零 CDN 离线构建前端（`web/console/` → `dist/`） | `startUnifiedConsole` / `createConsoleSessionBroker` / `createControlChannel` / `connectControlSocket` / `createConsolePanelCollector` | Cordis `console:loopback`、`console:panel@1`、`local/antileak-config.mjs` 与[单源控制台测试](../packages/console/test/unified-console.test.mjs) |
 
+### 公开控制台构建
+
+`packages/console/web/preview/` 只用于公开静态演示：`client.mjs` 返回固定原创数据并拒绝未知或写请求，`entry.mjs` 调整提示条布局，`style.css` 复用真实控制台样式。`scripts/build-public-preview.mjs` 只替换该构建的传输模块，检查打包输入白名单、网络运输排除、许可与源码回执；生产构建仍使用 `packages/console/web/shared/client.mjs`。验证入口为 `test/public-preview.test.mjs` 与 `scripts/verify-public-preview.mjs`，发布入口为 `.github/workflows/public-preview.yml`。具体流程见[公开预览说明](modules/public-preview.md)。
+
 ## `plugins/`
 
 | 重要代码 | 功能 | 关键符号 | 调用方 / 使用方 |

@@ -14,6 +14,7 @@
 | 理解云端认证与 WebSocket 中继 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) | 掌握双 Durable Objects 分工、PKCE/CIMD 校验、刷新轮换与心跳规则 |
 | 理解精确批准、账本与宿主加锁 | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) | 看懂 `approvalSubject` 摘要、紧凑字节预算、消费顺序与 Windows ACL 检验 |
 | 理解 Docker 容器与文件安全边界 | [容器沙箱与文件安全策略](modules/container-sandbox-and-file-policy.md) | 掌握容器权限参数、20 秒租约监控、文件防替换守卫与清理失败退守 |
+| 浏览或维护公开只读控制台 | [公开预览与发布边界](modules/public-preview.md) | 核对合成数据、禁用操作、对应源码及 Pages 发布门禁 |
 | 按文件目录寻找修改与测试入口 | [按职责寻找源码与测试入口](code-map.md) | 对照 `cloud/`、`local/`、`container/`、`scripts/` 与 `test/` 定位具体符号 |
 | 查对缩写、状态码与结构名 | [查看核心术语表](glossary.md) | 快速定位 `LOCAL_APPROVAL_REQUIRED`、`RequestReceipts` 等专用词条 |
 | 复核源码依据与测试覆盖边界 | [查看源码证据审计](references/source-evidence.md) | 区分当前源码实测结论、仅限 Windows/Docker 的限制与历史验收快照 |
