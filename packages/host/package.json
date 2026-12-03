@@ -19,7 +19,7 @@
     "@loomward/kernel": "workspace:*",
     "@loomward/shared": "workspace:*",
     "https-proxy-agent": "9.1.0",
-    "ws": "8.22.0"
+    "ws": "8.23.0"
   },
   "scripts": {
     "check": "node --check src/index.mjs && node --check src/contract.mjs && node --check src/vault.mjs && node --check src/plugin-secrets.mjs && node --check src/pipeline.mjs && node --check src/ingress-relay.mjs && node --check src/ingress-local.mjs && node --check src/daemon.mjs",
