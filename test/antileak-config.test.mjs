@@ -345,7 +345,8 @@ test('buildSanitizedPythonEnv and spawnPythonScript honor platform env, refresh 
 });
 
 test('requirePrivateState: false allows relaxed dirs/files while keeping O_NOFOLLOW/single-link/size/workspace guards, and POSIX fstat enforces 0600 when true', async t => {
-  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-al-relaxed-'));
+  // 与其余严格状态夹具一致，祖先链必须可信；不能使用通常为 1777 的系统临时目录。
+  const base = await fs.mkdtemp(path.join(os.homedir(), '.lw-al-relaxed-'));
   t.after(() => fs.rm(base, { recursive: true, force: true }));
   await fs.chmod(base, 0o755);
   const stateDir = path.join(base, 'state');
@@ -369,6 +370,16 @@ test('requirePrivateState: false allows relaxed dirs/files while keeping O_NOFOL
   assert.deepEqual(relaxedRead.config.expectedOwners, ['demo']);
 
   if (process.platform !== 'win32') {
+    // 独立验证不可信祖先先拒绝，且仅改变此测试自己创建的目录。
+    await fs.chmod(base, 0o777);
+    try {
+      assert.throws(
+        () => readAntileakConfigSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: true }),
+        /parent directory is writable by an untrusted principal/,
+      );
+    } finally {
+      await fs.chmod(base, 0o755);
+    }
     // 文件读取错误按现有 UI 契约返回；宽权限内容不能进入有效配置。
     const strictRead = readAntileakConfigSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: true });
     assert.equal(strictRead.exists, false);
