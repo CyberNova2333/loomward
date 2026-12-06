@@ -3,6 +3,11 @@ title: 架构全景与安全决策
 description: 解析 LoomWard · 织盾的三段式分层拓扑、与源码契合的协议注释、安全演进决策（ADR）与版本迁移注意事项。
 ---
 
+::: info 正式文档与旧入口
+当前正式文档位于 [docs.cbnv.me/loomward](https://docs.cbnv.me/loomward/)。旧站及旧文档路径保留原地址，各入口可能对应不同部署版本；选择执行模式时请核对正式文档的默认 Docker、可选宿主原生模式说明。旧路径不自动重定向。
+:::
+
+
 # 架构全景与安全决策
 
 默认 Docker 模式的核心结构是**云端无持久文件落地、本地无直接宿主执行、容器无宿主机密与默认无外网**的三层隔离模型。
@@ -18,7 +23,7 @@ description: 解析 LoomWard · 织盾的三段式分层拓扑、与源码契合
   new-tab-label="在新窗口全屏打开 ↗"
 />
 
-> **图表与当前源码对照说明**：互动图中的区域命名用于概览四段职责；对应当前源码时，外部客户端入口为 `POST /mcp`（标准 HTTP JSON-RPC 2.0 响应，非图中示意的 SSE 实时日志流），身份认证使用 OAuth 2.1 + PKCE（`S256`）与密码代次 Durable Object，反向隧道为连接器主动拨入的 `WSS /bridge`（`Bearer BRIDGE_TOKEN`），实际工作负荷按每次批准运行一次性 `docker create` + `docker start --attach`。
+> **图表与当前源码对照说明**：互动图中的区域命名用于概览四段职责；对应当前源码时，外部客户端入口为 `POST /mcp`（默认标准 HTTP JSON-RPC 2.0 响应；当请求头使用独占 `Accept: text/event-stream` 或与 `X-LoomWard-Stream: 1` / `params._meta.loomwardStream: true` 配合时按需启用 SSE 流式响应与 `: keepalive` 心跳），身份认证使用 OAuth 2.1 + PKCE（`S256`）与密码代次 Durable Object，反向隧道为连接器主动拨入的 `WSS /bridge`（`Bearer BRIDGE_TOKEN`），实际工作负荷按每次批准运行一次性 `docker create` + `docker start --attach`。
 
 ---
 
@@ -30,7 +35,7 @@ Remote Client ──(HTTPS OAuth 2.1 + POST /mcp)──▶ Cloudflare Worker
                                                     └─ BridgeRelay DO (primary, WSS /bridge)
                                                            │
 Local Host (Windows DPAPI+NTFS ACL / POSIX Keychain+SecretService+0700) ◀──┘
-  ├─ BridgeConnector (信封二审 + 并发通道 + 心跳)
+  ├─ startLoomWardDaemon / ToolDispatchPipeline (清单装配 + 信封二审 + 并发通道 + 心跳)
   ├─ LocalApprovals + Approve.cmd / approve (5 分钟一次性精确摘要确认)
   ├─ RequestReceipts (24h 持久防重放) / StopReceipts (独立停止栈)
   └─ createSandboxRuntime (windows-acl 前置检查 + Docker CLI)
@@ -49,7 +54,7 @@ Linux Container (node:24-trixie-slim, --read-only, 非特权 UID, --network none
 
 ## 安全决策与演进迁移
 
-自首个发布基线以来，架构演进中确立了四项不可回退的关键安全决策（ADR）：
+自首个发布基线以来，架构演进中确立了五项不可回退的关键安全决策（ADR）：
 
 ### ADR-01：基于密码哈希的 OAuth 代次隔离与 CIMD 元数据修复
 
@@ -65,7 +70,7 @@ Linux Container (node:24-trixie-slim, --read-only, 非特权 UID, --network none
 ### ADR-03：停止指令专用通道与清理故障安全退守
 
 - **背景问题（R4-04 / FINAL-01）**：普通控制请求占满防重放缓存或单一容器 `docker rm -f` 失败时，若全局锁死全部接口，属主客户端将失去停止失控后台任务的能力。
-- **架构决策**：`AuthTransactions`、`BridgeRelay`、`BridgeConnector` 与 `StopReceipts`（128 条 FIFO 淘汰）为 `stop_command` 贯穿保留独立并发槽；`local/sandbox.mjs` 在 `cleanupConfirmed === false` 置 `closed = true` 时，把属主 `command_status` / `stop_command` 分支放在关闭拦截之前，继续严查 `ownerClient` 并保持汇报 `cleanup_confirmed: false`。
+- **架构决策**：`AuthTransactions`、`BridgeRelay`、`ToolDispatchPipeline` 与 `StopReceipts`（128 条 FIFO 淘汰）为 `stop_command` 贯穿保留独立并发槽；`local/sandbox.mjs` 在 `cleanupConfirmed === false` 置 `closed = true` 时，把属主 `command_status` / `stop_command` 分支放在关闭拦截之前，继续严查 `ownerClient` 并保持汇报 `cleanup_confirmed: false`；独立限流 Durable Object `RateLimiter`（`cloud/rate-limiter.mjs`）在缺失 `RATE_LIMITER` 绑定时 fail-closed 返回 HTTP `503`。
 
 ### ADR-04：紧凑字节前置预算、零脚本 CSP 合并与宿主静态加固
 
@@ -76,9 +81,9 @@ Linux Container (node:24-trixie-slim, --read-only, 非特权 UID, --network none
 
 - **背景问题**：随着平台整合防泄漏护栏、人机决策台账、第三方 MCP 聚合与独立项目适配（`CloudForge` / `ModelBridge`），既需要避免扩展插件在服务端接触宿主核心凭据或前端 DOM，同时作为本机/服务器单源部署控制面也应统一鉴权入口并避免跨端口弹窗。
 - **架构决策**：
-  - `@loomward/kernel` 通过冻结根插件清单（`rpm.json`，由跨平台 `scripts/generate-rpm.mjs` 写入受保护发布目录）、`KernelGuard` 闭锁 `vault:backend@1`、机械分层守卫（`pnpm run layering`）及 `tool:invoke@1` / `tool:stream@1` 的 `allowReplace: false` 与单调 `blocked`/`forceApproval` 锁存，确保任何扩展插件都无法接触主进程凭据或绕过精确审批与 24h 账本。
+  - `@loomward/kernel` 按 `components.manifest.json` 划分的 `local-core` / `desktop` / `remote` / `full` 四档 profile 通过 `scripts/generate-rpm.mjs` 生成与校验冻结 `rpm.json`（取消 4 个根插件硬编码绑定），借助 `KernelGuard` 闭锁 `vault:backend@1`、机械分层守卫（`pnpm run layering`）及 `tool:invoke@1` / `tool:stream@1` 的 `allowReplace: false` 与单调 `blocked`/`forceApproval` 锁存，确保任何扩展插件都无法接触主进程凭据或绕过精确审批与 24h 账本。
   - `@loomward/console` 收敛为**单源统一回环安全控制台（默认 `127.0.0.1:18797`）**，在同一严格同源 CSP / 标签页令牌隔离会话下提供 PassKey/强密码认证、精确逐参两步审批、能力开关、只写插件密钥、离线防泄漏围栏策略、SSE 实时审计与私有 `0600` `control.sock`，并以零 JS 注入纯 JSON 声明式 `console:panel@1` 渲染扩展面板。
-  - 所有扩展插件（`plugins/*`）必须声明 `executionBoundary: "out-of-process"`；外部内容检查器与集成模块仅依赖 `@loomward/shared` 的 `ContentInspect`、`plugin:secrets@1` 与 `console:panel@1` 即可零侵入接入与独立剥离交付。
+  - 所有扩展插件（`plugins/*`）必须声明 `executionBoundary: "out-of-process"` 并经 `packages/kernel/src/extension-host.mjs` / `extension-worker.mjs` 在隔离 Node 子进程及 4 MiB NDJSON IPC 中执行，强制检查器异常退出时触发 fail-closed 闭锁；外部内容检查器与集成模块仅依赖 `@loomward/shared` 的 `ContentInspect`、`plugin:secrets@1` 与 `console:panel@1` 即可零侵入接入与独立剥离交付。
 
 ### 升级与迁移操作清单
 

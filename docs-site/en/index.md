@@ -31,6 +31,11 @@ features:
     details: Runs with --read-only, --cap-drop ALL (SETUID/SETGID only), unprivileged UID, and --network none by default while blocking symlink escapes, lone surrogates, and NTFS DACL loss.
 ---
 
+::: info Official documentation and older entry points
+Current official documentation is at [docs.cbnv.me/loomward](https://docs.cbnv.me/loomward/en/). Older sites and documentation paths retain their addresses and may represent different deployed versions. Check the official Docker-default and optional native-mode boundaries when choosing an execution mode. Older paths do not redirect automatically.
+:::
+
+
 ::: warning AI Translation Notice
 English documentation pages are translated/synchronized from the authoritative Chinese source ([简体中文首页](/)) using inspected repository facts. Refer to the Chinese pages or source files if any subtle phrasing differs.
 :::

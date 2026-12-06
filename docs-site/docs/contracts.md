@@ -70,7 +70,7 @@ description: 详述 LoomWard 的安全假设、云端 HTTP 与 OAuth 2.1 契约�
 | `command_status` | `computer:read` + `computer:execute` | 是（豁免） | 校验 `job.ownerClient === authorization.clientId`，仅限当前连接器会话期内任务 |
 | `stop_command` | `computer:read` + `computer:execute` | 是（豁免） | 校验客户端归属后执行 `docker rm -f` 与进程树终止；幂等重试安全 |
 
-> **兼容注意**：`cloud/index.mjs` 在云端 scopes 归类表中为历史兼容仍保留 `agentdock_context` 与 `get_command`，但本地 `local/request-policy.mjs`、`local/tools.mjs` 与 `local/sandbox.mjs` 均已不开放这两个旧名称，远端 MCP 调用应统一使用 `computer_context` 与 `command_status`。
+> **兼容注意**：`cloud/index.mjs` 已移除历史兼容工具名 `agentdock_context` 与 `get_command`，与 `BUILTIN_TOOL_SCOPES`（`packages/cloud-relay/src/protocol.mjs` 及 `local/request-policy.mjs`）保持一致；远端 MCP 调用应统一使用 `computer_context` 与 `command_status`。
 
 ### 原生模式的工具与审批
 

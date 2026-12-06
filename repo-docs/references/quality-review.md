@@ -8,10 +8,10 @@
 | --- | --- |
 | 主路径是什么 | 远端 MCP 请求经过云端 OAuth 与中继、受保护连接器（Windows / macOS / Linux）二审与人工精确批准、防重放记账，最终进入 Linux 容器执行并返回受限结果 |
 | 难点是什么 | 云端有效令牌不等于可执行权；参数批准摘要、一次性消费、持久防重放和容器清理失败退守必须跨进程严密衔接 |
-| 阶段如何衔接 | `AuthCoordinator` 验权与装信封 → `BridgeRelay` WSS 转发 → `BridgeConnector` 预查与待批入队 → `Approve.cmd`/`approve` 人工放行 → 先删批准后写 `RequestReceipts` → `createSandboxRuntime` 容器执行 |
+| 阶段如何衔接 | `AuthCoordinator` 验权与装信封 → `BridgeRelay` WSS 转发 → `startLoomWardDaemon` / `ToolDispatchPipeline` 预查与待批入队 → `Approve.cmd`/`approve` 或单源控制台人工放行 → 先删批准后写 `RequestReceipts` → `createSandboxRuntime` 或宿主原生执行 |
 | 失败和边界在哪里 | 云端仍是可信中继；Windows 使用 DPAPI 与 NTFS ACL，macOS/Linux 依平台使用 Keychain/Secret Service 或 `0600` 文件；工作区项目刻意对容器可读写，工程内秘密仍可被已批准操作读取；超时不能推定无副作用 |
 | 清理失败后还能做什么 | `closed` 置位后拒绝一切新文件或命令请求，但属主客户端仍可查询和停止自己的在途任务；`cleanup_confirmed: false` 不会伪装成功 |
-| 如何验证理解 | 运行 `pnpm run check` 与 `pnpm test`（Linux 下 123 项中 108 通过 / 0 失败 / 15 项 Windows/Docker 专属测试跳过），真实全量还须参照 Windows、macOS 与 Docker 环境条件 |
+| 如何验证理解 | 运行 `pnpm run check` 与 `pnpm run test:ci`（当前 Linux 下 320 项中 301 通过 / 0 失败 / 19 项 Windows 专属及 Docker 开关测试跳过）及 `pnpm run layering`（12 项全通过）；跨平台 VM 与 Docker 实机验证快照见[指南变更记录](../change-log.md) |
 | 从哪里改 | [代码地图](../code-map.md)按 `cloud/`、`local/`、`container/`、`scripts/`、`test/` 列出全部文件、关键符号与对应回归测试 |
 | 如何知道某版本已部署 | 核对[修复与验证快照](../../SECURITY-FIXES.md)中记录的提交锚点、镜像摘要与公网验收记录，文档构建成功不代表线上服务已更新 |
 
@@ -19,7 +19,7 @@
 
 证伪检查：若任一已修改参数仍命中旧 `.approved.json`、若连接器在写 `RequestReceipts` 之前执行 `runtime.handleRpc`、或若 `BridgeRelay` 允许同客户端旧代次在密码变更后继续访问 `/mcp`，则文档对应结论立即失效，应先对照 `test/connector.test.mjs`、`cloud/oauth-hardening.test.mjs` 与 `test/sandbox-recovery.test.mjs` 复查源码。
 
-读者下一问：为何云端 `cloud/index.mjs` 枚举了 `agentdock_context` 和 `get_command`，而本地工具定义只有 10 项？指南在云端模块和代码地图明确标注了这一遗留兼容点：本地 `local/request-policy.mjs` 的 `toolScopes` 只对 10 项工具生效，云端白名单放行不会越过本地收敛边界。
+读者下一问：云端与本地工具作用域如何保持单一事实源？`cloud/index.mjs` 已移除历史 `agentdock_context` 与 `get_command` 兼容条目，云端与 `local/request-policy.mjs` 均统一引用 `BUILTIN_TOOL_SCOPES`（Docker 模式 10 项 + 可选原生模式 4 项进程/服务工具，共 14 项），未登记工具在本地二审即被拒绝。
 
 ## 剩余风险
 

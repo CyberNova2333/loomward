@@ -4,8 +4,8 @@
   "slug": "loomward",
   "name": "LoomWard · 织盾",
   "title": {
-    "zh": "LoomWard · 织盾 · 基于 Cordis 内核的综合本地 Agent 安全管控平台",
-    "en": "LoomWard · Cordis-Based Local Agent Security & Control Plane"
+    "zh": "LoomWard · 织盾 · 本机 Agent 工具管控与审批平台",
+    "en": "LoomWard · Local Agent Tool Control & Approval"
   },
   "visibility": "public",
   "status": "active",
@@ -32,24 +32,26 @@
     "agent-control-plane",
     "cordis",
     "mcp-gateway",
+    "local-approval",
     "docker-sandbox",
-    "anti-leak",
+    "native-tools",
+    "content-inspection",
     "cloudflare-workers"
   ],
   "summary": {
-    "zh": "基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、原生流式工具拦截、本机逐参人工审批、Docker 沙箱或多目录宿主原生模式、第三方 MCP 聚合、防泄漏护栏及人机决策台账。",
-    "en": "Cordis 4 monorepo local Agent control plane unifying Cloudflare OAuth 2.1 remote MCP relay, native streaming tool interception, exact local approval, Docker or native multi-directory host execution, third-party MCP aggregation, anti-leak guardrails, and a decision ledger."
+    "zh": "基于 Cordis 4 微内核与 components.manifest.json 构建的可组合 Agent 运行护栏平台，按档位统一装配 Cloudflare OAuth 2.1 远程中继、原生流式工具拦截、本机逐参人工审批、Docker 沙箱或宿主原生模式、真进程外扩展宿主、防泄漏护栏及人机决策台账，并提供后量子签名发行包。",
+    "en": "Composable Agent Runtime Guardrails platform on Cordis 4 and components.manifest.json, unifying Cloudflare OAuth 2.1 relay, streaming tool interception, exact local approval, Docker or native host execution, isolated child-process extensions, anti-leak guardrails, decision ledger, and post-quantum signed release bundles."
   },
   "highlights": {
     "zh": [
-      "以 Cordis 4 + 冻结根插件清单（RPM）+ KernelGuard + PolicyTree 为安全微内核，机械守卫包间分层，锁定 tool:invoke@1 与 tool:stream@1 单调阻断不变量及按 caller 隔离的 plugin:secrets@1 密钥绑定",
-      "提供单源统一回环安全控制台（默认 127.0.0.1:18797：PassKey/强密码、逐参两步审批、能力总开关、只写插件密钥托管、SSE 实时审计与声明式 console:panel@1），保留 ContentInspect v1/v2 与通用流式安全钩子",
-      "整合远程桥接、R1–R7 离线防泄漏护栏（@loomward/plugin-antileak）与人机决策台账（@loomward/plugin-decisions），并通过 @loomward/plugin-adapters 对接 CloudForge 与 ModelBridge"
+      "以 Cordis 4 + 清单驱动（local-core/desktop/remote/full）RPM + KernelGuard + PolicyTree 为核心运行护栏，通过机械分层守卫、tool:invoke@1 / tool:stream@1 单调闭锁与真进程外 NDJSON IPC 子进程隔离（extension-host.mjs）守住安全边界",
+      "提供单源统一回环安全控制台（默认 127.0.0.1:18797：PassKey/强密码、逐参两步审批、能力总开关、OS 密钥环托管的只写插件密钥、SSE 实时审计与声明式 console:panel@1），强制检查器与独立 RateLimiter DO 异常均 fail-closed",
+      "提供基于 components.manifest.json 的最小闭包发行构建器（ml-dsa/slh-dsa 后量子签名 + TLS 1.3 X25519MLKEM768 一键安装），并集成防泄漏、人机决策台账、MCP Hub 与 CloudForge/ModelBridge 适配器"
     ],
     "en": [
-      "Powered by a Cordis 4 microkernel with frozen Root Plugin Manifests (RPM), KernelGuard, PolicyTree, mechanical layering checks, monotonic tool:invoke@1 / tool:stream@1 safety latches, and caller-bound plugin:secrets@1 namespaces",
-      "Delivers a single-origin unified loopback console (127.0.0.1:18797: PassKey/password auth, two-step exact approval, kill switches, write-only plugin secret vault, live SSE telemetry, and declarative console:panel@1), retaining ContentInspect v1/v2 and generic stream hooks",
-      "Unifies remote bridge, offline R1–R7 anti-leak guardrails (@loomward/plugin-antileak), decision ledger (@loomward/plugin-decisions), and CloudForge/ModelBridge adapters"
+      "Guardrails core on Cordis 4 with manifest-driven (local-core/desktop/remote/full) RPMs, KernelGuard, PolicyTree, mechanical layering checks, monotonic tool:invoke@1 / tool:stream@1 latches, and isolated NDJSON IPC child-process extension hosts",
+      "Single-origin unified loopback console (127.0.0.1:18797: PassKey/password auth, two-step exact approval, kill switches, OS keyring-backed write-only plugin secrets, live SSE telemetry, and declarative console:panel@1) with fail-closed mandatory inspectors and RateLimiter DO",
+      "Manifest-trimmed release bundles with post-quantum signatures (ml-dsa/slh-dsa) and TLS 1.3 X25519MLKEM768 one-shot installers alongside anti-leak, decision ledger, MCP Hub, and CloudForge/ModelBridge adapters"
     ]
   },
   "quickStart": [
@@ -61,14 +63,15 @@
     "stage": "持续演进",
     "stageEn": "Active Evolution",
     "milestone": {
-      "zh": "Cordis 4 微内核、统一控制台及核心 Agent 安全边界持续演进；内置 LLM 内容审查已独立，通用安全检查契约仍保留。",
-      "en": "Continues the Cordis 4 microkernel, unified console and core Agent security boundaries; built-in LLM moderation is separated while generic inspection contracts remain."
+      "zh": "已完成可组合运行护栏架构（清单装配、真进程外扩展宿主与后量子签名发行包）；内置 LLM 审查已独立，通用 ContentInspect 与流式安全钩子完整保留。",
+      "en": "Delivered composable guardrails architecture (manifest profiles, child-process extension host, PQ-signed bundles); built-in LLM moderation stays separated while generic ContentInspect and streaming hooks remain."
     }
   },
   "additionalTermsConsent": {
     "CyberNova": true
   },
-  "updatedAt": "2026-12-03",
+  "updatedAt": "2026-12-06",
+  "architectureUrl": "https://docs.cbnv.me/loomward/diagrams/worker-architecture.html",
   "demoUrl": "https://loomward.cbnv.me/",
   "demoMode": "playground",
   "demoLabel": {

@@ -1,0 +1,438 @@
+{
+  "schemaVersion": 1,
+  "html": "worker-architecture.html",
+  "baselineRevision": "1441a663aa102cceae73fafdb95e39770116efbb",
+  "evidenceBasis": "2026-12-03 当前源码工作树；不等同于远端发布或线上/实机验收",
+  "size": [
+    1120,
+    720
+  ],
+  "title": "LoomWard · 本机 Agent 工具管控",
+  "description": "远程或本机入口进入本机策略管线；按安装模式及工具提供者执行",
+  "nodes": [
+    {
+      "id": "clients",
+      "label": "MCP 与控制客户端",
+      "sublabel": [
+        "远程 MCP / 本机入口"
+      ],
+      "context": "远程请求经中继到宿主；本机入口可直接进入同一宿主管线。",
+      "at": [
+        60,
+        80
+      ],
+      "kind": "external",
+      "evidence": [
+        "cloud/index.mjs:409-417",
+        "packages/host/src/ingress-local.mjs",
+        "packages/host/src/ingress-relay.mjs:15-24"
+      ]
+    },
+    {
+      "id": "relay",
+      "label": "Cloudflare 远程中继",
+      "sublabel": [
+        "OAuth / Worker / WebSocket"
+      ],
+      "context": "远程路径完成身份与会话检查并中继请求；实际工具在用户宿主执行。",
+      "at": [
+        435,
+        80
+      ],
+      "kind": "cloud",
+      "evidence": [
+        "cloud/index.mjs:409-473",
+        "packages/host/src/ingress-relay.mjs:61-100"
+      ]
+    },
+    {
+      "id": "host",
+      "label": "本机宿主管线",
+      "sublabel": [
+        "Cordis / invoke / stream"
+      ],
+      "context": "宿主管线运行通用检查、能力策略及流式钩子；需审批的调用先取得本机批准。",
+      "at": [
+        810,
+        80
+      ],
+      "kind": "backend",
+      "evidence": [
+        "packages/host/src/daemon.mjs:69-149",
+        "packages/host/src/pipeline.mjs:391-463"
+      ]
+    },
+    {
+      "id": "receipts",
+      "label": "回执与审计",
+      "sublabel": [
+        "请求去重 / 本机状态"
+      ],
+      "context": "请求执行与批准绑定回执；审计流和工具响应不是同一个独立日志服务器。",
+      "at": [
+        60,
+        300
+      ],
+      "kind": "database",
+      "evidence": [
+        "packages/host/src/pipeline.mjs:352-361",
+        "packages/host/src/pipeline.mjs:414-451"
+      ]
+    },
+    {
+      "id": "providers",
+      "label": "工具提供者",
+      "sublabel": [
+        "按注册与能力分派"
+      ],
+      "context": "选择实际拥有工具的提供者；Docker、native 和外部 MCP 的能力边界不同。",
+      "at": [
+        435,
+        300
+      ],
+      "kind": "backend",
+      "evidence": [
+        "packages/host/src/pipeline.mjs:111-146",
+        "packages/host/src/pipeline.mjs:542-549"
+      ]
+    },
+    {
+      "id": "approval",
+      "label": "本机人工审批",
+      "sublabel": [
+        "受保护界面 / 精确参数"
+      ],
+      "context": "敏感或被策略强制审批的调用须在本机确认；未批准时返回待审批状态，不执行工具。",
+      "at": [
+        810,
+        300
+      ],
+      "kind": "security",
+      "evidence": [
+        "packages/host/src/pipeline.mjs:401-438",
+        "local/approvals.mjs"
+      ]
+    },
+    {
+      "id": "docker",
+      "label": "Docker 模式",
+      "sublabel": [
+        "固定镜像 / 显式工作区"
+      ],
+      "context": "默认关闭网络；安装允许并经本机审批后可以选择 outbound，不能画成绝对断网。",
+      "at": [
+        60,
+        520
+      ],
+      "kind": "backend",
+      "evidence": [
+        "local/sandbox.mjs:57-95",
+        "local/sandbox.mjs:286-297"
+      ]
+    },
+    {
+      "id": "native",
+      "label": "宿主原生模式",
+      "sublabel": [
+        "登记目录 / 进程与服务"
+      ],
+      "context": "显式 native 安装允许登记目录的文件操作及登记服务管理，仍受本机账户权限与审批约束。",
+      "at": [
+        435,
+        520
+      ],
+      "kind": "backend",
+      "evidence": [
+        "local/native-runtime.mjs:17-46",
+        "local/tools.mjs:123-126"
+      ]
+    },
+    {
+      "id": "mcp",
+      "label": "第三方 MCP 聚合",
+      "sublabel": [
+        "注册工具 / 提供者适配"
+      ],
+      "context": "外部 MCP 由提供者聚合并接入同一策略与审批管线，不因此获得 Docker 隔离。",
+      "at": [
+        810,
+        520
+      ],
+      "kind": "messagebus",
+      "evidence": [
+        "packages/host/src/pipeline.mjs:118-146",
+        "packages/host/src/daemon.mjs:106-149"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "clients",
+      "to": "relay",
+      "label": "远程调用",
+      "points": [
+        [
+          310,
+          130
+        ],
+        [
+          435,
+          130
+        ]
+      ],
+      "labelAt": [
+        372,
+        124
+      ],
+      "dashed": false
+    },
+    {
+      "from": "relay",
+      "to": "host",
+      "label": "WS 中继",
+      "points": [
+        [
+          685,
+          130
+        ],
+        [
+          810,
+          130
+        ]
+      ],
+      "labelAt": [
+        747,
+        124
+      ],
+      "dashed": false
+    },
+    {
+      "from": "clients",
+      "to": "host",
+      "label": "本机入口（可选）",
+      "points": [
+        [
+          185,
+          80
+        ],
+        [
+          185,
+          40
+        ],
+        [
+          935,
+          40
+        ],
+        [
+          935,
+          80
+        ]
+      ],
+      "labelAt": [
+        560,
+        35
+      ],
+      "dashed": true
+    },
+    {
+      "from": "host",
+      "to": "approval",
+      "label": "请求审批",
+      "points": [
+        [
+          935,
+          180
+        ],
+        [
+          935,
+          300
+        ]
+      ],
+      "labelAt": [
+        935,
+        244
+      ],
+      "dashed": false
+    },
+    {
+      "from": "approval",
+      "to": "host",
+      "label": "本机决定",
+      "points": [
+        [
+          1020,
+          300
+        ],
+        [
+          1020,
+          235
+        ],
+        [
+          1050,
+          235
+        ],
+        [
+          1050,
+          180
+        ]
+      ],
+      "labelAt": [
+        1020,
+        228
+      ],
+      "dashed": true
+    },
+    {
+      "from": "host",
+      "to": "providers",
+      "label": "授权后分派",
+      "points": [
+        [
+          810,
+          155
+        ],
+        [
+          747,
+          155
+        ],
+        [
+          747,
+          350
+        ],
+        [
+          685,
+          350
+        ]
+      ],
+      "labelAt": [
+        747,
+        244
+      ],
+      "dashed": false
+    },
+    {
+      "from": "host",
+      "to": "receipts",
+      "label": "回执与审计",
+      "points": [
+        [
+          810,
+          175
+        ],
+        [
+          710,
+          175
+        ],
+        [
+          710,
+          245
+        ],
+        [
+          185,
+          245
+        ],
+        [
+          185,
+          300
+        ]
+      ],
+      "labelAt": [
+        420,
+        239
+      ],
+      "dashed": false
+    },
+    {
+      "from": "providers",
+      "to": "docker",
+      "label": "Docker 工具",
+      "points": [
+        [
+          435,
+          370
+        ],
+        [
+          372,
+          370
+        ],
+        [
+          372,
+          570
+        ],
+        [
+          310,
+          570
+        ]
+      ],
+      "labelAt": [
+        372,
+        470
+      ],
+      "dashed": false
+    },
+    {
+      "from": "providers",
+      "to": "native",
+      "label": "native 工具",
+      "points": [
+        [
+          560,
+          400
+        ],
+        [
+          560,
+          520
+        ]
+      ],
+      "labelAt": [
+        560,
+        464
+      ],
+      "dashed": false
+    },
+    {
+      "from": "providers",
+      "to": "mcp",
+      "label": "外部工具",
+      "points": [
+        [
+          685,
+          370
+        ],
+        [
+          747,
+          370
+        ],
+        [
+          747,
+          570
+        ],
+        [
+          810,
+          570
+        ]
+      ],
+      "labelAt": [
+        747,
+        470
+      ],
+      "dashed": false
+    }
+  ],
+  "cards": [
+    {
+      "title": "模式与授权",
+      "items": [
+        "新安装默认 Docker；显式 native 模式可访问登记的宿主资源。",
+        "Docker 默认无网络，但受控 outbound 可启用；超时与清理由各运行时处理，不承诺所有任务超时即销毁宿主资源。"
+      ]
+    },
+    {
+      "title": "响应与内容检查",
+      "items": [
+        "工具结果沿原入口返回 JSON 或按请求选择 SSE；控制台另有审计 SSE。",
+        "通用 ContentInspect、确定性护栏、流式钩子、审批和沙箱仍属 LoomWard；专用 LLM 内容审查已经拆出。"
+      ]
+    }
+  ]
+}

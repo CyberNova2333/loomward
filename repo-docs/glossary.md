@@ -12,7 +12,9 @@
 | `PKCE` (`S256`) | 公共与动态客户端授权必须携带的 SHA-256 挑战校验参数，缺省或降级即被 `/authorize` 拒绝 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `CIMD` / `DCR` | 通过外部元数据文档（CIMD）或 `/register` 动态注册（DCR）接入的 OAuth 客户端登记方式 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `BridgeRelay` | 托管单条本机连接器 WebSocket、派发请求信封并执行 IP 速率限制与通道并发限制的 Durable Object | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
-| `BridgeConnector` | 运行在本地宿主上的连接器主类，负责代理探测、重连心跳、信封二审与串行批准/记账 | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
+| `components.manifest.json` | 平台组件分层清单，划分 `core` / `provider` / `extension` 三层与 `local-core` / `desktop` / `remote` / `full` 四档配置档位 | [代码地图](code-map.md) |
+| `ToolDispatchPipeline` / `ExtensionHost` | 宿主统一工具调度与流式拦截核心，以及在独立子进程中隔离运行 `out-of-process` 扩展的 NDJSON IPC 宿主（已替代原 `BridgeConnector`） | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
+| `RateLimiter` | 云端独立执行按客户端 IP 指纹限流的 Durable Object，缺失 `RATE_LIMITER` 绑定时 fail-closed 返回 HTTP `503` | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `PUBLIC_ORIGIN` | Cloudflare Worker 的公开 HTTPS 根地址配置，同时约束入口主机检查、CORS 与同意书提交来源 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `BRIDGE_TOKEN` | 本地连接器接入 `/bridge` 时使用的共享 Bearer 密钥，长度至少 32 字符，按宿主平台通过 DPAPI/Keychain/Secret Service 或 `0600` 私有文件存储 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `OWNER_PASSWORD_HASH` | 云端保存的 PBKDF2-SHA256 密码哈希；其摘要变化会改变授权代次前缀 `owner-v2-*`，旧令牌即时失效 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
@@ -23,7 +25,7 @@
 | `MAX_RPC_BYTES` / `MAX_REPLY_BYTES` | `/mcp` 入站 RPC 上限（`1 MiB`）与连接器回传结果帧上限（`2 MiB`） | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `computer:read` / `computer:write` / `computer:execute` / `offline_access` | 网关四项 OAuth 权限作用域，分别控制读、写、容器命令执行与 30 天刷新令牌保留 | [云端网关、OAuth 2.1 与中继交接](modules/cloud-oauth-and-relay.md) |
 | `validateRequestEnvelope` / `boundedJson` | 连接器本地执行的信封有效期、JSON 树节点/深度预算（20000 节点 / 32 层）和作用域二审函数 | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
-| `toolScopes` / `APPROVAL_EXEMPT_TOOLS` | 本地连接器认可的 10 个 MCP 工具权限映射，以及豁免人工确认的 3 个只读/控制工具清单 | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
+| `toolScopes` / `APPROVAL_EXEMPT_TOOLS` | `@loomward/shared` 定义的 14 个内置工具权限映射（Docker 10 项 + 原生模式 4 项），以及豁免人工确认的 3 个只读/控制工具清单 | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
 | `LocalApprovals` / `approvalSubject` | 本地待批准队列状态机与精确摘要构建器；摘要绑定网关源、客户端、权限、方法与完整参数，排除 RPC ID | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |
 | `LOCAL_APPROVAL_REQUIRED` | 敏感工具首次调用且尚无有效人工批准时返回的错误码，提示用户通过本地批准入口（`Approve.cmd` / `approve`）核对并重试 | [一次真实操作的阶段交接](walkthroughs/one-real-run.md) |
 | `ApprovalRecordTooLargeError` / `APPROVAL_RECORD_TOO_LARGE` / `atomicJson` | 当待批准请求按紧凑 JSON 超过 `1,200,000` 字节时在落盘前抛出的错误及原子硬链接写入 helper | [本地精确批准与防重放账本](modules/local-approval-and-replay.md) |

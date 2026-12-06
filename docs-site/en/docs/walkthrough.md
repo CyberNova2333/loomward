@@ -17,11 +17,11 @@ When an MCP client posts JSON-RPC to `/mcp`, `cloud/index.mjs` validates the con
 
 ## Step 2: Local Policy Inspection & Pending Queue
 
-`BridgeConnector` (`local/connector.mjs`) verifies the envelope via `validateRequestEnvelope` (`20,000` JSON nodes / depth `32`, 10-tool `toolScopes` whitelist) and checks `RequestReceipts.inspect` to reject duplicate bridge IDs. For sensitive tools outside `APPROVAL_EXEMPT_TOOLS` (`computer_context`, `command_status`, `stop_command`), if no valid `.approved.json` exists yet, `LocalApprovals` writes an atomic compact JSON `.request.json` (max `1,200,000 B`, 5-minute TTL, queue max `64` / `8` per client) bound to `approvalSubject` (excluding client RPC `id`) and replies `LOCAL_APPROVAL_REQUIRED`.
+The host daemon (`local/connector.mjs` → `packages/host/src/daemon.mjs` & `ToolDispatchPipeline` in `packages/host/src/pipeline.mjs`) verifies the envelope via `validateRequestEnvelope` (`20,000` JSON nodes / depth `32`, 14-tool `BUILTIN_TOOL_SCOPES` whitelist covering 10 Docker tools + 4 optional native tools) and checks `RequestReceipts.inspect` to reject duplicate bridge IDs. For sensitive tools outside `APPROVAL_EXEMPT_TOOLS` (`computer_context`, `command_status`, `stop_command`), if no valid `.approved.json` exists yet, `LocalApprovals` writes an atomic compact JSON `.request.json` (max `1,200,000 B`, 5-minute TTL, queue max `64` / `8` per client) bound to `approvalSubject` (excluding client RPC `id`) and replies `LOCAL_APPROVAL_REQUIRED`.
 
 ## Step 3: Manual `Approve.cmd` / `approve` Confirmation & Retry Ordering
 
-In a local interactive terminal, the user runs `%USERPROFILE%\.agentdock-bridge\Approve.cmd` or `~/.agentdock-bridge/approve` (`local/approval-cli.mjs`), reviews the readable summary and control/bidi-escaped JSON (`safeText`), and types `APPROVE <uuid>`. When the client retries with identical parameters (even with a new JSON-RPC `id`) within 5 minutes, `BridgeConnector` executes in strict order:
+In a local interactive terminal, the user runs `%USERPROFILE%\.agentdock-bridge\Approve.cmd` or `~/.agentdock-bridge/approve` (`local/approval-cli.mjs`) — or reviews via the unified loopback console (`127.0.0.1:18797`), confirms the readable summary and control/bidi-escaped JSON (`safeText`), and types `APPROVE <uuid>`. When the client retries with identical parameters (even with a new JSON-RPC `id`) within 5 minutes, `ToolDispatchPipeline` executes in strict order:
 1. Unlinks both `.approved.json` and `.request.json` (`LocalApprovals.authorize`);
 2. Writes the 24-hour receipt in `RequestReceipts.claim` (blocking future replay of the same bridge request ID with `already_attempted`);
 3. Invokes `runtime.handleRpc`.

@@ -48,6 +48,8 @@
 | `plugins/mcp-hub` | `@loomward/plugin-mcp-hub` | 进程外 `stdio` / `Streamable HTTP` 第三方 MCP 聚合器（承接 `local/mcp-*.mjs`） |
 | `plugins/adapters` | `@loomward/plugin-adapters` | 外部独立项目接口适配（OAuth 2.1/Streamable HTTP MCP 对接 `CloudForge`，只读 12s 超时观测对接 `ModelBridge`，不动其源码本体） |
 
+> **运行时边界、组件档位与安装校验说明**：`components.manifest.json` 划分 `core`、`provider` 与 `extension` 三层，提供 `local-core`、`desktop`、`remote`、`full` 四档 profile；受保护安装按所选 profile 生成并冻结 `rpm.json`（完整文件清单与哈希另存于 `installation.json`），并支持通过 `pnpm run bundle`（`scripts/build-release-bundle.mjs`）生成按档位裁切的离线发行包及后量子签名（`ml-dsa-*`/`slh-dsa-*`），由一键安装器 `scripts/install.sh` / `scripts/install.ps1`（HTTPS + TLS 1.3 `X25519MLKEM768`）验证安装；全部 `plugins/*` 均声明 `executionBoundary: "out-of-process"` 并经 `packages/kernel/src/extension-host.mjs` / `extension-worker.mjs` 在隔离 Node 子进程及 NDJSON IPC 中运行（强制检查器异常退出即闭锁），`plugins/decisions` 与 `plugins/adapters` 默认按清单发现装配而非强绑定固定根清单。
+
 历史单仓完整提交树已双端保留在以下存档分支，随时可检出对照：
 - `archive/agentdock-worker-remote`（本仓库原 v2 桥接完整快照）
 - `archive/agent-decisions-dashboard`（原人机决策台账完整快照）
@@ -67,9 +69,10 @@
 
 | 维度 | 能做到什么程度（已实现能力） | 明确不能做什么（非目标与硬限制） |
 | --- | --- | --- |
-| 云端鉴权与连接 | OAuth 2.1 + PKCE S256、零脚本 CSP 同意页、密码改代次批量作废、`WSS /bridge` 反向穿透 | **不支持**多租户共享（仅单一 `owner`）与 SSE 响应流；Cloudflare 与 AI 平台可见传输正文 |
+| 云端鉴权与连接 | OAuth 2.1 + PKCE S256、零脚本 CSP 同意页、密码改代次批量作废、`WSS /bridge` 反向穿透、`POST /mcp` 按需启用 SSE 响应流 | **不支持**多租户共享（仅单一 `owner`）；SSE 流式响应仅在独占 `Accept: text/event-stream` 或同时携带 `X-LoomWard-Stream: 1` / `params._meta.loomwardStream: true` 时启用（含 `: keepalive` 心跳）；Cloudflare 与 AI 平台可见传输正文 |
 | 本机人工批准 | 除 `computer_context`、`command_status` 和 `stop_command` 外，均须通过本机终端或 POSIX WebUI 核对完整请求并批准一次 | 5 分钟 pending 超时（上限 64 条）；`504` 超时后**不自动重放**未确认写入；无头 Linux 若无 Keyring 服务需使用 `0600` 凭据文件 |
-| 工具与容器沙箱 | 10 项 MCP 工具运行于 `--read-only` / `--cap-drop ALL` / 非特权 UID / `--network none` 一次性容器 | `/mcp` 限入站 `1 MiB` / 回包 `2 MiB` / `110s`；写文件 `<= 1 MiB`；清理未确认即闭锁新任务 |
+| Docker 工具（默认） | 默认模式下提供 10 项内置 MCP 工具，运行于 `--read-only` / `--cap-drop ALL` / 非特权 UID / `--network none` 一次性容器 | `/mcp` 限入站 `1 MiB` / 回包 `2 MiB` / `110s`；写文件 `<= 1 MiB`；清理未确认即闭锁新任务 |
+| 原生工具（可选） | `computer_context`、6 项文件工具与 4 项原生工具（`list_processes` / `service_status` / `start_service` / `stop_service`；共 14 项内置工具作用域） | 1–32 个工作区目录、最多 64 个已登记系统服务，以安装账户系统权限执行并沿用逐次本机批准 |
 
 ```mermaid
 flowchart LR
@@ -123,7 +126,7 @@ Linux 与 macOS 的受保护安装还提供回环 WebUI。首次使用时在本�
 | --- | --- | --- |
 | 云端网关与本地开发调试 | Cloudflare Worker 配置、Secrets 上传与 `wrangler dev --ip 127.0.0.1 --port 8797` | [起步概览](docs-site/docs/index.md) · [配置矩阵](docs-site/docs/configuration.md) |
 | 受保护宿主安装与密钥轮换 | `~/.agentdock-bridge`、固定 Node `24.22.1` SHA-256 校验、Keychain/DPAPI/Secret Service 与两步轮换 | [配置与宿主安装](docs-site/docs/configuration.md) |
-| 容器镜像、网络出网与工具契约 | 10 项 MCP 工具上限、`network: "outbound"` 开关及 `file-worker` 无执行边界 | [接口与扩展契约](docs-site/docs/contracts.md) |
+| 容器镜像、网络出网与工具契约 | Docker 10 项与可选原生模式 4 项进程/服务工具（共 14 项内置作用域）、`network: "outbound"` 开关及 `file-worker` 无执行边界 | [接口与扩展契约](docs-site/docs/contracts.md) |
 | 公网验收与停机生命周期探针 | 显式运行 `acceptance-v2.mjs` / `verify-lifecycle.mjs` 验证 OAuth 与健康探针 | [配置与验收操作](docs-site/docs/configuration.md) · [修复快照](SECURITY-FIXES.md) |
 | 跨平台开发与回归验证 | 运行 `pnpm run check` 与 `pnpm test`（依赖 Windows DPAPI/ACL 或开启 Docker 的用例按环境条件跳过） | [源码阅读指南](repo-docs/README.md) · [常见边界与排错](docs-site/docs/faq.md) |
 
@@ -135,7 +138,7 @@ Linux 与 macOS 的受保护安装还提供回环 WebUI。首次使用时在本�
 
 - **是否支持多人共享或团队多租户使用？**
 
-  不支持。网关所有授权令牌均映射单一宿主标识（`owner`）且只挂载一个显式工作区，多用户请各自独立部署 Worker 与本机连接器。
+  不支持。网关所有授权令牌均映射单一宿主标识（`owner`）：Docker 模式挂载一个显式工作区，可选原生模式可为同一 `owner` 登记 1–32 个目录；多用户请各自独立部署 Worker 与本机连接器。
 
 - **能否绕过 Cloudflare 或模型平台对数据的可见性？**
 
@@ -160,7 +163,7 @@ Linux 与 macOS 的受保护安装还提供回环 WebUI。首次使用时在本�
 
 ## 许可与致谢
 
-**文档的独立授权：** 由 CyberNova 原创并享有相应许可权、纳入官方文档站的文档内容，在保留原有效许可的同时，另行依据 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 授权，计划通过 [统一文档站](https://docs.cbnv.me/loomward/) 集中发布。此项非排他性授权不扩展至软件代码、第三方材料或单独授权资产，不撤销或限制既有许可；授权范围与贡献要求见 [ASSETS_LICENSES.md](ASSETS_LICENSES.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
+**文档的独立授权：** 由 CyberNova 原创并享有相应许可权、纳入官方文档站的文档内容，在保留原有效许可的同时，另行依据 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) 授权，通过 [统一文档站](https://docs.cbnv.me/loomward/) 集中发布。此项非排他性授权不扩展至软件代码、第三方材料或单独授权资产，不撤销或限制既有许可；授权范围与贡献要求见 [ASSETS_LICENSES.md](ASSETS_LICENSES.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 本项目遵循 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）开源发布，仅作个人授权接入与工程研究之用；云端 OAuth 基础能力基于 `@cloudflare/workers-oauth-provider`，在线文档站采用 VitePress 构建，`repo-docs/` 源码指南随代码变更同步维护。提交贡献前请阅读[贡献指南](CONTRIBUTING.md)并遵守[安全策略](SECURITY.md)中的离线扫描与秘密隔离约定。
 

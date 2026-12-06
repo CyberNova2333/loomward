@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="generator" content="archify 3.2.0">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>LoomWard 远程调度架构 Diagram</title>
+  <title>LoomWard · 本机 Agent 工具管控 Diagram</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -5324,9 +5324,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="BLUEPRINT / REV 01"
            data-preset-badge-editorial="EDITORIAL / FIELD NOTE">
         <div class="pulse-dot"></div>
-        <h1>LoomWard 远程调度架构</h1>
+        <h1>LoomWard · 本机 Agent 工具管控</h1>
       </div>
-      <p class="subtitle">多端任务隔离、凭证鉴权与沙箱执行流</p>
+      <p class="subtitle">远程或本机入口进入本机策略管线；按安装模式及工具提供者执行</p>
     </div>
 
 
@@ -5334,28 +5334,87 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / PLATE 04">
-      <svg viewBox="0 0 940 448" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
-        <title id="archify-diagram-title">LoomWard 远程调度架构</title>
-        <desc id="archify-diagram-description">多端任务隔离、凭证鉴权与沙箱执行流</desc>
-        <!-- Definitions -->
-        <defs>
-          <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-default" />
-          </marker>
-          <marker id="arrowhead-emphasis" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-emphasis" />
-          </marker>
-          <marker id="arrowhead-security" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-security" />
-          </marker>
-          <marker id="arrowhead-dashed" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
-            <polygon points="0 0, 10 3.5, 0 7" class="m-dashed" />
-          </marker>
-          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
-            <path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/>
-          </pattern>
-        </defs>
-        <style>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 720" role="img" lang="zh-CN" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="10" data-reader-primary-text="17">
+<title id="archify-diagram-title">LoomWard · 本机 Agent 工具管控</title>
+<desc id="archify-diagram-description">远程或本机入口进入本机策略管线；按安装模式及工具提供者执行</desc>
+<defs><marker id="arrowhead" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M 0 0 L 10 4 L 0 8 z" class="m-default"/></marker><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" class="c-grid" stroke-width="0.5"/></pattern></defs>
+<rect width="100%" height="100%" fill="url(#grid)"/>
+<!-- Project-authored relationships: generated from docs-site/diagrams/architecture.json. -->
+<path data-edge-from="clients" data-edge-to="relay" data-edge-label="远程调用" data-edge-key="0" data-edge-id="e1" data-composition-points="310,130;435,130" data-composition-independent="true" d="M 310 130 L 435 130" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="clients" data-edge-to="relay" data-edge-label="远程调用" data-edge-key="0"><rect x="340" y="108" width="64" height="23" rx="5" class="c-mask"/><text x="372" y="124" text-anchor="middle" class="t-muted" font-size="12">远程调用</text></g>
+<path data-edge-from="relay" data-edge-to="host" data-edge-label="WS 中继" data-edge-key="1" data-edge-id="e2" data-composition-points="685,130;810,130" data-composition-independent="true" d="M 685 130 L 810 130" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="relay" data-edge-to="host" data-edge-label="WS 中继" data-edge-key="1"><rect x="716.5" y="108" width="61" height="23" rx="5" class="c-mask"/><text x="747" y="124" text-anchor="middle" class="t-muted" font-size="12">WS 中继</text></g>
+<path data-edge-from="clients" data-edge-to="host" data-edge-label="本机入口（可选）" data-edge-key="2" data-edge-id="e3" data-composition-points="185,80;185,40;935,40;935,80" data-composition-independent="true" d="M 185 80 L 185 40 L 935 40 L 935 80" class="a-dashed" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="clients" data-edge-to="host" data-edge-label="本机入口（可选）" data-edge-key="2"><rect x="504" y="19" width="112" height="23" rx="5" class="c-mask"/><text x="560" y="35" text-anchor="middle" class="t-muted" font-size="12">本机入口（可选）</text></g>
+<path data-edge-from="host" data-edge-to="approval" data-edge-label="请求审批" data-edge-key="3" data-edge-id="e4" data-composition-points="935,180;935,300" data-composition-independent="true" d="M 935 180 L 935 300" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="host" data-edge-to="approval" data-edge-label="请求审批" data-edge-key="3"><rect x="903" y="228" width="64" height="23" rx="5" class="c-mask"/><text x="935" y="244" text-anchor="middle" class="t-muted" font-size="12">请求审批</text></g>
+<path data-edge-from="approval" data-edge-to="host" data-edge-label="本机决定" data-edge-key="4" data-edge-id="e5" data-composition-points="1020,300;1020,235;1050,235;1050,180" data-composition-independent="true" d="M 1020 300 L 1020 235 L 1050 235 L 1050 180" class="a-dashed" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="approval" data-edge-to="host" data-edge-label="本机决定" data-edge-key="4"><rect x="988" y="212" width="64" height="23" rx="5" class="c-mask"/><text x="1020" y="228" text-anchor="middle" class="t-muted" font-size="12">本机决定</text></g>
+<path data-edge-from="host" data-edge-to="providers" data-edge-label="授权后分派" data-edge-key="5" data-edge-id="e6" data-composition-points="810,155;747,155;747,350;685,350" data-composition-independent="true" d="M 810 155 L 747 155 L 747 350 L 685 350" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="host" data-edge-to="providers" data-edge-label="授权后分派" data-edge-key="5"><rect x="709" y="228" width="76" height="23" rx="5" class="c-mask"/><text x="747" y="244" text-anchor="middle" class="t-muted" font-size="12">授权后分派</text></g>
+<path data-edge-from="host" data-edge-to="receipts" data-edge-label="回执与审计" data-edge-key="6" data-edge-id="e7" data-composition-points="810,175;710,175;710,245;185,245;185,300" data-composition-independent="true" d="M 810 175 L 710 175 L 710 245 L 185 245 L 185 300" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="host" data-edge-to="receipts" data-edge-label="回执与审计" data-edge-key="6"><rect x="382" y="223" width="76" height="23" rx="5" class="c-mask"/><text x="420" y="239" text-anchor="middle" class="t-muted" font-size="12">回执与审计</text></g>
+<path data-edge-from="providers" data-edge-to="docker" data-edge-label="Docker 工具" data-edge-key="7" data-edge-id="e8" data-composition-points="435,370;372,370;372,570;310,570" data-composition-independent="true" d="M 435 370 L 372 370 L 372 570 L 310 570" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="providers" data-edge-to="docker" data-edge-label="Docker 工具" data-edge-key="7"><rect x="327.5" y="454" width="89" height="23" rx="5" class="c-mask"/><text x="372" y="470" text-anchor="middle" class="t-muted" font-size="12">Docker 工具</text></g>
+<path data-edge-from="providers" data-edge-to="native" data-edge-label="native 工具" data-edge-key="8" data-edge-id="e9" data-composition-points="560,400;560,520" data-composition-independent="true" d="M 560 400 L 560 520" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="providers" data-edge-to="native" data-edge-label="native 工具" data-edge-key="8"><rect x="515.5" y="448" width="89" height="23" rx="5" class="c-mask"/><text x="560" y="464" text-anchor="middle" class="t-muted" font-size="12">native 工具</text></g>
+<path data-edge-from="providers" data-edge-to="mcp" data-edge-label="外部工具" data-edge-key="9" data-edge-id="e10" data-composition-points="685,370;747,370;747,570;810,570" data-composition-independent="true" d="M 685 370 L 747 370 L 747 570 L 810 570" class="a-default" stroke-width="1.7" fill="none" marker-end="url(#arrowhead)"/>
+<g data-edge-from="providers" data-edge-to="mcp" data-edge-label="外部工具" data-edge-key="9"><rect x="715" y="454" width="64" height="23" rx="5" class="c-mask"/><text x="747" y="470" text-anchor="middle" class="t-muted" font-size="12">外部工具</text></g>
+<!-- Project-authored nodes and semantic-passport metadata. -->
+<g id="node-clients" data-node-id="clients" data-node-label="MCP 与控制客户端" data-node-kind="external" data-node-sublabel="远程 MCP / 本机入口" data-node-context="远程请求经中继到宿主；本机入口可直接进入同一宿主管线。" tabindex="0" role="button" aria-pressed="false" aria-label="MCP 与控制客户端 · 远程 MCP / 本机入口 · 远程请求经中继到宿主；本机入口可直接进入同一宿主管线。">
+<title>MCP 与控制客户端 · 远程 MCP / 本机入口 · 远程请求经中继到宿主；本机入口可直接进入同一宿主管线。</title><rect x="60" y="80" width="250" height="100" rx="10" class="c-external" stroke-width="1.4"/>
+<text x="185" y="111" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">MCP 与控制客户端</text>
+<text x="185" y="137" text-anchor="middle" class="t-muted" font-size="12">远程 MCP / 本机入口</text>
+</g>
+<g id="node-relay" data-node-id="relay" data-node-label="Cloudflare 远程中继" data-node-kind="cloud" data-node-sublabel="OAuth / Worker / WebSocket" data-node-context="远程路径完成身份与会话检查并中继请求；实际工具在用户宿主执行。" tabindex="0" role="button" aria-pressed="false" aria-label="Cloudflare 远程中继 · OAuth / Worker / WebSocket · 远程路径完成身份与会话检查并中继请求；实际工具在用户宿主执行。">
+<title>Cloudflare 远程中继 · OAuth / Worker / WebSocket · 远程路径完成身份与会话检查并中继请求；实际工具在用户宿主执行。</title><rect x="435" y="80" width="250" height="100" rx="10" class="c-cloud" stroke-width="1.4"/>
+<text x="560" y="111" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">Cloudflare 远程中继</text>
+<text x="560" y="137" text-anchor="middle" class="t-muted" font-size="12">OAuth / Worker / WebSocket</text>
+</g>
+<g id="node-host" data-node-id="host" data-node-label="本机宿主管线" data-node-kind="backend" data-node-sublabel="Cordis / invoke / stream" data-node-context="宿主管线运行通用检查、能力策略及流式钩子；需审批的调用先取得本机批准。" tabindex="0" role="button" aria-pressed="false" aria-label="本机宿主管线 · Cordis / invoke / stream · 宿主管线运行通用检查、能力策略及流式钩子；需审批的调用先取得本机批准。">
+<title>本机宿主管线 · Cordis / invoke / stream · 宿主管线运行通用检查、能力策略及流式钩子；需审批的调用先取得本机批准。</title><rect x="810" y="80" width="250" height="100" rx="10" class="c-backend" stroke-width="1.4"/>
+<text x="935" y="111" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">本机宿主管线</text>
+<text x="935" y="137" text-anchor="middle" class="t-muted" font-size="12">Cordis / invoke / stream</text>
+</g>
+<g id="node-receipts" data-node-id="receipts" data-node-label="回执与审计" data-node-kind="database" data-node-sublabel="请求去重 / 本机状态" data-node-context="请求执行与批准绑定回执；审计流和工具响应不是同一个独立日志服务器。" tabindex="0" role="button" aria-pressed="false" aria-label="回执与审计 · 请求去重 / 本机状态 · 请求执行与批准绑定回执；审计流和工具响应不是同一个独立日志服务器。">
+<title>回执与审计 · 请求去重 / 本机状态 · 请求执行与批准绑定回执；审计流和工具响应不是同一个独立日志服务器。</title><rect x="60" y="300" width="250" height="100" rx="10" class="c-database" stroke-width="1.4"/>
+<text x="185" y="331" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">回执与审计</text>
+<text x="185" y="357" text-anchor="middle" class="t-muted" font-size="12">请求去重 / 本机状态</text>
+</g>
+<g id="node-providers" data-node-id="providers" data-node-label="工具提供者" data-node-kind="backend" data-node-sublabel="按注册与能力分派" data-node-context="选择实际拥有工具的提供者；Docker、native 和外部 MCP 的能力边界不同。" tabindex="0" role="button" aria-pressed="false" aria-label="工具提供者 · 按注册与能力分派 · 选择实际拥有工具的提供者；Docker、native 和外部 MCP 的能力边界不同。">
+<title>工具提供者 · 按注册与能力分派 · 选择实际拥有工具的提供者；Docker、native 和外部 MCP 的能力边界不同。</title><rect x="435" y="300" width="250" height="100" rx="10" class="c-backend" stroke-width="1.4"/>
+<text x="560" y="331" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">工具提供者</text>
+<text x="560" y="357" text-anchor="middle" class="t-muted" font-size="12">按注册与能力分派</text>
+</g>
+<g id="node-approval" data-node-id="approval" data-node-label="本机人工审批" data-node-kind="security" data-node-sublabel="受保护界面 / 精确参数" data-node-context="敏感或被策略强制审批的调用须在本机确认；未批准时返回待审批状态，不执行工具。" tabindex="0" role="button" aria-pressed="false" aria-label="本机人工审批 · 受保护界面 / 精确参数 · 敏感或被策略强制审批的调用须在本机确认；未批准时返回待审批状态，不执行工具。">
+<title>本机人工审批 · 受保护界面 / 精确参数 · 敏感或被策略强制审批的调用须在本机确认；未批准时返回待审批状态，不执行工具。</title><rect x="810" y="300" width="250" height="100" rx="10" class="c-security" stroke-width="1.4"/>
+<text x="935" y="331" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">本机人工审批</text>
+<text x="935" y="357" text-anchor="middle" class="t-muted" font-size="12">受保护界面 / 精确参数</text>
+</g>
+<g id="node-docker" data-node-id="docker" data-node-label="Docker 模式" data-node-kind="backend" data-node-sublabel="固定镜像 / 显式工作区" data-node-context="默认关闭网络；安装允许并经本机审批后可以选择 outbound，不能画成绝对断网。" tabindex="0" role="button" aria-pressed="false" aria-label="Docker 模式 · 固定镜像 / 显式工作区 · 默认关闭网络；安装允许并经本机审批后可以选择 outbound，不能画成绝对断网。">
+<title>Docker 模式 · 固定镜像 / 显式工作区 · 默认关闭网络；安装允许并经本机审批后可以选择 outbound，不能画成绝对断网。</title><rect x="60" y="520" width="250" height="100" rx="10" class="c-backend" stroke-width="1.4"/>
+<text x="185" y="551" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">Docker 模式</text>
+<text x="185" y="577" text-anchor="middle" class="t-muted" font-size="12">固定镜像 / 显式工作区</text>
+</g>
+<g id="node-native" data-node-id="native" data-node-label="宿主原生模式" data-node-kind="backend" data-node-sublabel="登记目录 / 进程与服务" data-node-context="显式 native 安装允许登记目录的文件操作及登记服务管理，仍受本机账户权限与审批约束。" tabindex="0" role="button" aria-pressed="false" aria-label="宿主原生模式 · 登记目录 / 进程与服务 · 显式 native 安装允许登记目录的文件操作及登记服务管理，仍受本机账户权限与审批约束。">
+<title>宿主原生模式 · 登记目录 / 进程与服务 · 显式 native 安装允许登记目录的文件操作及登记服务管理，仍受本机账户权限与审批约束。</title><rect x="435" y="520" width="250" height="100" rx="10" class="c-backend" stroke-width="1.4"/>
+<text x="560" y="551" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">宿主原生模式</text>
+<text x="560" y="577" text-anchor="middle" class="t-muted" font-size="12">登记目录 / 进程与服务</text>
+</g>
+<g id="node-mcp" data-node-id="mcp" data-node-label="第三方 MCP 聚合" data-node-kind="messagebus" data-node-sublabel="注册工具 / 提供者适配" data-node-context="外部 MCP 由提供者聚合并接入同一策略与审批管线，不因此获得 Docker 隔离。" tabindex="0" role="button" aria-pressed="false" aria-label="第三方 MCP 聚合 · 注册工具 / 提供者适配 · 外部 MCP 由提供者聚合并接入同一策略与审批管线，不因此获得 Docker 隔离。">
+<title>第三方 MCP 聚合 · 注册工具 / 提供者适配 · 外部 MCP 由提供者聚合并接入同一策略与审批管线，不因此获得 Docker 隔离。</title><rect x="810" y="520" width="250" height="100" rx="10" class="c-messagebus" stroke-width="1.4"/>
+<text x="935" y="551" text-anchor="middle" class="t-primary" font-size="17" font-weight="650">第三方 MCP 聚合</text>
+<text x="935" y="577" text-anchor="middle" class="t-muted" font-size="12">注册工具 / 提供者适配</text>
+</g>
+<g data-legend="" data-legend-bridge="">
+<g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="外部系统" data-legend-x="60" data-legend-baseline="688" data-legend-width="130"><rect x="60" y="678" width="16" height="10" rx="2" class="c-external"/><text x="83" y="688" class="t-muted" font-size="12">外部系统</text></g>
+<g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="云服务" data-legend-x="200" data-legend-baseline="688" data-legend-width="130"><rect x="200" y="678" width="16" height="10" rx="2" class="c-cloud"/><text x="223" y="688" class="t-muted" font-size="12">云服务</text></g>
+<g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="处理模块" data-legend-x="340" data-legend-baseline="688" data-legend-width="130"><rect x="340" y="678" width="16" height="10" rx="2" class="c-backend"/><text x="363" y="688" class="t-muted" font-size="12">处理模块</text></g>
+<g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="持久化" data-legend-x="480" data-legend-baseline="688" data-legend-width="130"><rect x="480" y="678" width="16" height="10" rx="2" class="c-database"/><text x="503" y="688" class="t-muted" font-size="12">持久化</text></g>
+<g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="策略与校验" data-legend-x="620" data-legend-baseline="688" data-legend-width="130"><rect x="620" y="678" width="16" height="10" rx="2" class="c-security"/><text x="643" y="688" class="t-muted" font-size="12">策略与校验</text></g>
+<g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="消息通道" data-legend-x="760" data-legend-baseline="688" data-legend-width="130"><rect x="760" y="678" width="16" height="10" rx="2" class="c-messagebus"/><text x="783" y="688" class="t-muted" font-size="12">消息通道</text></g>
+</g>
+<style>
           svg[data-node-ui] [data-node-id] > rect:not(.c-mask) { stroke-width: 1.25px; }
           :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-frontend { fill: color-mix(in srgb, var(--frontend-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--frontend-stroke) 72%, var(--mask)); }
           :is([data-theme="dark"] svg[data-node-ui], svg[data-node-ui][data-theme="dark"]) [data-node-id] > rect:not(.c-mask).c-backend { fill: color-mix(in srgb, var(--backend-stroke) 13%, var(--mask)); stroke: color-mix(in srgb, var(--backend-stroke) 72%, var(--mask)); }
@@ -5376,178 +5435,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           svg[data-node-ui][data-preset="blueprint"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 2px; }
           svg[data-node-ui][data-preset="editorial"] :is([data-graph-role="structural-frame-label-mask"], g[data-edge-from] > rect.c-mask, .phase-chip) { rx: 3px; }
         </style>
-
-        <!-- Background Grid -->
-        <rect width="100%" height="100%" fill="url(#grid)" />
-
-        <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="边缘与安全域" x="230" y="130" width="210" height="250" rx="12" class="c-region" stroke-width="1"/>
-
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="1" data-composition-frame-label="调度与执行沙箱集群" x="460" y="130" width="440" height="250" rx="12" class="c-region" stroke-width="1"/>
-
-        <!-- Connection paths (before components for correct z-order) -->
-        <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 190 190 L 206 190 Q 214 190 214 182 L 214 144 Q 214 136 222 136 L 327 136 Q 335 136 335 144 L 335 160" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="client" data-edge-to="gateway" data-edge-label="HTTPS 任务提交" data-edge-key="0" data-edge-id="c1" data-composition-points="190,190;214,190;214,136;335,136;335,160" data-composition-crossover="halo" data-composition-independent="true" d="M 190 190 L 206 190 Q 214 190 214 182 L 214 144 Q 214 136 222 136 L 327 136 Q 335 136 335 144 L 335 160" class="a-emphasis" data-animate="edge" style="--step:0" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 335 220 L 335 300" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="gateway" data-edge-to="auth" data-edge-label="签名校验" data-edge-key="1" data-edge-id="c2" data-composition-points="335,220;335,300" data-composition-crossover="halo" data-composition-independent="true" d="M 335 220 L 335 300" class="a-security" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 410 190 L 490 190" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="gateway" data-edge-to="dispatcher" data-edge-label="任务分发" data-edge-key="2" data-edge-id="c3" data-composition-points="410,190;490,190" data-composition-crossover="halo" data-composition-independent="true" d="M 410 190 L 490 190" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 640 183 L 720 183" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="dispatcher" data-edge-to="sandbox" data-edge-label="拉起沙箱执行" data-edge-key="3" data-edge-id="c4" data-composition-points="640,183;720,183" data-composition-crossover="halo" data-composition-independent="true" d="M 640 183 L 720 183" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:4">
-          <path data-graph-role="automatic-crossover-underlay" d="M 736 220 L 736 308 Q 736 316 728 316 L 640 316" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="sandbox" data-edge-to="streamer" data-edge-label="输出捕获" data-edge-key="4" data-edge-id="c5" data-composition-points="736,220;736,316;640,316" data-composition-crossover="halo" data-composition-independent="true" d="M 736 220 L 736 308 Q 736 316 728 316 L 640 316" class="a-dashed" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        </g>
-        <g data-graph-role="automatic-crossover" style="--step:5">
-          <path data-graph-role="automatic-crossover-underlay" d="M 490 330 L 421 330 Q 413 330 413 322 L 413 252 Q 413 244 405 244 L 128 244 Q 120 244 120 236 L 120 220" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="streamer" data-edge-to="client" data-edge-label="事件回传" data-edge-key="5" data-edge-id="c6" data-composition-points="490,330;413,330;413,244;120,244;120,220" data-composition-crossover="halo" data-composition-independent="true" d="M 490 330 L 421 330 Q 413 330 413 322 L 413 252 Q 413 244 405 244 L 128 244 Q 120 244 120 236 L 120 220" class="a-dashed" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        </g>
-
-        <!-- Components -->
-        <g id="node-client" data-node-id="client" data-node-label="控制端 Client" tabindex="0" role="button" aria-label="Focus 控制端 Client, REST / WebSocket, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="REST / WebSocket" data-node-context="Architecture component">
-          <title>控制端 Client · REST / WebSocket · Architecture component</title>
-          <rect x="50" y="160" width="140" height="60" rx="8" class="c-mask"/>
-          <rect x="50" y="160" width="140" height="60" rx="8" class="c-external" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(56 166) scale(0.6875)">
-            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
-            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="120" y="188" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">控制端 Client</text>
-        <text data-detail="context" x="120" y="204" class="t-muted" font-size="9" text-anchor="middle">REST / WebSocket</text>
-        </g>
-
-        <g id="node-gateway" data-node-id="gateway" data-node-label="Cloudflare Gateway" tabindex="0" role="button" aria-label="Focus Cloudflare Gateway, Edge Worker, 边缘与安全域" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="Edge Worker" data-node-tag="TLS :443" data-node-context="边缘与安全域">
-          <title>Cloudflare Gateway · Edge Worker · 边缘与安全域 · TLS :443</title>
-          <rect x="260" y="160" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="260" y="160" width="150" height="60" rx="8" class="c-cloud" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(266 166) scale(0.6875)">
-            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="335" y="188" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Cloudflare Gateway</text>
-        <text data-detail="context" x="335" y="204" class="t-muted" font-size="9" text-anchor="middle">Edge Worker</text>
-        <text data-detail="fine" x="335" y="212" class="t-cloud" font-size="7" text-anchor="middle">TLS :443</text>
-        </g>
-
-        <g id="node-auth" data-node-id="auth" data-node-label="令牌与限流鉴权" tabindex="0" role="button" aria-label="Focus 令牌与限流鉴权, HMAC / Bearer, 边缘与安全域" aria-pressed="false" data-node-kind="security" data-node-sublabel="HMAC / Bearer" data-node-tag="Security" data-node-context="边缘与安全域">
-          <title>令牌与限流鉴权 · HMAC / Bearer · 边缘与安全域 · Security</title>
-          <rect x="260" y="300" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="260" y="300" width="150" height="60" rx="8" class="c-security" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(266 306) scale(0.6875)">
-            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
-            <path d="m5.8 8 1.5 1.5 3-3"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="335" y="328" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">令牌与限流鉴权</text>
-        <text data-detail="context" x="335" y="344" class="t-muted" font-size="9" text-anchor="middle">HMAC / Bearer</text>
-        <text data-detail="fine" x="335" y="352" class="t-security" font-size="7" text-anchor="middle">Security</text>
-        </g>
-
-        <g id="node-dispatcher" data-node-id="dispatcher" data-node-label="任务调度核心" tabindex="0" role="button" aria-label="Focus 任务调度核心, Remote Dispatcher, 调度与执行沙箱集群" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Remote Dispatcher" data-node-context="调度与执行沙箱集群">
-          <title>任务调度核心 · Remote Dispatcher · 调度与执行沙箱集群</title>
-          <rect x="490" y="160" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="490" y="160" width="150" height="60" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(496 166) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="565" y="188" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">任务调度核心</text>
-        <text data-detail="context" x="565" y="204" class="t-muted" font-size="9" text-anchor="middle">Remote Dispatcher</text>
-        </g>
-
-        <g id="node-sandbox" data-node-id="sandbox" data-node-label="隔离执行环境" tabindex="0" role="button" aria-label="Focus 隔离执行环境, Worker Sandboxes, 调度与执行沙箱集群" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="Worker Sandboxes" data-node-tag="Isolated" data-node-context="调度与执行沙箱集群">
-          <title>隔离执行环境 · Worker Sandboxes · 调度与执行沙箱集群 · Isolated</title>
-          <rect x="720" y="160" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="720" y="160" width="150" height="60" rx="8" class="c-cloud" data-animate="node" style="--step:4" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(726 166) scale(0.6875)">
-            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="795" y="188" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">隔离执行环境</text>
-        <text data-detail="context" x="795" y="204" class="t-muted" font-size="9" text-anchor="middle">Worker Sandboxes</text>
-        <text data-detail="fine" x="795" y="212" class="t-cloud" font-size="7" text-anchor="middle">Isolated</text>
-        </g>
-
-        <g id="node-streamer" data-node-id="streamer" data-node-label="SSE 实时日志流" tabindex="0" role="button" aria-label="Focus SSE 实时日志流, Log Stream, 调度与执行沙箱集群" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="Log Stream" data-node-context="调度与执行沙箱集群">
-          <title>SSE 实时日志流 · Log Stream · 调度与执行沙箱集群</title>
-          <rect x="490" y="300" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="490" y="300" width="150" height="60" rx="8" class="c-messagebus" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(496 306) scale(0.6875)">
-            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
-            <circle cx="5" cy="4.5" r="1" class="sigil-fill"/>
-            <circle cx="10.5" cy="8" r="1" class="sigil-fill"/>
-            <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="565" y="328" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">SSE 实时日志流</text>
-        <text data-detail="context" x="565" y="344" class="t-muted" font-size="9" text-anchor="middle">Log Stream</text>
-        </g>
-
-        <!-- Connection labels -->
-        <g data-detail="context" data-edge-from="client" data-edge-to="gateway" data-edge-label="HTTPS 任务提交" data-edge-key="0" data-edge-id="c1">
-          <rect x="175.4" y="143" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="214" y="153" class="t-edge-emphasis" font-size="8" text-anchor="middle">HTTPS 任务提交</text>
-        </g>
-        <g data-detail="context" data-edge-from="gateway" data-edge-to="auth" data-edge-label="签名校验" data-edge-key="1" data-edge-id="c2">
-          <rect x="280.6" y="253" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="304.8" y="263" class="t-edge-security" font-size="8" text-anchor="middle">签名校验</text>
-        </g>
-        <g data-detail="context" data-edge-from="gateway" data-edge-to="dispatcher" data-edge-label="任务分发" data-edge-key="2" data-edge-id="c3">
-          <rect x="425.8" y="170" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="450" y="180" class="t-edge-emphasis" font-size="8" text-anchor="middle">任务分发</text>
-        </g>
-        <g data-detail="context" data-edge-from="dispatcher" data-edge-to="sandbox" data-edge-label="拉起沙箱执行" data-edge-key="3" data-edge-id="c4">
-          <rect x="646.2" y="163" width="67.6" height="14" rx="3" class="c-mask"/>
-          <text x="680" y="173" class="t-edge-default" font-size="8" text-anchor="middle">拉起沙箱执行</text>
-        </g>
-        <g data-detail="context" data-edge-from="sandbox" data-edge-to="streamer" data-edge-label="输出捕获" data-edge-key="4" data-edge-id="c5">
-          <rect x="663.8" y="296" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="688" y="306" class="t-edge-dashed" font-size="8" text-anchor="middle">输出捕获</text>
-        </g>
-        <g data-detail="context" data-edge-from="streamer" data-edge-to="client" data-edge-label="事件回传" data-edge-key="5" data-edge-id="c6">
-          <rect x="388.8" y="267" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="413" y="277" class="t-edge-dashed" font-size="8" text-anchor="middle">事件回传</text>
-        </g>
-
-        <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="边缘与安全域">
-          <rect data-graph-role="structural-frame-label-mask" x="343" y="140" width="74.8" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="347" y="153" class="t-cloud" font-size="9" font-weight="600">边缘与安全域</text>
-        </g>
-
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="region" data-composition-frame-label="调度与执行沙箱集群">
-          <rect data-graph-role="structural-frame-label-mask" x="464" y="140" width="107.2" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="468" y="153" class="t-cloud" font-size="9" font-weight="600">调度与执行沙箱集群</text>
-        </g>
-
-        <!-- Legend -->
-        <g data-legend="" data-legend-bridge="">
-          <text x="40" y="412" class="t-primary" font-size="12" font-weight="650">Legend</text>
-          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Backend" data-legend-x="40" data-legend-baseline="432" data-legend-width="87">
-            <rect x="40" y="423" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
-            <text x="62" y="432" class="t-muted" font-size="10" font-weight="500">Backend</text>
-          </g>
-          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="Cloud" data-legend-x="149" data-legend-baseline="432" data-legend-width="74">
-            <rect x="149" y="423" width="16" height="10" rx="2.5" class="c-cloud" stroke-width="1"/>
-            <text x="171" y="432" class="t-muted" font-size="10" font-weight="500">Cloud</text>
-          </g>
-          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Security" data-legend-x="245" data-legend-baseline="432" data-legend-width="93">
-            <rect x="245" y="423" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
-            <text x="267" y="432" class="t-muted" font-size="10" font-weight="500">Security</text>
-          </g>
-          <g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="Message bus" data-legend-x="360" data-legend-baseline="432" data-legend-width="112">
-            <rect x="360" y="423" width="16" height="10" rx="2.5" class="c-messagebus" stroke-width="1"/>
-            <text x="382" y="432" class="t-muted" font-size="10" font-weight="500">Message bus</text>
-          </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="External" data-legend-x="494" data-legend-baseline="432" data-legend-width="93">
-            <rect x="494" y="423" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="516" y="432" class="t-muted" font-size="10" font-weight="500">External</text>
-          </g>
-        </g>
-      </svg>
+</svg>
       <p class="intent-trace-status no-print" id="intent-trace-status" role="status" aria-live="polite" aria-atomic="true"></p>
       <div class="diagram-guide no-print" id="diagram-guide" hidden role="dialog" aria-modal="false" aria-labelledby="diagram-guide-title">
         <div class="diagram-guide-head">
@@ -5723,18 +5611,16 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <button class="rail-control" id="rail-collapse" type="button" hidden aria-controls="reader-rail" aria-expanded="true" aria-label="Collapse side panel" title="Collapse side panel"><span class="rail-control-icon collapse" aria-hidden="true"></span></button>
     </div>
     <!-- Info Cards -->
-    <div class="cards">
-      <div class="card">
-        <div class="card-header">
-          <div class="card-dot cyan"></div>
-          <h3>安全隔离</h3>
-        </div>
-        <ul>
-          <li>执行沙箱与外网直通彻底解耦</li>
-          <li>所有任务执行超时即主动销毁回收</li>
-        </ul>
-      </div>
-    </div>
+<div class="cards">
+<div class="card"><div class="card-header"><div class="card-dot emerald"></div><h3>模式与授权</h3></div><ul>
+<li>新安装默认 Docker；显式 native 模式可访问登记的宿主资源。</li>
+<li>Docker 默认无网络，但受控 outbound 可启用；超时与清理由各运行时处理，不承诺所有任务超时即销毁宿主资源。</li>
+</ul></div>
+<div class="card"><div class="card-header"><div class="card-dot emerald"></div><h3>响应与内容检查</h3></div><ul>
+<li>工具结果沿原入口返回 JSON 或按请求选择 SSE；控制台另有审计 SSE。</li>
+<li>通用 ContentInspect、确定性护栏、流式钩子、审批和沙箱仍属 LoomWard；专用 LLM 内容审查已经拆出。</li>
+</ul></div>
+</div>
     <nav class="node-outline no-print" id="node-outline" hidden aria-labelledby="node-outline-title">
       <div class="node-outline-head">
         <strong id="node-outline-title">Node index</strong>

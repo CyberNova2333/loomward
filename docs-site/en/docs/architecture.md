@@ -3,6 +3,11 @@ title: Architecture & Security ADRs
 description: Three-tier isolation model, interactive topology diagram, diagram-vs-source protocol notes, and key security ADRs.
 ---
 
+::: info Official documentation and older entry points
+Current official documentation is at [docs.cbnv.me/loomward](https://docs.cbnv.me/loomward/en/). Older sites and documentation paths retain their addresses and may represent different deployed versions. Check the official Docker-default and optional native-mode boundaries when choosing an execution mode. Older paths do not redirect automatically.
+:::
+
+
 ::: warning AI Translation Notice
 Translated/synchronized from the authoritative Chinese documentation ([架构全景与安全决策](/docs/architecture)). Check source files or Chinese docs if subtle phrasing differs.
 :::
@@ -54,9 +59,9 @@ To ensure a saturated control receipt cache or failed `docker rm -f` never preve
 
 To consolidate anti-leak guardrails, the decision ledger, third-party MCP aggregation and standalone project adapters (`CloudForge` / `ModelBridge`) without weakening host security or forcing multi-port browser popups:
 
-- `@loomward/kernel` enforces frozen Root Plugin Manifests (`rpm.json`, generated identically across POSIX and Windows installers via `scripts/generate-rpm.mjs`), blocks non-root access to closed `vault:backend@1`, enforces mechanical package layering (`pnpm run layering`), forbids `replace` hooks on `tool:invoke@1` and `tool:stream@1`, and applies monotonic `blocked` / `forceApproval` latches across hooks.
+- `@loomward/kernel` enforces manifest-driven Root Plugin Manifests (`rpm.json`, scoped by `components.manifest.json` profiles `local-core` / `desktop` / `remote` / `full` via `scripts/generate-rpm.mjs`), blocks non-root access to closed `vault:backend@1`, enforces mechanical package layering (`pnpm run layering`), forbids `replace` hooks on `tool:invoke@1` and `tool:stream@1`, and applies monotonic `blocked` / `forceApproval` latches across hooks; `cloud/rate-limiter.mjs` (`RateLimiter` DO) fails closed with HTTP `503` when `RATE_LIMITER` binding is absent.
 - `@loomward/console` unifies management and telemetry onto a **single-origin loopback console (`127.0.0.1:18797`)** guarded by WebAuthn PassKey / strong password auth, per-tab session isolation, strict same-origin CSP, SSE real-time telemetry, a private `0600` `control.sock` metadata bus, and zero-JS schema-validated declarative `console:panel@1` views alongside exact two-step approval, kill switches, and write-only plugin secret storage.
-- Every extension in `plugins/*` declares `executionBoundary: "out-of-process"`, binding only to versioned `@loomward/shared` contracts (`ContentInspect`, `plugin:secrets@1`, `console:panel@1`) with zero edits to `@loomward/console` or `@loomward/host`.
+- Every extension in `plugins/*` declares `executionBoundary: "out-of-process"` and executes inside isolated child processes managed by `packages/kernel/src/extension-host.mjs` / `extension-worker.mjs` (NDJSON IPC + secret broker RPC, failing closed on mandatory inspector exit), binding only to versioned `@loomward/shared` contracts (`ContentInspect`, `plugin:secrets@1`, `console:panel@1`) with zero edits to `@loomward/console` or `@loomward/host`.
 
 ### Upgrade Checklist
 
@@ -66,4 +71,4 @@ To consolidate anti-leak guardrails, the decision ledger, third-party MCP aggreg
 
 ## Evidence & Verification Boundaries
 
-Verification logs for real Windows ACLs, pinned Docker runs, and live Cloudflare endpoints belong to the specific commit snapshots in `SECURITY-FIXES.md`. Cross-platform doc/test checks on Linux automatically skip the 15 Windows/Docker-specific cases.
+Verification snapshots for real Windows ACLs, pinned Docker runs, macOS Sequoia, and live Cloudflare endpoints belong to `repo-docs/change-log.md` and `SECURITY-FIXES.md`. Cross-platform test checks on Linux automatically skip the 19 Windows/Docker-specific cases (301/320 pass on Linux, 12/12 layering pass).

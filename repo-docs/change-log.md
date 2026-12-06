@@ -116,7 +116,7 @@ Synced through 4bff65b（含工作树全量审计修复与二轮复审改动）
 
 - 触发：按用户要求配置 Linux 开机自启动后台服务，并设计本地 WebUI 实时监控运行情况与动态开关文件读写能力；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
 - 新增[实时能力开关](../local/capabilities.mjs)（`<stateDir>/capabilities.json`，`0600` 损坏闭锁）并接入 `BridgeConnector` 与 `createSandboxRuntime`：`fileRead: false` 拦截文件读取工具与 `exec_command`，`fileWrite: false` 禁用写入工具并将 `exec_command` 容器挂载自动降为 `:readonly`，所有变更在无需重启连接器的情况下立即对后续请求生效。
-- 新增[本机监控 WebUI](../local/webui.mjs)与[界面资源](../local/webui-assets.mjs)：严格仅监听回环接口（默认 `127.0.0.1:18797`），通过 `Host`、`Origin`、`Sec-Fetch-Site`、`SameSite=Strict` Cookie 与 `X-AgentDock-CSRF` 防护 CSRF 与 DNS 重绑定，经 `/api/events` SSE 推送守护/连接器状态、待批计数、活跃容器与脱敏审计流（不暴露凭据、正文与远程代批）。
+- 新增原 `local/webui.mjs` 与原 `local/webui-assets.mjs`（本机监控 WebUI 与界面资源，现已由单源控制台 `packages/console` 替代）：严格仅监听回环接口（默认 `127.0.0.1:18797`），通过 `Host`、`Origin`、`Sec-Fetch-Site`、`SameSite=Strict` Cookie 与 `X-AgentDock-CSRF` 防护 CSRF 与 DNS 重绑定，经 `/api/events` SSE 推送守护/连接器状态、待批计数、活跃容器与脱敏审计流（不暴露凭据、正文与远程代批）。
 - 扩展[POSIX 宿主管理 CLI](../scripts/host-cli.mjs)：安装阶段额外生成受保护的 `0700` `run-service` 与 `webui` 包装脚本，新增 `webui` 与 Linux `service`（管理 `~/.config/systemd/user/{agentdock-bridge,agentdock-webui}.service`）子命令，并同步更新 `package.json` `check` 与 `repo-docs/` 模块文档和代码地图。
 - 验证：新增 [能力与 WebUI 回归](../test/capabilities-webui.test.mjs) 5 项用例（含启用 `AGENTDOCK_DOCKER_TEST=1` 的真实 Docker `:readonly` 挂载验证）；全量静态检查与 `node --test` 在本机完成验证。
 
@@ -124,30 +124,30 @@ Synced through 4bff65b（含工作树全量审计修复与二轮复审改动）
 
 - 触发：按用户安全要求，防止 Agent 从远端或容器访问 WebUI 修改权限，并强制认证及能力配置文件置于挂载工作区之外；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
 - 新增 [WebAuthn / CBOR 校验](../local/webauthn.mjs) 与 [WebUI 认证模块](../local/webui-auth.mjs)：探测宿主（Windows Hello、macOS Touch ID、Linux FIDO2 HID / `fprintd`）与浏览器（UVPA）的 PassKey 能力；机器/浏览器支持或已注册 PassKey 时强制使用 `localhost` WebAuthn（`UP`+`UV`、`signCount` 防重放）并禁止回退密码登录；不支持时强制校验 ≥ 14 位含大小写/数字/符号的 `scrypt` 强密码；初始化须经本机交互终端 `~/.agentdock-bridge/webui-auth init|set-password|reset` 生成单次 setup ticket 或口令，防止未授权请求抢先设置。
-- 强化工作区外隔离：在 [capabilities.mjs](../local/capabilities.mjs)、[webui-auth.mjs](../local/webui-auth.mjs)、[connector.mjs](../local/connector.mjs)、[sandbox.mjs](../local/sandbox.mjs)、[webui.mjs](../local/webui.mjs) 与 [host-cli.mjs](../scripts/host-cli.mjs) 中通过 `assertConfigOutsideWorkspace` 强制校验 `config.json`、`capabilities.json` 与 `webui-auth.json` 的真实路径（含禁止符号链接跨越）均在工作区根目录之外，否则失败关闭。
-- 收紧 [webui.mjs](../local/webui.mjs) 与 [webui-assets.mjs](../local/webui-assets.mjs)：所有状态查询、SSE 事件流、能力开关与服务启停接口在未获认证会话前一律返回 `401`，登录增加 5 次失败指数冷却限流（`429`），切换认证态或登出时同步轮换会话与 CSRF 令牌。
+- 强化工作区外隔离：在 [capabilities.mjs](../local/capabilities.mjs)、[webui-auth.mjs](../local/webui-auth.mjs)、[connector.mjs](../local/connector.mjs)、[sandbox.mjs](../local/sandbox.mjs)、原 `local/webui.mjs` 与 [host-cli.mjs](../scripts/host-cli.mjs) 中通过 `assertConfigOutsideWorkspace` 强制校验 `config.json`、`capabilities.json` 与 `webui-auth.json` 的真实路径（含禁止符号链接跨越）均在工作区根目录之外，否则失败关闭。
+- 收紧原 `local/webui.mjs` 与原 `local/webui-assets.mjs`：所有状态查询、SSE 事件流、能力开关与服务启停接口在未获认证会话前一律返回 `401`，登录增加 5 次失败指数冷却限流（`429`），切换认证态或登出时同步轮换会话与 CSRF 令牌。
 - 验证：[能力与 WebUI 回归](../test/capabilities-webui.test.mjs) 扩展至 7 项用例（覆盖工作区内部/符号链接拦截、未认证 `401`、强密码 + `429` 限流、ES256 CBOR PassKey 注册/验证/重放拒绝及真 Docker `:readonly` 沙盒），均在本机通过；同步完成系统部署与端到端实测。
 
 ## 2026-11-21（WebUI 工具细节检查器、真实审计与标签页隔离认证）
 
 - 触发：按用户要求优化 WebUI 视觉风格（对齐系列项目 VitePress 文档站配色与结构），按用途拆分为「状态与开关 / 实时审计 / 工具说明」分页，在实时审计页展示真实调用参数与输出明细，并将默认会话收紧为**标签页级别（关闭重开须重新 PassKey/密码解锁）且提供配置切换按钮**；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
-- 审计流水与工具契约：在 [request-policy.mjs](../local/request-policy.mjs) 导出 `getToolScopes`，在 [sandbox.mjs](../local/sandbox.mjs) 导出 `buildSandboxTools` 并为 `audit.jsonl` 记录有界工具参数（`args`）与执行结果/标准输出（`result`）；[connector.mjs](../local/connector.mjs) 补充 `target` 提示至拦截/待批日志；[webui.mjs](../local/webui.mjs) 返回 10 项工具的 Schema、权限/审批规则、近 200 条统计计数与可展开的 `auditArgs` / `auditResult`。
-- 标签页级会话控制与多分页 UI：在 [webui-auth.mjs](../local/webui-auth.mjs) 新增持久化配置项 `sessionPersistence`（默认 `'tab'`，可选 `'browser'`）与 `setSessionPersistenceSync`；[webui.mjs](../local/webui.mjs) 新增 `X-AgentDock-Tab-Auth` 逐标签页校验及 `POST /api/auth/settings`；[webui-assets.mjs](../local/webui-assets.mjs) 使用 `sessionStorage` + `fetch()` 流式 SSE 实现关页即锁的标签页级鉴权，并按文档站视觉规范完成三分页交互与配置开关重构。
+- 审计流水与工具契约：在 [request-policy.mjs](../local/request-policy.mjs) 导出 `getToolScopes`，在 [sandbox.mjs](../local/sandbox.mjs) 导出 `buildSandboxTools` 并为 `audit.jsonl` 记录有界工具参数（`args`）与执行结果/标准输出（`result`）；[connector.mjs](../local/connector.mjs) 补充 `target` 提示至拦截/待批日志；原 `local/webui.mjs` 返回 10 项工具的 Schema、权限/审批规则、近 200 条统计计数与可展开的 `auditArgs` / `auditResult`。
+- 标签页级会话控制与多分页 UI：在 [webui-auth.mjs](../local/webui-auth.mjs) 新增持久化配置项 `sessionPersistence`（默认 `'tab'`，可选 `'browser'`）与 `setSessionPersistenceSync`；原 `local/webui.mjs` 新增 `X-AgentDock-Tab-Auth` 逐标签页校验及 `POST /api/auth/settings`；原 `local/webui-assets.mjs` 使用 `sessionStorage` + `fetch()` 流式 SSE 实现关页即锁的标签页级鉴权，并按文档站视觉规范完成三分页交互与配置开关重构。
 - 验证：[能力与 WebUI 回归](../test/capabilities-webui.test.mjs) 完整验证标签页隔离 `401`、配置持久化切换、PassKey 绑定、真 Docker `:readonly` 沙盒与真实审计详情回显，并同步更新 [local-approval-and-replay.md](modules/local-approval-and-replay.md)；在最终改动后完成 `pnpm run check`、含 `AGENTDOCK_DOCKER_TEST=1` 的 `pnpm test`、`validate_repo_docs.py`、`docs-site` 构建与多标签页真实浏览器 E2E 实测。
 
 ## 2026-11-21（WebUI 全功能操作台补齐）：PassKey/强密码管理、自启动开关、单工具开关与实时批准
 
 - 触发：按用户要求补齐 WebUI 的 PassKey 管理、开机自启动管理、强密码重置/切换、单 MCP 工具独立开关以及实时待人工批准操作；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
-- 单工具独立开关：[capabilities.mjs](../local/capabilities.mjs) 新增持久化并校验失效关闭的 `tools` 覆写映射；[webui.mjs](../local/webui.mjs) 在 `POST /api/capabilities` 与快照 `effectiveTools[].individuallyDisabled` 中同步单工具开关，[webui-assets.mjs](../local/webui-assets.mjs) 在「状态与开关」与「工具说明」详情页均提供独立开关按钮。
-- PassKey、密码重置与自启动管理：[webui-auth.mjs](../local/webui-auth.mjs) 新增 `deletePasskeySync`（禁止删除最后 1 枚密钥）与 `switchToStrongPasswordSync`（硬件不支持/未强制时允许切回），并脱敏返回 `passkeys` 元数据列表；[webui.mjs](../local/webui.mjs) 在 `POST /api/auth/setup/password` 验证现密码 `currentPassword`、新增 `/api/auth/passkey/delete` 与 `/api/auth/passkey/switch-password`，并在 `/api/service` 新增 `enable-autostart` / `disable-autostart`（禁用自启不带 `--now`，避免中断当前控制台响应）。
-- 实时待人工批准：在[webui.mjs](../local/webui.mjs) 读取已校验待批请求完整参数与 SHA-256 `policyDigest`，新增经 PassKey/强密码与标签页令牌鉴权的 `POST /api/approvals/approve`（复核摘要后复用 `approveRequest` 签发一次性 `.approved.json`）与 `POST /api/approvals/reject`；[webui-assets.mjs](../local/webui-assets.mjs) 在「实时审计」页卡片化呈现参数与批准/拒绝按钮。
+- 单工具独立开关：[capabilities.mjs](../local/capabilities.mjs) 新增持久化并校验失效关闭的 `tools` 覆写映射；原 `local/webui.mjs` 在 `POST /api/capabilities` 与快照 `effectiveTools[].individuallyDisabled` 中同步单工具开关，原 `local/webui-assets.mjs` 在「状态与开关」与「工具说明」详情页均提供独立开关按钮。
+- PassKey、密码重置与自启动管理：[webui-auth.mjs](../local/webui-auth.mjs) 新增 `deletePasskeySync`（禁止删除最后 1 枚密钥）与 `switchToStrongPasswordSync`（硬件不支持/未强制时允许切回），并脱敏返回 `passkeys` 元数据列表；原 `local/webui.mjs` 在 `POST /api/auth/setup/password` 验证现密码 `currentPassword`、新增 `/api/auth/passkey/delete` 与 `/api/auth/passkey/switch-password`，并在 `/api/service` 新增 `enable-autostart` / `disable-autostart`（禁用自启不带 `--now`，避免中断当前控制台响应）。
+- 实时待人工批准：在原 `local/webui.mjs` 读取已校验待批请求完整参数与 SHA-256 `policyDigest`，新增经 PassKey/强密码与标签页令牌鉴权的 `POST /api/approvals/approve`（复核摘要后复用 `approveRequest` 签发一次性 `.approved.json`）与 `POST /api/approvals/reject`；原 `local/webui-assets.mjs` 在「实时审计」页卡片化呈现参数与批准/拒绝按钮。
 - 验证与部署：在[capabilities-webui.test.mjs](../test/capabilities-webui.test.mjs) 新增 3 项完整单测与 HTTP 集成测试，同步更新 [local-approval-and-replay.md](modules/local-approval-and-replay.md) 与 [code-map.md](code-map.md)；随后将运行 `pnpm run check`、含 `AGENTDOCK_DOCKER_TEST=1` 的 `pnpm test`、无头 Chromium E2E 与指南/站点构建校核，并以非破坏性重装部署至 `~/.agentdock-bridge` 保留已绑定的用户 PassKey。
 
 ## 2026-11-21（第三方 MCP 聚合接入与独立配置页面）
 
 - 触发：按用户要求新增额外配置界面并允许 AgentDock 接入第三方 MCP 服务；同时保留工作树已收紧的仅元数据审计遥测与两步弹窗复核审批边界；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
 - 新增 [第三方 MCP 注册表](../local/mcp-registry.mjs) 与 [外部 MCP 客户端](../local/mcp-client.mjs)：在工作区外受保护状态目录维护 `0600` 的 `mcp-servers.json`（强制 `assertConfigOutsideWorkspace`、无符号链接/硬链接、拦截高危环境变量覆写与针对本机 WebUI/网关的自循环 HTTP SSRF、环境变量与请求头密钥仅写入不回显），零外部依赖实现 `stdio`（`shell: false` 与净化环境）与 `Streamable HTTP`（支持 JSON 与 SSE 响应、禁重定向）握手、工具发现与会话池管理，并在 `audit.jsonl` 中仅记录结构化遥测元数据（`tool`、`serverId`、`durationMs`、`outputBytes`）。
-- 接入主链路与 WebUI 配置页：更新 [request-policy.mjs](../local/request-policy.mjs) 与 [connector.mjs](../local/connector.mjs) 聚合 `mcp__<serverId>__<tool>` 工具并强制完整三项 OAuth Scope、实时能力开关检查、精确本机审批及 24 小时防重放账本；在 [webui.mjs](../local/webui.mjs) 新增 `/api/mcp-servers/*`（增改、标准 `mcpServers`/`servers` JSON 导入、服务/单工具开关、实连探测同步、移除）接口；在 [webui-assets.mjs](../local/webui-assets.mjs) 新增独立「第三方 MCP」导航页（表单配置、只写密钥标签管理、标准 JSON 导入、探测同步与逐工具启停）及「工具说明」的「第三方 MCP」筛选。
+- 接入主链路与 WebUI 配置页：更新 [request-policy.mjs](../local/request-policy.mjs) 与 [connector.mjs](../local/connector.mjs) 聚合 `mcp__<serverId>__<tool>` 工具并强制完整三项 OAuth Scope、实时能力开关检查、精确本机审批及 24 小时防重放账本；在原 `local/webui.mjs` 新增 `/api/mcp-servers/*`（增改、标准 `mcpServers`/`servers` JSON 导入、服务/单工具开关、实连探测同步、移除）接口；在原 `local/webui-assets.mjs` 新增独立「第三方 MCP」导航页（表单配置、只写密钥标签管理、标准 JSON 导入、探测同步与逐工具启停）及「工具说明」的「第三方 MCP」筛选。
 - 验证：新增 [external-mcp.test.mjs](../test/external-mcp.test.mjs) 覆盖文件安全、密钥防回显、自循环 SSRF 拦截、真实 `stdio` 与 `Streamable HTTP (SSE)` MCP 服务端到端审批与执行；完成后执行 `pnpm run check`、含 `AGENTDOCK_DOCKER_TEST=1` 与 `AGENTDOCK_TEST_IMAGE=agentdock-dev:2026-10-28` 的 `pnpm test`、无头 Chromium 四分页 E2E、`validate_repo_docs.py`、`docs-site` 构建及受保护副本非破坏性重装。
 
 Synced through 4bff65b（含工作树能力开关、WebUI 强制鉴权、第三方 MCP 接入配置与自启动更新）
@@ -169,10 +169,10 @@ Synced through 4bff65b（含本次未提交的工作树修复）
   - `stdio` 子进程改用最小 OS 环境变量白名单与默认独立 `0700` 空临时目录（不再继承宿主凭据变量或默认工作区目录），扩展高危环境变量黑名单（含 `LD_AUDIT`、`BASH_ENV`、`PYTHONSTARTUP`、`DBUS_SESSION_BUS_ADDRESS`、`SSH_AUTH_SOCK`、`DOCKER_HOST` 与 `AGENTDOCK_*`），每次 `spawn` 前以 `assertSafeStdioCwd` 复验无符号链接且不与受保护状态目录重叠，并使用独立进程组清理与 `stdin` 异步写错误兜底（防止 `EPIPE` 崩溃）。
   - `Streamable HTTP` 改用零依赖 `node:http`/`node:https` 自定义 DNS `lookup` 校验拦截 DNS 重绑定、私网/保留/元数据 IP（`0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`、`169.254.0.0/16`、`172.16.0.0/12`、`192.168.0.0/16`、`fe80::/10`、`fc00::/7`、IPv4 映射/嵌入 IPv6 及非 `127.0.0.1` 回环）与末尾点域名绕过；`BridgeConnector` 默认把回环 WebUI 端口纳入 `blockedOrigins`；实现增量流式 SSE 解析、HTTP `404` 会话失效后标记关闭并在下次调用重建、服务端主动 JSON-RPC 请求应答防 ID 冲突与严格响应校验。
   - 收紧 `SERVER_ID_RE` 禁止 `__` 及末尾 `_` 消除跨服务工具名歧义；修改 `command`/`args`/`cwd` 或 HTTP `origin` 时禁止静默沿用旧密钥（须显式 `replaceSecrets: true`）；本地探测诊断与 HTTP 失败响应均在截断前执行密钥脱敏，云端工具错误仅返回脱敏状态码/通用错误而不透传原始 `stderr` 或响应正文；`ensureSession` 增加单飞合并与重载校验，`tools/list` 仅返回已缓存/活跃工具并受 `1 MiB` 聚合字节预算约束；外部工具注解一律强制保守（`readOnlyHint: false`、`destructiveHint: true`）；支持原子批量导入 `upsertMcpServersSync` 与 `O_NOFOLLOW` 审计追加。
-- WebUI 认证、API 与状态存储加固（[capabilities.mjs](../local/capabilities.mjs)、[webauthn.mjs](../local/webauthn.mjs)、[webui-auth.mjs](../local/webui-auth.mjs)、[webui.mjs](../local/webui.mjs)）：
+- WebUI 认证、API 与状态存储加固（[capabilities.mjs](../local/capabilities.mjs)、[webauthn.mjs](../local/webauthn.mjs)、[webui-auth.mjs](../local/webui-auth.mjs)、原 `local/webui.mjs`）：
   - 修复 `POST /api/auth/passkey/switch-password` 仅允许活跃 PassKey 会话调用（防止密码登录态绕过现密码核验）；持久化 `hardwarePasskeyEnforced` 防热拔 FIDO2 降级；`webauthn.mjs` 支持带 `ED`（`0x80`）CBOR 扩展字段的真实认证器注册并拒绝 `crossOrigin: true` 与弱 RSA/错配算法；`detectHostPasskeySupport` 增加 60 秒 TTL 缓存避免阻塞事件循环。
   - 统一 `capabilities.json`、`webui-auth.json`、`mcp-servers.json` 与日志尾部读取为 `O_RDONLY | O_NOFOLLOW` + `fstatSync` 消除 TOCTOU；收紧已认证会话的严格会话 CSRF 校验、分离注册/登录挑战并绑定 `sid`、对错误 `setupToken` 纳入 5 次退避限流、未认证 `/api/auth/state` 脱敏隐藏 PassKey 备注与票据状态；为 `/api/mcp-servers/save` 增加字段白名单防 Mass Assignment、受限并发/截止期探测防中途中删报 `500`；审批拒绝支持移除损坏 `.request.json` 且对 `clientId` 经 `safeText` 转义；服务操作单飞互斥并支持非 Linux 错误码 `400`；`sha256OfSnapshot` 排除易抖动的 `gatewayLatencyMs`，审计事件改用内容哈希稳定 `key`。
-- WebUI 前端与指南同步（[webui-assets.mjs](../local/webui-assets.mjs)、[local-approval-and-replay.md](modules/local-approval-and-replay.md)、[code-map.md](code-map.md)）：
+- WebUI 前端与指南同步（原 `local/webui-assets.mjs`、[local-approval-and-replay.md](modules/local-approval-and-replay.md)、[code-map.md](code-map.md)）：
   - 修复工具说明页分组筛选（`fileRead`/`fileWrite`/`exec`/`execControl`/`context`/`mcp`）与父组总开关禁用逻辑；第三方 MCP 工具详情明确标注「非容器沙盒（宿主 stdio / 外部 HTTP）」与「外部 MCP 契约」；锁屏与退出登录立即清空内存快照、关闭全部弹窗并清除密钥/密码输入 DOM；基于分区签名与错误横幅分离消除 SSE 轮询冲刷焦点/展开态/错误提示；补充删除 6 秒自动回滚与取消按钮、探测失败保留表单、隐藏传输字段禁用与无障碍/对比度优化；同步文档明确第三方 MCP 运行在容器沙盒之外并修正 `notifications/initialized`/`notifications/cancelled` 表述。
 - 验证与部署：在 [external-mcp.test.mjs](../test/external-mcp.test.mjs) 与 [capabilities-webui.test.mjs](../test/capabilities-webui.test.mjs) 补充全面安全与协议回归，在无头 Chromium E2E 补充工具分组筛选、写能力关闭组锁、非容器徽章与登出清空表单断言，并完成对 `~/.agentdock-bridge` 受保护运行副本的非破坏性重装（保留既有用户 PassKey）。
 
@@ -181,11 +181,11 @@ Synced through 4bff65b（含本轮三路代码审查全量修复与验证）
 ## 2026-11-22（二轮对抗性审查全量修复）：前端冻结修复、CSRF/限流/会话竞态、SSRF 与截断前脱敏
 
 - 触发：用户对一轮修复结果发起第二轮三路对抗性子 Agent 代码审查（WebUI 认证与 API、第三方 MCP 安全与协议、WebUI 前端与指南准确性）并授权全量修复查出的 `1 Critical`、`11 High`、`14 Medium` 及关键 `Low`/文档问题；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
-- WebUI 前端与交互修复（[webui-assets.mjs](../local/webui-assets.mjs)）：
+- WebUI 前端与交互修复（原 `local/webui-assets.mjs`）：
   - 修复密码重置与 PassKey 绑定后因 `pendingMutation` 在 `refreshAuthAndBoot()` 期间仍为 `true` 导致仪表盘所有开关/按钮永久冻结的阻断缺陷（`C1`）；统一 `renderInteractiveSections()`，并补齐预设与服务按钮的 `pendingMutation` 防重入保护。
   - 修复编辑带查询参数或 `#hash` 的 HTTP MCP 服务时界面回填脱敏 URL 导致误覆写原 URL 的缺陷（`H4`），仅在用户实际改动 URL 时提交 `url` 字段，探测失败时保留输入内容；仅在同传输协议下展示 `replaceSecrets` 勾选项。
   - 新增 1 秒级审批倒计时定时器（离屏清理）与弹窗过期失效守卫（`H5`、`M12`）；区分 `PRE_AUTH_ENDPOINTS` 与 `AUTH_CONFIG_ERROR` 错误码，切换至标签页隔离模式后主动以新 `tabToken` 重连 SSE（`H6`、`H7`、`M13`）；登出与锁屏彻底清空全部 DOM 计数/缓存/弹窗并汇报登出失败（`M10`）；修正 `capabilities.json` 异常时外部 MCP 与豁免工具的父开关状态判断（`M11`）；补齐 WCAG AA 对比度、装饰球层叠顺序、工具名省略、键盘焦点恢复及 `Object.create(null)` 键值解析（`M14`）。
-- WebUI 认证与 API 加固（[webui.mjs](../local/webui.mjs)、[webui-auth.mjs](../local/webui-auth.mjs)、[webauthn.mjs](../local/webauthn.mjs)、[capabilities.mjs](../local/capabilities.mjs)、[package.json](../package.json)）：
+- WebUI 认证与 API 加固（原 `local/webui.mjs`、[webui-auth.mjs](../local/webui-auth.mjs)、[webauthn.mjs](../local/webauthn.mjs)、[capabilities.mjs](../local/capabilities.mjs)、[package.json](../package.json)）：
   - 未认证 `GET /api/auth/state` 自动补发 `PRE_AUTH_COOKIE` 与预认证 `csrfToken`，修复会话过期/服务重启/多标签页场景下免刷新重登录触发 `403 CSRF` 的故障（`H1`）；对密码/PassKey 登录端点在读取请求体后二次复核 5 次失败限流并限制请求体 10 秒超时与精确 `Content-Type`（`H2`）；全部已认证 `POST` 路由在读完请求体后通过 `readAuthenticatedJson` 复核会话有效性（`M1`）。
   - `runBoundedProbe` 改用 `res.on('close')` 在客户端中途断连时及时中止底层探测（`H3`），`/api/mcp-servers/save` 捕获并发探测冲突 `409`/`429` 仍返回已保存配置与最新快照，`/api/mcp-servers/import` 在断连时提前退出并短暂等待探测槽（`M4`）；`refreshAndBroadcast` 改用单飞合并队列且 `broadcast: false` 不吞噬未推送变更（`M3`）；`POST /api/auth/settings` 切回 `tab` 模式时先刷新快照再轮换 `tabToken` 并断开旧 SSE（`H7`）。
   - Linux `/sys/class/hidraw` 热插拔实时检测（仅缓存 `fprintd-list` 60 秒）消除硬件 PassKey 强制态陈旧窗口（`M2`）；`webauthn.mjs` 拒绝重复 CBOR Map 键、`topOrigin`、认证断言中的 `AT` 标志及错配 EC 曲线，并限制 `authData`/`signature` 上限（`L4`）；补齐静态资源 `CORP: same-origin` 与 `Sec-Fetch-Site` 检查、审批文件 `fstat` 缓存签名、包装脚本 `assertTrustedBinary` / Windows 绝对 `cmd.exe` 校验、`loadWorkspaceRootsFromStateConfig` 符号链接检查，并将剩余 8 个生产 `.mjs` 模块纳入 `pnpm run check`。
@@ -331,7 +331,7 @@ Synced through 85b97da（含四轮终审代码审查修复工作树改动）
 ## 2026-11-24（五轮全库代码审查）：审批摘要规范化、状态文件无 TOCTOU 句柄读取、决策台账软链阻断与外部适配加固
 
 - 触发：用户要求「再进行一次代码审查」；覆盖 `local/`、`cloud/`、`container/` 与 `packages/*`、`plugins/*` 跨层接缝，修复 `6 High` 真实缺陷；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
-- 审批与状态文件边界（`R5-H1`、`R5-H2`、[local/request-policy.mjs](../local/request-policy.mjs)、[local/approval-store.mjs](../local/approval-store.mjs)、[local/receipts.mjs](../local/receipts.mjs)、[packages/console/src/http-security.mjs](../packages/console/src/http-security.mjs)、[local/webui.mjs](../local/webui.mjs)）：
+- 审批与状态文件边界（`R5-H1`、`R5-H2`、[local/request-policy.mjs](../local/request-policy.mjs)、[local/approval-store.mjs](../local/approval-store.mjs)、[local/receipts.mjs](../local/receipts.mjs)、[packages/console/src/http-security.mjs](../packages/console/src/http-security.mjs)、原 `local/webui.mjs`）：
   - `canonical()` 对齐 `JSON.stringify` 语义（省略对象 `undefined` 键并将数组 `undefined` 项规范为 `null`），消除编程式调用传入可选 `undefined` 字段后经落盘再读取导致 `validRequest` 摘要失配、永久无法批准的缺陷。
   - `approval-store.mjs` `readJson()`、`receipts.mjs` `readReceiptFile()` 及 `http-security.mjs` / `webui.mjs` `readTrustedJsonFile()` 全面改用 `O_RDONLY | O_NOFOLLOW`（异步路径附 `O_NONBLOCK`）+ `fstat` 校验与按句柄有界读取，封堵 `lstat -> readFile` 软链切换 TOCTOU、硬链别名及超限读取。
 - 决策台账软链防穿越、生产连接器心跳、控制台会话同步吊销与适配器契约（`R5-H3`–`R5-H6`、[plugins/decisions/service/core/markdown_parser.py](../plugins/decisions/service/core/markdown_parser.py)、[plugins/decisions/service/core/recovery.py](../plugins/decisions/service/core/recovery.py)、[plugins/decisions/service/core/decision_service.py](../plugins/decisions/service/core/decision_service.py)、[local/connector.mjs](../local/connector.mjs)、原 `packages/console/src/trust-server.mjs`、[plugins/adapters/src/cloudforge.mjs](../plugins/adapters/src/cloudforge.mjs)、[plugins/adapters/src/modelbridge.mjs](../plugins/adapters/src/modelbridge.mjs)）：
@@ -349,7 +349,7 @@ Synced through aeffb89（含五轮全库代码审查修复工作树改动）
 - 控制台前端与双源隔离（`R6-H2`、`R6-H3`、原 `packages/console/web/trust/main.mjs`、[packages/console/web/console/main.mjs](../packages/console/web/console/main.mjs)、[packages/console/web/shared/client.mjs](../packages/console/web/shared/client.mjs)）：
   - 修复 `window.open(url, '_blank', 'noopener')` 按 HTML 规范恒返回 `null` 导致每次点击「打开观测控制台」都将一次性 `#ticket` 凭据回显到 Trust Origin DOM 通知栏的泄露缺陷；改为 `noopener,noreferrer` 且不再回显原始票据 URL，并重新打包原 `packages/console/dist/trust.js`。
   - 补充客户端 `isSafeNavigationUrl()` 协议校验、WebAuthn `::1` 回环重定向、SSE `status` 重绘保留审批复核弹窗滚动位置及 `\r\n\r\n`/服务端断流即时更新离线状态。
-- 控制通道、工具链与运维脚本边界（`R6-H1`、`R6-H4`–`R6-H6`、[local/host-safety.mjs](../local/host-safety.mjs)、[local/node-toolchains.mjs](../local/node-toolchains.mjs)、[packages/console/src/control-channel.mjs](../packages/console/src/control-channel.mjs)、[packages/console/src/html.mjs](../packages/console/src/html.mjs)、[local/webui.mjs](../local/webui.mjs)、[packages/host/src/daemon.mjs](../packages/host/src/daemon.mjs)、[scripts/cloudflare-api.mjs](../scripts/cloudflare-api.mjs)、[scripts/State-Safety.ps1](../scripts/State-Safety.ps1)、[scripts/Manage.ps1](../scripts/Manage.ps1)）：
+- 控制通道、工具链与运维脚本边界（`R6-H1`、`R6-H4`–`R6-H6`、[local/host-safety.mjs](../local/host-safety.mjs)、[local/node-toolchains.mjs](../local/node-toolchains.mjs)、[packages/console/src/control-channel.mjs](../packages/console/src/control-channel.mjs)、[packages/console/src/html.mjs](../packages/console/src/html.mjs)、原 `local/webui.mjs`、[packages/host/src/daemon.mjs](../packages/host/src/daemon.mjs)、[scripts/cloudflare-api.mjs](../scripts/cloudflare-api.mjs)、[scripts/State-Safety.ps1](../scripts/State-Safety.ps1)、[scripts/Manage.ps1](../scripts/Manage.ps1)）：
   - `sha256FileSync()` 与 `node-toolchains.mjs` 清单读取改用 `O_RDONLY | O_NOFOLLOW` + `fstat`，Node 下载强制 `128 MiB` 上限与流完整性检查；`daemon.mjs` 读取 `rpm.json` 与 `local/webui.mjs` 读取 `secrets.meta.json`/`connector-status.json` 改用无 TOCTOU 有界句柄读，`defaultGatewayProbe` 拒绝内嵌凭据并强制 `TLSv1.2`。
   - `control-channel.mjs` 全面改用 `StringDecoder('utf8')` 防跨帧中文乱码、校核目录属主 UID 并为 `connectControlSocket` 挂载默认错误监听；`html.mjs` 限制静态资源白名单；`cloudflare-api.mjs` 禁止重定向与 `/client/v4/` 路径逃逸；Windows `State-Safety.ps1` 补齐 `NODE_USE_ENV_PROXY`/`ELECTRON_RUN_AS_NODE` 清理，`Manage.ps1` 为 `/healthz` 响应增加 `64 KiB` 读取上限。
 - 验证范围与边界：本机（Linux x86_64）运行 `pnpm run build:console`、`pnpm run check`、`pnpm run layering`、`pnpm run test:ci`（180 项测试：164 通过、0 失败、16 按平台/Docker 跳过）、`validate_repo_docs.py`、`pnpm --dir docs-site run docs:build`、`repo_maintenance_guard.py pre-commit` 与 `sync_assets_licenses.py --check --dry-run`。
@@ -362,7 +362,7 @@ Synced through c525fcd（含六轮代码审查修复工作树改动）
 - 微内核、共享原语与宿主调度（[packages/kernel/src/guard.mjs](../packages/kernel/src/guard.mjs)、[boot.mjs](../packages/kernel/src/boot.mjs)、[policy-tree.mjs](../packages/kernel/src/policy-tree.mjs)、[packages/shared/src/slots.mjs](../packages/shared/src/slots.mjs)、[panel-schema.mjs](../packages/shared/src/panel-schema.mjs)、[contracts.mjs](../packages/shared/src/contracts.mjs)、[content-guard.mjs](../packages/shared/src/content-guard.mjs)、[packages/host/src/ingress-relay.mjs](../packages/host/src/ingress-relay.mjs)、[ingress-local.mjs](../packages/host/src/ingress-local.mjs)、[pipeline.mjs](../packages/host/src/pipeline.mjs)）：
   - 封堵 Cordis 4 `TRACKER` / `Context` / `Fiber`（含异步返回值）逃逸、`check` 回调伪造、同步 `ctx.effect` / `ctx.on` `this` 泄漏与 `reflect._getImpl` 绕过 `getTraceable`；改用可扩展影子目标重构 `wrapService` 代理以封闭 `has`/`ownKeys`/`getPrototypeOf`/`call`/`apply`/`bind`/`__proto__` 与 `constructor` 访问；`bindContext` 跳过 `#rootFibers` 保住 `control.getService()`；`ctx.isolate` 逐项迭代隔离；为扩展与根卸载/停机引入 `disposeFiberBounded(fiber, 2000)` 有界停机及停机态幂等检查；`PolicyTree` 闭锁规则补全具名动作节点并采用 `matchPermissionNode` 语义判定越权请求。
   - `MechanismSlot.run` 与 `@loomward/shared` 契约/面板/内容守卫校验全面采用单次本地快照读取消除 Getter-TOCTOU（`after` 默认与只读钩子禁止篡改不可变输入）；`ingress-relay.mjs`（与 `local/connector.mjs`）在 `unexpected-response` 时显式销毁请求与底层 socket 打破 `CONNECTING` 永久挂起；`pipeline.mjs` 与 `ingress-local.mjs` 通过 `normalizeErrorRpcId` 规范错误回包 `id`。
-- 云端网关、外部 MCP 与双源控制台（[cloud/index.mjs](../cloud/index.mjs)、[cloud/auth-store.mjs](../cloud/auth-store.mjs)、[local/connector.mjs](../local/connector.mjs)、[local/mcp-registry.mjs](../local/mcp-registry.mjs)、[local/mcp-client.mjs](../local/mcp-client.mjs)、[local/webui-assets.mjs](../local/webui-assets.mjs)、原 `packages/console/src/trust-server.mjs`、原 `packages/console/src/console-server.mjs`、[server.mjs](../packages/console/src/server.mjs)、原 `packages/console/web/trust/main.mjs`、[console/main.mjs](../packages/console/web/console/main.mjs)、原 `packages/console/dist/trust.js`）：
+- 云端网关、外部 MCP 与双源控制台（[cloud/index.mjs](../cloud/index.mjs)、[cloud/auth-store.mjs](../cloud/auth-store.mjs)、[local/connector.mjs](../local/connector.mjs)、[local/mcp-registry.mjs](../local/mcp-registry.mjs)、[local/mcp-client.mjs](../local/mcp-client.mjs)、原 `local/webui-assets.mjs`、原 `packages/console/src/trust-server.mjs`、原 `packages/console/src/console-server.mjs`、[server.mjs](../packages/console/src/server.mjs)、原 `packages/console/web/trust/main.mjs`、[console/main.mjs](../packages/console/web/console/main.mjs)、原 `packages/console/dist/trust.js`）：
   - 移除 `codeWasUsed`/`consumeCode` 拦截，严格恢复 RFC 9700 / OAuth 2.1 §4.1.2 授权码重放即吊销整条 grant 的契约；修复 `/oauth/revoke` 在 `grant_type=` 空值表单下的 `SyntaxError` `503` 崩溃。
   - `mcp-registry.mjs` 脱敏覆写含裸查询参数与 URL hash 的凭据片段，`mcp-client.mjs` 按 `lastProbeAt` 精确失效 `cachedTools` 热缓存，`webui-assets.mjs` 修复探测失败时勿以 `%5BREDACTED%5D` 覆写已存密钥。
   - `trust-server.mjs` 将 `sessionPersistence: 'tab'` 切换中会破坏前置鉴权的 `tabToken` 轮换推迟至 `await refreshSnapshot` 之后（同时提前同步撤销其它会话与 Console 权限），前端收到新 `tabToken` 立即重启 SSE；`server.mjs` 补齐 `Trust` 端口绑定失败清理；`console-server.mjs` 兼容 `passkeyRequired ?? requirePasskey`；`console/main.mjs` 将过期 `#ticket` 兑换隔离捕获以免阻断既有浏览器会话加载。
@@ -383,7 +383,7 @@ Synced through 3d53c2c（含七轮全库代码审查修复工作树改动）
   - 移除 `withDeadline`/`runBoundedStep`/`disposeFiberBounded` 看门狗定时器 `.unref()`，防止挂起扩展析构时 Node 因事件循环无活动句柄提前以退出码 `13` 退出；`control.stop()` 对 `inFlightMounts` 建立 `Promise.race` 中止竞态句柄并清除映射后再逐一卸载。
   - `PolicyTree` `nodeTouchesForbiddenTarget` 剥离 `#<method>` 后缀双探 `#*` 与裸目标，防止具名方法 `extraNodes` 绕过闭锁槽；`KernelGuard` 屏蔽全量 `Symbol.for('cordis.*')` 符号、`hasCordisInternalRef`、`isSameOrCordisShadow` 链式 `return this`、自定义 Symbol 方法代理及 `methods.isolate` 单次快照、`methods.provide` 内部引用/符号拦截、`effect`/`on` 异步清理归零。
   - `@loomward/sandbox` `apply()` 将计算后的 `effectiveRoots` 与 `allowOutbound` 透传进 `createSandboxRuntime`（附可选测试注入回调 `createRuntime`）；`handleControlRpc` 仅对无 `id` 的 `notifications/*` 返回 `undefined`，含 `id` 通知返回 `-32601`。
-- 云端与本地核心、双源控制台及进程外插件/引擎（[local/connector.mjs](../local/connector.mjs)、[host-safety.mjs](../local/host-safety.mjs)、[mcp-client.mjs](../local/mcp-client.mjs)、[sandbox.mjs](../local/sandbox.mjs)、[webui.mjs](../local/webui.mjs)、原 `packages/console/src/trust-server.mjs`、[plugins/adapters/src/network.mjs](../plugins/adapters/src/network.mjs)、[plugins/antileak/engine/check.py](../plugins/antileak/engine/check.py)、[resolve-private.py](../plugins/antileak/engine/resolve-private.py)、[plugins/decisions/service/core/decision_service.py](../plugins/decisions/service/core/decision_service.py)、[git_engine.py](../plugins/decisions/service/core/git_engine.py)、[markdown_parser.py](../plugins/decisions/service/core/markdown_parser.py)、[plugins/decisions/src/service-manager.mjs](../plugins/decisions/src/service-manager.mjs)）：
+- 云端与本地核心、双源控制台及进程外插件/引擎（[local/connector.mjs](../local/connector.mjs)、[host-safety.mjs](../local/host-safety.mjs)、[mcp-client.mjs](../local/mcp-client.mjs)、[sandbox.mjs](../local/sandbox.mjs)、原 `local/webui.mjs`、原 `packages/console/src/trust-server.mjs`、[plugins/adapters/src/network.mjs](../plugins/adapters/src/network.mjs)、[plugins/antileak/engine/check.py](../plugins/antileak/engine/check.py)、[resolve-private.py](../plugins/antileak/engine/resolve-private.py)、[plugins/decisions/service/core/decision_service.py](../plugins/decisions/service/core/decision_service.py)、[git_engine.py](../plugins/decisions/service/core/git_engine.py)、[markdown_parser.py](../plugins/decisions/service/core/markdown_parser.py)、[plugins/decisions/src/service-manager.mjs](../plugins/decisions/src/service-manager.mjs)）：
   - 修正 `connector.mjs` 停止回执三目反转并保护 `socket.send`；`host-safety.mjs` 将 `NODE_USE_ENV_PROXY`/`ELECTRON_RUN_AS_NODE` 纳入清理并全量校核多工作区根目录；`mcp-client.mjs` 拒绝期望响应下的空白 HTTP 200 正文并在唯一等待者中止时立即驱逐 `connecting`；`local/sandbox.mjs` 修复含 `id` `notifications/*` 误返 `undefined`；`trust-server.mjs` 与 `webui.mjs` 用 `try/finally` 保护会话切换刷新且收敛 `/api/mcp-servers/probe` 非 HTTP 4xx 异常（保留 `409`/`429`/`499`）。
   - `network.mjs` 拒绝空标签主机并直接按字面 IP 实施 `allowLoopbackHttp`/`allowPrivateNetwork`/元数据 IP 拦截（标定 `UNSAFE_TARGET_URL` 错误码），并将 `Array.isArray(headers)` 置于 `forEach` 判定之前避免 `[k, v][]` 元组请求头误走 `Array.prototype.forEach`。
   - `check.py` 将 `RESOLVE_IGNORE` 初始化移入策略 fail-closed 保护区、用正向先行断言提取 `.git`/多段 URL slug 候选并进一步收紧 `in_b64_run`；`resolve-private.py` 启用大小写无关配对、`rpartition('/')` 适配多段群组路径及 `__main__` 入口守卫；`decision_service.py` 先初始化回滚状态变量防止备份失败引发 `UnboundLocalError`/损坏活库、`git_engine.py` 过滤不存在未跟踪路径、`markdown_parser.py` 全量切换 `_split_lines_lf`、`service-manager.mjs` 校验数字字符串端口并在退出时清空句柄使只读探针不副作用拉起子进程。
@@ -396,7 +396,7 @@ Synced through 7ce1226（含八轮全库代码审查修复工作树改动）
 ## 2026-11-24（九、十轮全库对抗性代码审查与零问题收敛）：外部 MCP 单飞与探针隔离、Guard Symbol 强转、决策轮次/元文件防护、CNB 多段群组与全词法分层守卫
 
 - 触发：第 9 轮 5 路并行审查在 `b5218a7` 上核实并修复 **10 项**真实缺陷（`9 Medium`、`1 Low`），随后经第 10 轮 5 路对抗性复审全部收敛为 `NO GENUINE ISSUES FOUND`（`audit-core`、`audit-console`、`audit-plugins` 与 `audit-scripts` 一次通过，`audit-kernel` 对 `packages/kernel/test/layering.test.mjs` 词法状态机连续深度攻防迭代闭环后归零）；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
-- 本地核心与双源控制台（[local/mcp-client.mjs](../local/mcp-client.mjs)、原 `packages/console/src/trust-server.mjs`、[local/webui.mjs](../local/webui.mjs)、原 `packages/console/test/dual-origin-console.test.mjs`、[capabilities-webui.test.mjs](../test/capabilities-webui.test.mjs)、[external-mcp.test.mjs](../test/external-mcp.test.mjs)）：
+- 本地核心与双源控制台（[local/mcp-client.mjs](../local/mcp-client.mjs)、原 `packages/console/src/trust-server.mjs`、原 `local/webui.mjs`、原 `packages/console/test/dual-origin-console.test.mjs`、[capabilities-webui.test.mjs](../test/capabilities-webui.test.mjs)、[external-mcp.test.mjs](../test/external-mcp.test.mjs)）：
   - `mcp-client.mjs` `ensureSession` 预登记 `selfRecord` 至 `connecting` 并把 `createStdioMcpSession` / `createHttpMcpSession` 同步构造纳入同一 `try/catch/finally` 守卫（`if (session) await session.close().catch(() => {})`），修复缺失 `cwd` 等同步构造异常导致 `selfRecord` 悬空与 `session.close()` `TypeError`，新增重试恢复回归测试。
   - `trust-server.mjs` 与 `webui.mjs` 抽离 `runAndPersistBoundedProbe` 并将 `runBoundedProbe` 与 `saveMcpProbeResultSync` 解耦：Trust Origin `POST /api/mcp-servers/import` 补齐有界批量探针（上限 `8` 台启用服务、`2` 并发 worker、`45s` 总预算、`conflictMode: 'record'`）；`POST /api/mcp-servers/save` 使用 `conflictMode: 'return'`，在 `409`/`429` 时保留 HTTP `200` 响应契约且不覆写磁盘既有探测态、遇到 `499`（断连/关停）直接重抛、普通探针失败经 `redactSecretsFromText` 脱敏后再持久化，并透传非 `NOT_FOUND` 写入异常；补齐 `dual-origin-console.test.mjs` 与 `capabilities-webui.test.mjs` 回归用例。
 - 微内核与机械分层守卫（[packages/kernel/src/guard.mjs](../packages/kernel/src/guard.mjs)、[kernel.test.mjs](../packages/kernel/test/kernel.test.mjs)、[layering.test.mjs](../packages/kernel/test/layering.test.mjs)）：
@@ -474,7 +474,7 @@ Synced through 6e6ea7d（含云端 API 官方协议对齐与控制台内联密�
   - 在 `ICON_SHAPES` 中补全侧栏导航与各域原生 SVG 图标（`home`、`clipboardCheck`、`sliders`、`key`、`layoutPanel`、`activity`、`wrench`、`file`、`search`、`clock`），并抽离共享 `makeStatStrip`、`svgNodeBox`、`formatMetaChips` 与 `classifyToolBoundary` 消除跨页重复实现。
   - **系统概览**、**待审审批队列**（含复核弹窗顶栏边界/单次预算摘要）、**能力开关与宿主服务** 与 **扩展插件密钥库**：全部升级为 `.lw-doc-split` 左右开放分栏，右侧分别实时渲染系统信任拓扑 SVG、人工两步审批与 24h 防重放状态机 SVG、宿主 `:ro/:rw`/Docker/会话边界 SVG 及 KernelGuard 凭据隔离流向 SVG；审批项补充 300s 倒计时进度条，密钥库补充常用键名模板与明文显隐开关。
   - **声明式扩展面板**、**实时审计通道** 与 **聚合工具目录**：移除外层嵌套卡片改用无箱体 `.lw-section`、`.lw-metric-ledger` 紧致网格与 `.lw-doc-callout` 提示，审计页新增 `.lw-seg` 4 态筛选并将 `control.sock` 原始 JSON 拆解为 `.lw-meta-chips` 结构化标签，工具目录加入无损失焦实时检索框与调用/拦截比可视化条。
-- 审计日志归类修复与回归验证（[local/webui.mjs](../local/webui.mjs)、[unified-console.test.mjs](../packages/console/test/unified-console.test.mjs)）：
+- 审计日志归类修复与回归验证（原 `local/webui.mjs`、[unified-console.test.mjs](../packages/console/test/unified-console.test.mjs)）：
   - 在 `local/webui.mjs` 以 `CONNECTOR_EVENT_META` 映射替代硬编码回退 `'err'` 的分支，确保 `plugin_secret_saved`、`moderation_config_saved` 与 `moderation_ollama_*` 正确输出 `ok`/`info` 与中文状态标签（附 `unified-console.test.mjs` 回归断言）。
 - 验证范围与边界：本机完成 `pnpm run build:console`、`pnpm run check`、`pnpm run layering`（10/10）、`pnpm run test:ci`（221 项：205 通过、0 失败、16 按 Windows/Docker 条件跳过）、`python3 -m unittest plugins/llm-moderation/test/engine_suite.py`（7/7 通过）、Chromium CDP 全 8 页桌面（1440px）与移动端（390px）零控制台报错零溢出视觉校验、`validate_repo_docs.py`、`pnpm --dir docs-site run docs:build`、`sync_assets_licenses.py --check --dry-run` 与 `tools/repo_maintenance_guard.py pre-commit`；`pwsh` 与 `AGENTDOCK_DOCKER_TEST=1` 用例按平台条件跳过。
 
@@ -485,7 +485,7 @@ Synced through 6e6ea7d（含全控制台 8 页可视化重构与审计归类修�
 - 触发：用户询问原版 APIFox 式接口工作台与 Agent 围栏配置入口，并要求生成 LoomWard 品牌 Logo 并按各仓库规范部署；触发 `repo-docs` Sync gate（决策为 `foreground patch`）。
 - 品牌资产与文档/控制台署名部署（[assets/README.md](../assets/README.md)、[loomward-brand.png](../assets/loomward-brand.png)、[loomward-icon.svg](../assets/loomward-icon.svg)、[loomward-logo.svg](../assets/loomward-logo.svg)、[docs-site/public/brand/](../docs-site/public/brand/loomward-icon.svg)、[README.md](../README.md)、[README.en.md](../README.en.md)、[config.mts](../docs-site/.vitepress/config.mts)、[html.mjs](../packages/console/src/html.mjs)、[unified-server.mjs](../packages/console/src/unified-server.mjs)、[ASSETS_LICENSES.md](../ASSETS_LICENSES.md)）：
   - 生成深海黑曜石与钴蓝/亮青交织盾徽品牌图（去白底抗锯齿透明 PNG 母版 + 512/256/32 文档站尺寸）及同源矢量图标/横幅 Wordmark，接入中英 README 页头、VitePress 导航栏 `logo` 与 Hero 图、控制台严格 `img-src 'self'` CSP 下的 `/brand-icon.svg` 顶栏徽标及 `ASSETS_LICENSES.md` 第 4.1/4.3 条资产清单。
-- Agent 安全围栏后端与前端页面（[local/antileak-config.mjs](../local/antileak-config.mjs)、[unified-server.mjs](../packages/console/src/unified-server.mjs)、[webui.mjs](../local/webui.mjs)、[packages/console/web/console/main.mjs](../packages/console/web/console/main.mjs)）：
+- Agent 安全围栏后端与前端页面（[local/antileak-config.mjs](../local/antileak-config.mjs)、[unified-server.mjs](../packages/console/src/unified-server.mjs)、原 `local/webui.mjs`、[packages/console/web/console/main.mjs](../packages/console/web/console/main.mjs)）：
   - 新增 `local/antileak-config.mjs` 与 `/api/fencing/{config,test,refresh,doctor}`（附 [unified-console.test.mjs](../packages/console/test/unified-console.test.mjs) 私有仓名单不泄漏、非法正则拒绝与离线测试回归）；控制台侧边栏「安全与治理」新增「Agent 安全围栏」，以双标签页统筹 **R1–R7 防泄漏规则矩阵 + 策略编辑 + 离线 Dry-Run / 缓存刷新 / 自检** 与 **第三方 MCP 服务接入（stdio / Streamable HTTP / JSON 导入 / 探测 / 外部工具单独开关）**。
 - APIFox 双栏接口工作台、能力单工具独立开关与可展开审计 Transport JSON（[packages/console/web/console/main.mjs](../packages/console/web/console/main.mjs)、[console.css](../packages/console/web/console/console.css)、[unified-console.test.mjs](../packages/console/test/unified-console.test.mjs)）：
   - 将「聚合工具目录」重构为「API 接口工作台」APIFox 双栏工作区，支持 **MCP 工具契约** 与 **控制台 HTTP API** 模式切换、分组筛选、实时参数构建生成 JSON-RPC 2.0 / cURL 负载、单工具实时熔断开关、Schema 表格与只读 GET 实时探测；
@@ -634,6 +634,35 @@ Windows 和 macOS 15.8.3 的原生验收各 7 项通过。Windows 在独立 DPAP
 
 Synced through bef094f8ef48625db04c65d4ba09b716a0f2285e
 
+## 2026-12-02：对齐正式文档入口并标明保留版本边界
+
+- 触发：文档站内容与源码核对；采用 `foreground patch`，未变更运行时。
+- 中英文 README 与 `meta.json` 的文档入口指向 `docs.cbnv.me/loomward/` 的对应语言；移除“计划上线”表述。项目体验入口保留，旧文档路径不做自动重定向。
+- 中英文首页、架构页增加正式入口和版本提示。当前 native / Docker 正文沿用已核实内容；旧部署不被当作当前宿主及沙箱能力的承诺。
+- 验证：`validate_repo_docs.py --lite` 退出 0；`pnpm --dir docs-site run docs:build` 退出 0。代码地图表述及既有规则文件提示未扩展到本次修复，不把文档构建当作运行时测试。
+- 交付边界：本机工作树修改，未提交、推送、部署或改动 DNS；线上旧站提示需要实际发布后才能生效。
+
+Synced through 1441a663aa102cceae73fafdb95e39770116efbb（仅本次入口与版本提示范围；其他未提交业务修改保持原状）。
+
+## 2026-12-03：补审 HTML 架构图与项目元数据
+
+- 触发：补齐前轮正文审查未覆盖的生成 HTML，采用 `foreground patch`；本节只涉及图示、生成源和项目元数据。
+- 内容校准：补全本机入口、可选远程中继、宿主管线、审批、Docker/native/MCP 提供者及审计回执；网络、超时与 LLM 审查拆分边界按当前实现表述。
+- 可维护来源：新增 `docs-site/diagrams/architecture.json` 保存项目节点、连线、详情及源码定位；使用 `python3 docs-site/scripts/render-architecture.py` 更新图示，`--check` 检查同步。保留原 HTML 中所有第三方脚本与样式的原始字节。
+- 元数据：核对定位、能力与标签，将正式文档及架构图链接指向 `docs.cbnv.me`；保留项目体验入口，不设置重定向。远端仓库简介与标签由统一维护步骤另行处理，本节不宣称已同步。
+- 已执行验证：生成器 --check、SVG 解析、节点和连线端点校验通过；独立临时页面在已有浏览器中逐一验证全部节点详情和路径探查，无页面脚本错误。 图示验证不代替业务全量测试、真实上游联调或设备验收。
+- 交付边界：保留原有未提交工作；未提交、推送、部署或改动 DNS。
+
+Synced through 1441a663aa102cceae73fafdb95e39770116efbb（基于该提交及本次读取的当前工作树；图示与元数据修正尚未提交）。
+
+## 2026-12-03 通行密钥注册
+
+两个本机控制台共用 ML-DSA-65 注册规则。密码学验证覆盖软件认证器签名和旧凭据登录，实体认证器留待实机验证。Synced through 1441a663aa102cceae73fafdb95e39770116efbb。
+
+## 2026-12-03 宿主出站 TLS
+
+Node 中继、MCP、适配器、宿主管理入口和 Python 私有规则拉取使用 TLS 1.3 与 X25519MLKEM768。隔离端点验证混合握手、传统组拒绝、HTTPS 代理双层协商和证书名称检查。Windows 安装器支持受保护的混合 TLS 下载器与离线发行 ZIP，状态查询使用钉扎 Node。使用方法及平台限制见[本地模块](modules/local-approval-and-replay.md)。Synced through 1441a663aa102cceae73fafdb95e39770116efbb。
+
 ## 2026-12-03 14:44:23 UTC+08:00：公开只读控制台预览与发布
 
 - 触发：继续已授权的网页预览建设；同步决策为 `foreground patch`。复用真实控制台源文件，通过独立构建期客户端提供原创示例，未知/写请求与凭据输入闭锁，不启动本机守护或设备连接。
@@ -652,3 +681,31 @@ Synced through 1441a663aa102cceae73fafdb95e39770116efbb（在该已发布基线�
 - 边界：该修复仍须由新提交自动运行公开工作流，并核对线上提交回执和资产哈希；不重跑已失败的旧提交，也不将本地检查写成线上发布成功。
 
 Synced through ba45c26b725014d2cdd9ef1c24d57c4d34be8d20（在该已发布源码基线上修正 CI 测试夹具）。
+
+## 2026-12-06：综合问题修复与文档同步
+
+- 触发：基于全面代码审查发现的问题列表实施修复（Steps 1–9），对齐 `github/main`（`ec80024`），并对受影响文档执行 `foreground patch` 同步。
+- 关键修复：
+  - **测试与宿主兼容**：修复 `umask 0002` 下 `test/posix-host.test.mjs` 的目录/文件显式权限模式（`0o755`/`0o644`）。
+  - **PassKey 防锁死**：`local/webui-auth.mjs`、`local/host-status.mjs`（随同已移除的 `local/webui.mjs` / `local/webui-assets.mjs`）与 `packages/console/src/unified-server.mjs` 仅在 `uvpa === true && mldsa65 === true` 时升级强制 `hardwarePasskeyEnforced`，否则返回 `mldsa65-unverified` 并保留已有强密码；控制台前端新增未验证提示与「本机认证与 PassKey 管理」管理区（公开只读演示模式下保持禁用）并重构建 `packages/console/dist/console.js`；`scripts/host-cli.mjs` 新增 `webui-auth delete-passkey`。
+  - **出站 TLS 与防泄漏引擎**：`plugins/antileak/engine/` 新增 `TlsPolicyError`，使 `refresh-private.py` / `resolve-private.py` 在策略不满足时不重试直接报错、10 页（1000 项）分页截断 fail-closed、`check.py` 以 ASCII 边界匹配裸仓库名、`doctor.py` 检测 `private_source_tls.py` 并以 `warn` 探测 `X25519MLKEM768`；支持 `LOOMWARD_PYTHON_BIN`；完善 `Download-NodeArchive.ps1`、`cloudflare-api.mjs` 代理 TLS、`local/mcp-client.mjs` 与 `plugins/adapters/src/network.mjs` 错误标注。
+  - **微内核、调度管线与云端/插件加固**：修复 `packages/kernel/src/boot.mjs` 的 `mod.inject` 转发与 `kernel.test.mjs` 的 `withDeadline` 参数顺序；修复 `packages/host/src/{daemon,pipeline,ingress-relay}.mjs` 流式队列串行化、审批门合并与控制账本可用性校验；加固 `packages/console/src/control-channel.mjs` 的 `.recovery.sqlite` `0600` 创建与竞态保护；扩展 `official-tool-scopes.mjs` 的 `WRITE_OVERRIDE_DENYLIST`；全面切换 `local/file-safety.mjs`/`posix-replacement.mjs`/`tools.mjs` 至 `bigint` 状态校验、`delete_file` 原始二进制 SHA-256 与 `canDeleteNativeFile`；强制只读 Docker 工具挂载 `,readonly`；补充原生敏感目录拦截、收据 OS 隐含元数据文件忽略、审批 5s 时钟偏差容忍、`canonical.mjs` 深度/类型护栏；补齐 `decisions` 的 `HEAD` 守卫、跨进程文件锁与 `getApprovalContext`、`adapters` 的 `expectedOrigin` 校验，以及 `cloud/{index,auth-store,security,relay}.mjs` 清理历史工具名、`ALLOWED_ORIGINS` 解析与 25s SSE `: keepalive`。
+  - **构建与文档同步**：更新 `package.json`、`packages/shared/package.json`、`plugins/antileak/package.json`、`scripts/{host-cli.mjs,Install-Hardened.ps1}`、`.github/workflows/checks.yml`、`container/Dockerfile`，新增 15 个测试文件回归用例，并同步 `README.md`、`README.en.md`、`docs-site/docs/{architecture,contracts}.md`、`repo-docs/code-map.md`、`modules/local-approval-and-replay.md` 与 `references/{source-evidence,quality-review}.md`。
+- 本轮已并入下述 2026-12-06 架构演进与跨平台实机验证统一完成核验（系统默认 `python3` OpenSSL `3.0.13` 下 `doctor.py` 将 `X25519MLKEM768` 探针保持为 `warn` 并通过测试断言）。
+
+## 2026-12-06：演进为可组合 Agent 运行护栏平台（Phase 0–6A）
+
+- 触发：按架构转型方案将多模块集合演进为以 Agent Runtime Guardrails 为唯一权威入口的可组合平台，并对文档与代码地图执行 `foreground patch` 同步。
+- 关键演进：
+  - **组件清单与单一契约源**：新增 `components.manifest.json`（划分 `core` / `provider` / `extension` 三层与 `local-core` / `desktop` / `remote` / `full` 四档 profile）、[components-manifest.mjs](../packages/shared/src/components-manifest.mjs) 与 [tool-protocol.mjs](../packages/shared/src/tool-protocol.mjs)，消除 [local/request-policy.mjs](../local/request-policy.mjs) 对 `@loomward/cloud-relay` 的反向依赖，取消 `rpm-builder.mjs` 与 `scripts/generate-rpm.mjs` 中四个根插件的硬编码绑定。
+  - **真正进程外扩展宿主**：新增 [extension-host.mjs](../packages/kernel/src/extension-host.mjs) 与 [extension-worker.mjs](../packages/kernel/src/extension-worker.mjs)（4 MiB 帧上限 NDJSON 子进程 IPC、异步密钥代理 RPC、`stdout` 重定向至 `stderr` 与退出回调）；[daemon.mjs](../packages/host/src/daemon.mjs) 默认以 `out-of-process` 挂载并在强制检查器异常退出时触发 fail-closed 闭锁，按清单统一发现与装配扩展（含 `decisions`、`adapters`）。
+  - **护栏、密钥与模块收敛**：新增 [cloud/rate-limiter.mjs](../cloud/rate-limiter.mjs)（`RateLimiter` Durable Object，缺绑定返回 HTTP `503` fail-closed）；新增 [local/antileak-network.mjs](../local/antileak-network.mjs)（纯 Node TLS 1.3 `X25519MLKEM768` 私有规则刷新）；移除旧版 `local/webui.mjs`、`local/webui-assets.mjs` 与 `BridgeConnector`，将状态收集抽离至 [local/host-status.mjs](../local/host-status.mjs)；[plugin-secrets.mjs](../packages/host/src/plugin-secrets.mjs) 接入 OS 密钥环（Windows DPAPI、macOS Keychain 锁定时 fail-closed、Linux Secret Service 或 `0600` 文件）；Windows 新增 `WebUI.cmd` 与 `Assert-InstalledReleaseIntegrity`。
+  - **后量子签名发行包与一键安装器**：新增 [build-release-bundle.mjs](../scripts/build-release-bundle.mjs)（仅允许 `ml-dsa-65`/`ml-dsa-87`/`slh-dsa-sha2-128f`/`slh-dsa-shake-128f` 签名、零符号链接 `node_modules` 闭包与工作区重导出 shim）、[release-integrity.mjs](../local/release-integrity.mjs)、[install.sh](../scripts/install.sh)（兼容 macOS Bash 3.2）与 [install.ps1](../scripts/install.ps1)（HTTPS + TLS 1.3 `X25519MLKEM768`、强制 PQ 验签、安全解压与 `--dry-run`）；`host-cli.mjs` 与 `Install-Hardened.ps1` 支持按 `--profile`/`-Profile` 与预打包依赖安装；新增 [architecture-composability.test.mjs](../test/architecture-composability.test.mjs)。
+- 跨平台验证快照（精确结果与边界）：
+  - **Linux 宿主（最终改动后）**：`bash -n scripts/install.sh && pnpm run check && pnpm run layering && pnpm run test:ci` 退出 0（`layering` 12/12 通过；`test:ci` 320 项中 301 通过 / 0 失败 / 19 项 Windows 及 Docker 开关测试按平台跳过）；`pnpm run build:console` 产物一致。
+  - **Docker 集成（最终改动后）**：`AGENTDOCK_DOCKER_TEST=1 AGENTDOCK_TEST_IMAGE=agentdock-dev:2026-10-28 node --test test/sandbox.test.mjs` 1/1 通过。
+  - **macOS Sequoia（15.8.3 / 24H241 / `x86_64`，临时官方 Node `24.22.1`；于 Windows 专属 `0o600` 守卫编辑前执行）**：`bash -n scripts/install.sh` 退出 0；`install.sh --dry-run`（`Bash 3.2.57`、`bsdtar 3.5.3`）校验 `signed-lc.tar.gz`（`ml-dsa-65`，`bundleFileCount: 88`）通过；锁定 Keychain 下 `resolvePluginSecretBackend` 按预期 fail-closed；6 个回归套件共 63 项全通过；`test/posix-host.test.mjs` 12 通过 / 2 失败（仅因临时快照缺少离线 `node_modules/pnpm`）。
+  - **Windows 11（10.0.26300.0，临时官方 Node `24.22.1`）**：全部 `scripts/*.ps1` AST 语法解析通过；`install.ps1` `-Help`、`-DryRun`（`signed-lc.zip`，`bundleFileCount: 88`）及 4 项负向安全校验通过；SYSTEM 下 56 项回归通过（`management-safety` 8/8、`secret-process` 5/5、`kernel` 13/13、`architecture-composability` 3/3 + 2 POSIX skip）；非提权 `cybernova` 下 `secret-process` 5/5 通过、`pipeline-and-daemon` 初始 18/20 通过，补齐 `win32` 权限位守卫后定向复验 `Host native streaming pipeline` 1/1 通过（L1144 因基线 VM 未安装 Python 按预期返回 `ANTILEAK_FAIL_CLOSED`；`test/windows-acl.test.mjs` 0/2 + 1 skip 系测试账户属于 `Administrators` 导致新建目录属主 SID 为 `S-1-5-32-544` 而非用户 SID，安全校验未放宽）。
+  - **清理与边界**：两台测试 VM 临时目录与计划任务已清零并关机（`shut off`），宿主机 `/tmp/lw-vm-stage` 已删除；仅作本地 SSH 签名提交，未推送远端或重新部署云端 Worker。
+
+Synced through 86931a2ea673afb68f34562011b5c0d0b6fea0d3（Phase 0–6A 代码与测试架构演进及实机验证，本提交同步文档；仅本地 SSH 签名提交，未推送远端）。
