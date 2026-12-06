@@ -7,6 +7,7 @@ async function fixture(t) {
   const { outputFiles } = await build({
     stdin: { contents: [
       "import { BridgeRelay as BaseRelay } from './cloud/relay.mjs';",
+      "import { RateLimiter as BaseLimiter } from './cloud/rate-limiter.mjs';",
       "const actualNow = Date.now.bind(Date); let advance = 0;",
       "Date.now = () => actualNow() + advance;",
       "export class BridgeRelay extends BaseRelay { async fetch(request) {",
@@ -15,14 +16,25 @@ async function fixture(t) {
       " if (url.pathname === '/test/advance') { advance = Number(url.searchParams.get('ms')); return new Response('ok'); }",
       " return super.fetch(request);",
       "}}",
-      "export default { fetch(request, env) { return env.RELAY.getByName('test').fetch(request); }};",
+      "export class RateLimiter extends BaseLimiter { async fetch(request) {",
+      " const url = new URL(request.url);",
+      " if (url.pathname === '/test/advance') { advance = Number(url.searchParams.get('ms')); return new Response('ok'); }",
+      " return super.fetch(request);",
+      "}}",
+      "export default { async fetch(request, env) {",
+      " const pathname = new URL(request.url).pathname;",
+      " if (pathname === '/relay-limit') { return env.RELAY.getByName('test').fetch(new Request('https://isolated.test/limit', request)); }",
+      " if (pathname === '/limit') { return env.RATE_LIMITER.getByName('test').fetch(request); }",
+      " if (pathname === '/test/advance') { await env.RATE_LIMITER.getByName('test').fetch(request); return env.RELAY.getByName('test').fetch(request); }",
+      " return env.RELAY.getByName('test').fetch(request);",
+      "}};",
     ].join('\n'), resolveDir: process.cwd(), sourcefile: 'transport-harness.mjs' },
     bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers'],
   });
   const instance = new Miniflare(convertV4MiniflareOptions({ name: 'transport-test',
     modules: [{ type: 'ESModule', path: 'index.mjs', contents: outputFiles[0].text }],
     compatibilityDate: '2026-10-28', compatibilityFlags: ['nodejs_compat'],
-    durableObjects: { RELAY: { className: 'BridgeRelay', useSQLite: true } },
+    durableObjects: { RELAY: { className: 'BridgeRelay', useSQLite: true }, RATE_LIMITER: { className: 'RateLimiter', useSQLite: true } },
     bindings: { BRIDGE_TOKEN: 'original-fake-credential-that-is-long-enough' },
   }));
   t.after(() => instance.dispose());
@@ -136,8 +148,12 @@ test('relay reserves a bounded and client-fair stop lane while ordinary RPC capa
   }
 });
 
-test('relay limiter handles concurrent increments and >128 expired buckets without failing', { timeout: 30000 }, async t => {
+test('RateLimiter DO handles concurrent increments and >128 expired buckets while BridgeRelay drops /limit', { timeout: 30000 }, async t => {
   const request = await fixture(t);
+  assert.equal((await request('/relay-limit', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'test:legacy', maximum: 5, seconds: 10 }),
+  })).status, 404);
   const inserts = Array.from({ length: 140 }, (_, i) => request('/limit', {
     method: 'POST',
     body: JSON.stringify({ key: `test:${i}`, maximum: 5, seconds: 10 }),

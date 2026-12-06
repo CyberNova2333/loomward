@@ -2,18 +2,47 @@
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import OAuthProvider, { AuthorizationError, CimdFetchError, insufficientScope } from '@cloudflare/workers-oauth-provider';
 import { BridgeRelay } from './relay.mjs';
+import { RateLimiter } from './rate-limiter.mjs';
+import { BUILTIN_TOOL_SCOPES } from '../packages/cloud-relay/src/protocol.mjs';
 import { AuthStore } from './auth-store.mjs';
 import { AuthTransactions } from './auth-transactions.mjs';
 import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpError, allowedOrigin, equalSecret, escapeHtml, fromBase64url, json, pageHeaders, publicOrigin, readLimited, sha256, validateRpc, verifyOwnerPassword } from './security.mjs';
 
-export { BridgeRelay };
+import { officialToolScopes } from '../packages/shared/src/official-tool-scopes.mjs';
+
+export { BridgeRelay, RateLimiter };
 const providers = new Map();
 const generations = new Map();
-const READ_TOOLS = new Set(['computer_context', 'agentdock_context', 'list_directory', 'read_file', 'search_files', 'list_processes', 'service_status']);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'delete_file']);
-const EXEC_TOOLS = new Set(['exec_command', 'command_status', 'get_command', 'stop_command', 'start_service', 'stop_service']);
 
 function relay(env) { return env.RELAY.getByName('primary'); }
+
+function rateLimiter(env, category) {
+  if (!env?.RATE_LIMITER || typeof env.RATE_LIMITER.getByName !== 'function') {
+    console.error('do_binding_missing', { target: 'RATE_LIMITER', migration: 'v3' });
+    throw new HttpError(
+      503,
+      'Rate limiter Durable Object binding (RATE_LIMITER) is required. Apply the v3 SQLite migration (new_sqlite_classes: ["RateLimiter"]) and bind RATE_LIMITER in wrangler.jsonc.',
+    );
+  }
+  return env.RATE_LIMITER.getByName(category);
+}
+
+function parseAllowedOrigins(env) {
+  const raw = typeof env?.ALLOWED_ORIGINS === 'string' ? env.ALLOWED_ORIGINS : '';
+  if (!raw.trim()) return [];
+  const out = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && parsed.pathname === '/' && !parsed.search && !parsed.hash) {
+        out.push(parsed.origin);
+      }
+    } catch {}
+  }
+  return out;
+}
 
 function safePathForLog(rawUrl) {
   try { return new URL(rawUrl).pathname; } catch { return 'unknown'; }
@@ -56,7 +85,7 @@ async function rate(request, env, category, maximum, seconds) {
   const address = normalizeRateAddress(request.headers.get('cf-connecting-ip') || 'local-development');
   const digest = await sha256(`${env.BRIDGE_TOKEN}:${address}`);
   const fingerprint = [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  const response = await callDo('relay-limit', () => relay(env).fetch('https://machine.internal/limit', { method: 'POST', body: JSON.stringify({ key: `${category}:${fingerprint}`, maximum, seconds }) }));
+  const response = await callDo('rate-limit', () => rateLimiter(env, category).fetch('https://machine.internal/limit', { method: 'POST', body: JSON.stringify({ key: `${category}:${fingerprint}`, maximum, seconds }) }));
   if (!response.ok) throw new HttpError(503, 'Authentication is temporarily unavailable.');
   const allowance = await response.json();
   if (!allowance.allowed) {
@@ -326,9 +355,9 @@ code { font: 12px/1.5 var(--font-mono); color: var(--fg-default); background: va
 }
 
 function consentPage(details, handle, message = '') {
-  const labels = { 'computer:read': '读取授权项目目录中的文件、列出目录与搜索内容', 'computer:write': '在授权项目目录中创建、编辑、删除文件', 'computer:execute': '在隔离的 Linux 开发容器内执行终端命令', offline_access: '允许客户端通过刷新令牌保持连接（最长 30 天）' };
+  const labels = { 'computer:read': '读取已登记目录及已启用扩展的数据；宿主原生模式还可查看进程清单和已登记服务状态', 'computer:write': '在已登记目录中创建、编辑、删除文件，或调用获准的扩展写入操作', 'computer:execute': '在 Docker 沙箱内执行命令，或在宿主原生模式下启动和停止已登记服务', offline_access: '允许客户端通过刷新令牌保持连接（最长 30 天）' };
   const client = details.clientDomain ? `客户端发布域名：<strong>${escapeHtml(details.clientDomain)}</strong>` : '客户端名称由申请者自行填写，请核对下面的回调地址。';
-  return documentPage('授权访问我的电脑', `<h1>授权访问我的电脑</h1><p><strong>${escapeHtml(details.clientName)}</strong> 请求通过 LoomWard 调用你的本机工具。</p><p>${client}</p><p>授权回调主机：<strong>${escapeHtml(details.redirectHost)}</strong><br><code>${escapeHtml(details.redirectUri)}</code></p>${details.redirectIsLoopback ? '<p class="notice">回调指向本机应用。仅当你刚刚从自己的 MCP 客户端发起连接时继续。</p>' : ''}<section class="permissions"><h2>本次授予的能力</h2><ul>${details.scope.map(scope => `<li><span class="scope-tag">${escapeHtml(scope)}</span>${escapeHtml(labels[scope] || scope)}</li>`).join('')}</ul></section><p class="notice">工具在隔离开发容器内访问你授权的项目目录。本机仍会逐项确认操作，容器联网需单独开启。调用内容与结果经过 Cloudflare 和所使用的模型平台，请仅授权可信客户端。</p>${message ? `<p role="alert" class="notice error">${escapeHtml(message)}</p>` : ''}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><label for="password">本机保存的连接密码</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><div class="actions"><button name="decision" value="approve" type="submit">登录并允许上述访问</button><button class="secondary" name="decision" value="deny" type="submit" formnovalidate>拒绝</button></div></form><p class="foot">请只在你自己的网关域名页面输入连接密码。密码不会发送到客户端回调地址。授权表单将在 10 分钟后失效。</p>`);
+  return documentPage('授权访问我的电脑', `<h1>授权访问我的电脑</h1><p><strong>${escapeHtml(details.clientName)}</strong> 请求通过 LoomWard 调用你的本机工具。</p><p>${client}</p><p>授权回调主机：<strong>${escapeHtml(details.redirectHost)}</strong><br><code>${escapeHtml(details.redirectUri)}</code></p>${details.redirectIsLoopback ? '<p class="notice">回调指向本机应用。仅当你刚刚从自己的 MCP 客户端发起连接时继续。</p>' : ''}<section class="permissions"><h2>本次授予的能力</h2><ul>${details.scope.map(scope => `<li><span class="scope-tag">${escapeHtml(scope)}</span>${escapeHtml(labels[scope] || scope)}</li>`).join('')}</ul></section><p class="notice">实际可用工具由本机配置决定。Docker 沙箱和宿主原生模式使用不同的执行边界；第三方 MCP 在所接服务的进程中执行。敏感读取与变更仍需本机逐次审批，容器联网需单独开启。调用内容与结果经过 Cloudflare 和所使用的模型平台，请仅授权可信客户端。</p>${message ? `<p role="alert" class="notice error">${escapeHtml(message)}</p>` : ''}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><label for="password">本机保存的连接密码</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><div class="actions"><button name="decision" value="approve" type="submit">登录并允许上述访问</button><button class="secondary" name="decision" value="deny" type="submit" formnovalidate>拒绝</button></div></form><p class="foot">请只在你自己的网关域名页面输入连接密码。密码不会发送到客户端回调地址。授权表单将在 10 分钟后失效。</p>`);
 }
 
 async function showConsent(oauth, authRequest, status = 200, message = '', priorHeaders) {
@@ -388,10 +417,8 @@ async function authorize(request, env) {
 function requiredFor(body) {
   if (body.method !== 'tools/call') return ['computer:read'];
   const name = body.params?.name;
-  if (READ_TOOLS.has(name)) return ['computer:read'];
-  if (WRITE_TOOLS.has(name)) return ['computer:read', 'computer:write'];
-  if (EXEC_TOOLS.has(name)) return ['computer:read', 'computer:execute'];
-  return COMPUTER_SCOPES;
+  if (typeof name === 'string' && Object.hasOwn(BUILTIN_TOOL_SCOPES, name)) return BUILTIN_TOOL_SCOPES[name];
+  return officialToolScopes(name) ?? COMPUTER_SCOPES;
 }
 
 const mcpHandler = {
@@ -467,7 +494,7 @@ async function route(request, env, context) {
     if (url.protocol !== originUrl.protocol) return json({ error: 'HTTPS is required.' }, 400);
   }
   if (url.href.length > 12000) return json({ error: 'URL is too long.' }, 414);
-  if (!allowedOrigin(request.headers.get('origin'), origin)) return json({ error: 'Origin is not allowed.' }, 403);
+  if (!allowedOrigin(request.headers.get('origin'), origin, parseAllowedOrigins(env))) return json({ error: 'Origin is not allowed.' }, 403);
   const path = url.pathname;
   if (path === '/bridge') {
     if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'A WebSocket connection is required.' }, 426);
@@ -494,7 +521,7 @@ async function route(request, env, context) {
       <h2>安全体系与边界隔离</h2>
       <ul>
         <li><span class="scope-tag">Zero-Trust</span>所有客户端请求必须经由所有者密码验证与 OAuth 授权凭证。</li>
-        <li><span class="scope-tag">Sandbox</span>受控宿主机执行器运行于独立 Linux 容器沙盒，严格限制文件系统根目录与网络出站。</li>
+        <li><span class="scope-tag">本机执行</span>本机可配置 Docker 沙箱或宿主原生模式。原生工具以当前账户权限访问已登记目录与服务；第三方 MCP 使用所接服务的执行环境。</li>
         <li><span class="scope-tag">Durable Relay</span>基于 Cloudflare Workers Durable Objects 实现全双工加密控制流中继。</li>
       </ul>
     </section>
@@ -610,7 +637,8 @@ export class AuthCoordinator {
         const tokens = await response.clone().json();
         if (tokens.refresh_token) {
           await store.recordIssuedRefresh(tokens.refresh_token, refreshToken);
-          if (!tokens.scope.split(' ').includes('offline_access')) {
+          const scopeList = typeof tokens.scope === 'string' ? tokens.scope.split(' ').filter(Boolean) : [];
+          if (!scopeList.includes('offline_access')) {
             await store.disableRefresh(tokens);
             delete tokens.refresh_token;
             const headers = new Headers(response.headers);
@@ -658,7 +686,7 @@ export default {
     try { configuredOrigin = publicOrigin(env); } catch {}
     const origin = request.headers.get('origin');
     const contentType = headers.get('content-type') || '';
-    if (origin && configuredOrigin && allowedOrigin(origin, configuredOrigin) && !contentType.toLowerCase().includes('text/html')) {
+    if (origin && configuredOrigin && allowedOrigin(origin, configuredOrigin, parseAllowedOrigins(env)) && !contentType.toLowerCase().includes('text/html')) {
       headers.set('access-control-allow-origin', origin);
       const exposed = new Set((headers.get('access-control-expose-headers') || '').split(',').map(v => v.trim()).filter(Boolean));
       for (const name of ['WWW-Authenticate', 'MCP-Session-Id', 'MCP-Protocol-Version', 'Retry-After']) exposed.add(name);

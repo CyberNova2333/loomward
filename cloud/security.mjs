@@ -118,8 +118,8 @@ export function publicOrigin(env) {
   return parsed.origin;
 }
 
-export function allowedOrigin(value, origin) {
-  return !value || [origin, 'https://chatgpt.com', 'https://chat.openai.com'].includes(value);
+export function allowedOrigin(value, origin, extraOrigins = []) {
+  return !value || [origin, 'https://chatgpt.com', 'https://chat.openai.com', ...(Array.isArray(extraOrigins) ? extraOrigins : [])].includes(value);
 }
 
 export function validateRpc(body) {

@@ -133,12 +133,15 @@ export class AuthStore {
     if (!record) throw new Error('Missing refresh transaction.');
     const grantKey = `grant:${record.userId}:${record.grantId}`;
     const grant = await this.get(grantKey, 'json');
+    if (!grant) throw new Error('Missing authorization grant.');
     delete grant.refreshTokenId;
     delete grant.refreshTokenWrappedKey;
     delete grant.previousRefreshTokenId;
     delete grant.previousRefreshTokenWrappedKey;
-    grant.scope = tokens.scope.split(' ').filter(Boolean);
-    grant.expiresAt = Math.min(grant.expiresAt, nowSeconds() + tokens.expires_in);
+    grant.scope = typeof tokens.scope === 'string' ? tokens.scope.split(' ').filter(Boolean) : [];
+    if (Number.isFinite(tokens.expires_in) && tokens.expires_in >= 0) {
+      grant.expiresAt = Math.min(grant.expiresAt, nowSeconds() + tokens.expires_in);
+    }
     await this.put(grantKey, JSON.stringify(grant), {expiration:grant.expiresAt,metadata:{clientId:grant.clientId}});
     await this.put(`refresh:${await digest(tokens.refresh_token)}`, JSON.stringify({...record,state:'disabled'}), {expiration:record.expiresAt});
     // Narrowing to session-only access invalidates older, potentially broader access tokens.

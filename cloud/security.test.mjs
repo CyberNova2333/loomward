@@ -21,6 +21,8 @@ test('bridge credentials, HTML and request origins are checked explicitly', asyn
   assert.equal(escapeHtml('<script a="x">&\''), '&#60;script a=&#34;x&#34;&#62;&#38;&#39;');
   assert.equal(allowedOrigin('https://evil.example', 'https://bridge.example.test'), false);
   assert.equal(allowedOrigin('https://chatgpt.com', 'https://bridge.example.test'), true);
+  assert.equal(allowedOrigin('https://custom.mcp.example', 'https://bridge.example.test', ['https://custom.mcp.example']), true);
+  assert.equal(allowedOrigin('https://other.mcp.example', 'https://bridge.example.test', ['https://custom.mcp.example']), false);
   assert.throws(() => publicOrigin({ PUBLIC_ORIGIN: 'http://evil.example' }));
   assert.throws(() => publicOrigin({ PUBLIC_ORIGIN: 'https://bridge.example.test/' }));
   assert.equal(publicOrigin({ PUBLIC_ORIGIN: 'http://127.0.0.1:8797' }), 'http://127.0.0.1:8797');

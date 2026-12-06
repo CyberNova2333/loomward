@@ -21,6 +21,10 @@
       {
         "name": "AUTH",
         "class_name": "AuthCoordinator"
+      },
+      {
+        "name": "RATE_LIMITER",
+        "class_name": "RateLimiter"
       }
     ]
   },
@@ -35,6 +39,12 @@
       "tag": "v2",
       "new_sqlite_classes": [
         "AuthCoordinator"
+      ]
+    },
+    {
+      "tag": "v3",
+      "new_sqlite_classes": [
+        "RateLimiter"
       ]
     }
   ],

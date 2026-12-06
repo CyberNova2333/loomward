@@ -134,3 +134,26 @@ test('AuthStore supports astral-plane Unicode keys, skips empty commits, and pur
   assert.equal(await check.refreshRecord('owner:fam:r2'), null);
   assert.equal((await check.list({ prefix: 'refresh-by-grant:owner:fam:' })).keys.length, 0);
 });
+
+test('disableRefresh tolerates omitted token scope without throwing', async t => {
+  const storage = storageFixture(t);
+  const expiresAt = Math.floor(Date.now() / 1000) + 300;
+  const seed = new AuthStore(storage);
+  await seed.put('grant:owner:noscope', JSON.stringify({
+    clientId: 'c-noscope',
+    resource: 'https://gateway.example/mcp',
+    redirectUri: 'https://client.example/cb',
+    scope: ['computer:read', 'offline_access'],
+    expiresAt,
+  }));
+  await seed.recordIssuedRefresh('owner:noscope:rt1');
+  seed.commit();
+
+  const disabler = new AuthStore(storage);
+  await disabler.disableRefresh({ refresh_token: 'owner:noscope:rt1', access_token: 'owner:noscope:at1' });
+  disabler.commit();
+
+  const updated = await new AuthStore(storage).get('grant:owner:noscope', 'json');
+  assert.deepEqual(updated.scope, []);
+  assert.equal(updated.expiresAt, expiresAt);
+});

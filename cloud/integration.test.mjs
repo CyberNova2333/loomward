@@ -14,7 +14,7 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   const instance = new Miniflare(convertV4MiniflareOptions({ name: 'gateway',
     modules: [{ type: 'ESModule', path: 'index.mjs', contents: outputFiles[0].text }],
     compatibilityDate: '2026-10-28', compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
-    durableObjects: { RELAY: { className: 'BridgeRelay', useSQLite: true }, AUTH: { className: 'AuthCoordinator', useSQLite: true } },
+    durableObjects: { RELAY: { className: 'BridgeRelay', useSQLite: true }, AUTH: { className: 'AuthCoordinator', useSQLite: true }, RATE_LIMITER: { className: 'RateLimiter', useSQLite: true } },
     bindings: { PUBLIC_ORIGIN: origin, BRIDGE_TOKEN: secret, OWNER_PASSWORD_HASH: passwordHash },
   }));
   t.after(() => instance.dispose());
@@ -53,6 +53,9 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal(consent.headers.get('cache-control'), 'no-store');
   const page = await consent.text();
   assert.match(page, /LoomWard · 织盾/);
+  for (const description of ['本机配置', 'Docker 沙箱', '宿主原生模式', '进程清单', '启动和停止已登记服务', '第三方 MCP', '本机逐次审批']) {
+    assert.ok(page.includes(description), description);
+  }
   assert.ok(!page.includes('<img src=x'));
   assert.ok(page.includes('&#60;img src=x'));
   const handle = page.match(/name="handle" value="([^"]+)"/)?.[1];
@@ -165,24 +168,37 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   const refreshed = await refresh.json();
   assert.ok(refreshed.access_token && refreshed.refresh_token);
   assert.notEqual(refreshed.access_token, tokens.access_token);
-  parameters.set('scope', 'computer:read');
-  const readonlyConsent = await request(`/authorize?${parameters}`);
-  const readonlyPage = await readonlyConsent.text();
-  const readonlyHandle = readonlyPage.match(/name="handle" value="([^"]+)"/)?.[1];
-  const readonlyCookie = readonlyConsent.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
-  const readonlyAuthorization = await request('/authorize', { method: 'POST', headers: { origin, cookie: readonlyCookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ handle: readonlyHandle, password, decision: 'approve' }).toString() });
-  assert.equal(readonlyAuthorization.status, 303);
-  const readonlyCode = new URL(readonlyAuthorization.headers.get('location')).searchParams.get('code');
-  const readonlyExchange = await request('/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...tokenForm, code: readonlyCode }).toString() });
-  assert.equal(readonlyExchange.status, 200);
-  const readonlyTokens = await readonlyExchange.json();
-  assert.equal(readonlyTokens.refresh_token, undefined);
-  const readonlyHeaders = { ...authHeaders, authorization: `Bearer ${readonlyTokens.access_token}` };
+  async function grantHeaders(scope) {
+    const params = new URLSearchParams(parameters);
+    params.set('scope', scope);
+    const consent = await request(`/authorize?${params}`);
+    const page = await consent.text();
+    const handle = page.match(/name="handle" value="([^"]+)"/)?.[1];
+    const cookie = consent.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+    const authorization = await request('/authorize', {
+      method: 'POST', headers: { origin, cookie, 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ handle, password, decision: 'approve' }).toString(),
+    });
+    assert.equal(authorization.status, 303);
+    const code = new URL(authorization.headers.get('location')).searchParams.get('code');
+    const exchange = await request('/oauth/token', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...tokenForm, code }).toString(),
+    });
+    assert.equal(exchange.status, 200);
+    const tokens = await exchange.json();
+    assert.equal(tokens.refresh_token, undefined);
+    return { ...authHeaders, authorization: `Bearer ${tokens.access_token}` };
+  }
+  const readonlyHeaders = await grantHeaders('computer:read');
   assert.equal((await request('/mcp', { method: 'POST', headers: readonlyHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }) })).status, 200);
   assert.equal((await request('/mcp', { method: 'POST', headers: readonlyHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'write_file', arguments: {} } }) })).status, 403);
   assert.equal((await request('/mcp', { method: 'POST', headers: readonlyHeaders, body: JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'exec_command', arguments: {} } }) })).status, 403);
 
-  for (const [name, status] of [['list_processes', 200], ['service_status', 200], ['start_service', 403], ['stop_service', 403]]) {
+  for (const [name, status] of [['list_processes', 200], ['service_status', 200], ['start_service', 403], ['stop_service', 403],
+    ['mcp__decisions__export_context', 200], ['mcp__decisions__check_consistency', 200], ['mcp__decisions__record', 403],
+    ['mcp__cloudforge__get_repo', 200], ['mcp__cloudforge__get_and_delete_repo', 403],
+    ['mcp__ordinary__get_repo', 403], ['mcp__decisions__unregistered', 403]]) {
     const response = await request('/mcp', {
       method: 'POST', headers: readonlyHeaders,
       body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call',
@@ -236,6 +252,15 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal((await request('/mcp/extra', { method: 'POST', body: '{}' })).status, 404);
   const htmlCors = await request('/', { headers: { origin: 'https://chatgpt.com' } });
   assert.equal(htmlCors.headers.get('access-control-allow-origin'), null);
+  const writeHeaders = await grantHeaders('computer:read computer:write');
+  for (const [name, status] of [['mcp__decisions__record', 200], ['mcp__cloudforge__create_repo', 200],
+    ['mcp__ordinary__get_repo', 403], ['start_service', 403]]) {
+    const response = await request('/mcp', { method: 'POST', headers: writeHeaders,
+      body: JSON.stringify({ jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: {} } }) });
+    assert.equal(response.status, status, name);
+    await response.text();
+  }
+
   const apiCors = await request('/mcp', { method: 'POST', headers: { origin: 'https://chatgpt.com' }, body: '{}' });
   assert.equal(apiCors.headers.get('access-control-allow-origin'), 'https://chatgpt.com');
   assert.ok(apiCors.headers.get('access-control-expose-headers')?.includes('Retry-After'));
@@ -243,4 +268,29 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal(preflight.status, 204);
   const allowHeaders = preflight.headers.get('access-control-allow-headers') || '';
   assert.ok(allowHeaders.includes('X-LoomWard-Stream'), `Expected X-LoomWard-Stream in ${allowHeaders}`);
+});
+
+test('Worker fails closed with HTTP 503 when RATE_LIMITER DO binding is absent (no silent downgrade)', { timeout: 30000 }, async t => {
+  const { outputFiles } = await build({
+    entryPoints: [new URL('./index.mjs', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1')],
+    bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', external: ['cloudflare:workers'],
+  });
+  const origin = 'https://bridge.example.test';
+  const salt = randomBytes(16);
+  const passwordHash = `pbkdf2-sha256$100000$${salt.toString('base64url')}$${pbkdf2Sync('x', salt, 100000, 32, 'sha256').toString('base64url')}`;
+  const instance = new Miniflare(convertV4MiniflareOptions({
+    name: 'gateway-no-limiter',
+    modules: [{ type: 'ESModule', path: 'index.mjs', contents: outputFiles[0].text }],
+    compatibilityDate: '2026-10-28',
+    compatibilityFlags: ['nodejs_compat', 'global_fetch_strictly_public'],
+    durableObjects: { RELAY: { className: 'BridgeRelay', useSQLite: true }, AUTH: { className: 'AuthCoordinator', useSQLite: true } },
+    bindings: { PUBLIC_ORIGIN: origin, BRIDGE_TOKEN: randomBytes(32).toString('base64url'), OWNER_PASSWORD_HASH: passwordHash },
+  }));
+  t.after(() => instance.dispose());
+
+  const res = await instance.dispatchFetch(`${origin}/healthz`, { redirect: 'manual' });
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.match(body.error, /RATE_LIMITER/);
+  assert.match(body.error, /v3/);
 });
