@@ -2,7 +2,9 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 // Out-of-process adapter for standalone CloudForge (OAuth 2.1 + PKCE discovery, /.well-known/cloudforge probe, Streamable HTTP /mcp).
 import crypto from 'node:crypto';
-import { validateConsolePanelDecl } from '@loomward/shared';
+import {
+  validateConsolePanelDecl, CLOUDFORGE_TOOL_PREFIX, CLOUDFORGE_REMOTE_NAME_PATTERN, classifyCloudForgeToolRisk,
+} from '@loomward/shared';
 import {
   DEFAULT_MAX_RESPONSE_BYTES,
   assertSafeEndpointUrl,
@@ -11,13 +13,7 @@ import {
   parseSseJsonRpcFrames,
 } from './network.mjs';
 
-export const CLOUDFORGE_TOOL_PREFIX = 'mcp__cloudforge__';
-const VALID_REMOTE_TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
-// Strict read-only allowlist: any remote tool not matching an explicit read-only prefix defaults to 'write'.
-const READ_ONLY_PREFIX_ALLOWLIST =
-  /^(?:get|list|search|read|describe|inspect|show|view|check|status|diff|log|blame|stats|health)(?:$|[_.-])/i;
-const WRITE_OVERRIDE_DENYLIST =
-  /(?:^|[_.-])(create|update|delete|remove|merge|push|close|reopen|approve|reject|moderate|moderator|ban|unban|grant|revoke|trigger|dispatch|release|publish|edit|write|set|add|commit|review|comment|label|assign|archive|transfer|admin|fork|deploy|run|cancel|lock|unlock|revert|rotate|invite|patch|sync|import|purge)(?:$|[_.-])/i;
+export { CLOUDFORGE_TOOL_PREFIX, classifyCloudForgeToolRisk };
 const UNSAFE_TEXT_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g;
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SCHEMA_BYTES = 32 * 1024;
@@ -43,13 +39,6 @@ export function generatePkcePair() {
     challenge,
     method: 'S256',
   });
-}
-
-export function classifyCloudForgeToolRisk(remoteName) {
-  const name = String(remoteName || '');
-  if (WRITE_OVERRIDE_DENYLIST.test(name)) return 'write';
-  if (READ_ONLY_PREFIX_ALLOWLIST.test(name)) return 'read';
-  return 'write';
 }
 
 function sanitizeDescription(raw, fallback) {
@@ -131,6 +120,7 @@ export function createCloudForgeClient({
   let mcpSessionId = null;
   let mcpProtocolVersion = DEFAULT_MCP_PROTOCOL_VERSION;
   let cachedTools = null;
+  let cachedScopes = new Map();
   let cachedToolsAt = 0;
   let lastProbe = null;
   let lastProbeAt = 0;
@@ -376,6 +366,7 @@ export function createCloudForgeClient({
       allowLoopbackHttp,
       allowPrivateNetwork,
       blockedOrigins,
+      expectedOrigin: safeOrigin,
       label: 'CloudForge token_endpoint',
     });
     const body = new URLSearchParams({
@@ -405,7 +396,12 @@ export function createCloudForgeClient({
     if (!res.ok) {
       throw new Error(`CloudForge token exchange failed (HTTP ${res.status}).`);
     }
-    const parsed = JSON.parse(res.text);
+    let parsed;
+    try {
+      parsed = JSON.parse(res.text);
+    } catch {
+      throw new Error('CloudForge token exchange returned invalid JSON.');
+    }
     if (typeof parsed?.access_token !== 'string' || !parsed.access_token) {
       throw new Error('CloudForge token response did not include an access_token.');
     }
@@ -417,6 +413,7 @@ export function createCloudForgeClient({
       allowLoopbackHttp,
       allowPrivateNetwork,
       blockedOrigins,
+      expectedOrigin: safeOrigin,
       label: 'CloudForge token_endpoint',
     });
     const body = new URLSearchParams({
@@ -444,7 +441,16 @@ export function createCloudForgeClient({
     if (!res.ok) {
       throw new Error(`CloudForge token refresh failed (HTTP ${res.status}).`);
     }
-    return JSON.parse(res.text);
+    let parsed;
+    try {
+      parsed = JSON.parse(res.text);
+    } catch {
+      throw new Error('CloudForge token refresh returned invalid JSON.');
+    }
+    if (typeof parsed?.access_token !== 'string' || !parsed.access_token) {
+      throw new Error('CloudForge token refresh response did not include an access_token.');
+    }
+    return parsed;
   }
 
   async function mcpRequest(method, params = {}, { signal = null } = {}) {
@@ -561,7 +567,7 @@ export function createCloudForgeClient({
     const remoteTools = Array.isArray(result?.tools) ? result.tools : [];
     const normalized = [];
     for (const tool of remoteTools) {
-      if (!tool || typeof tool.name !== 'string' || !VALID_REMOTE_TOOL_NAME.test(tool.name)) continue;
+      if (!tool || typeof tool.name !== 'string' || !CLOUDFORGE_REMOTE_NAME_PATTERN.test(tool.name)) continue;
       const risk = classifyCloudForgeToolRisk(tool.name);
       normalized.push({
         name: `${CLOUDFORGE_TOOL_PREFIX}${tool.name}`,
@@ -576,6 +582,7 @@ export function createCloudForgeClient({
       });
     }
     cachedTools = normalized;
+    cachedScopes = new Map(normalized.map(tool => [tool.name, catalogScopes(tool)]));
     cachedToolsAt = Date.now();
     return cachedTools;
   }
@@ -588,7 +595,7 @@ export function createCloudForgeClient({
       };
     }
     const remoteName = namespacedName.slice(CLOUDFORGE_TOOL_PREFIX.length);
-    if (!VALID_REMOTE_TOOL_NAME.test(remoteName)) {
+    if (!CLOUDFORGE_REMOTE_NAME_PATTERN.test(remoteName)) {
       return {
         isError: true,
         content: [{ type: 'text', text: 'Invalid CloudForge remote tool name.' }],
@@ -647,34 +654,53 @@ export function createCloudForgeClient({
     initialize,
     listTools,
     getCachedTools,
+    getScopesForTool(name) { return cachedScopes.get(name); },
+    getToolScopes() { return new Map(cachedScopes); },
     callTool,
     getStats,
   });
 }
 
+const READ_SCOPE = Object.freeze(['computer:read']);
+const WRITE_SCOPE = Object.freeze(['computer:read', 'computer:write']);
+const catalogScopes = tool => tool.annotations?.risk === 'write' ? WRITE_SCOPE : READ_SCOPE;
+
 export function createCloudForgeToolProvider(client) {
   let closed = false;
+  function scopesForTool(toolName) {
+    if (closed || typeof toolName !== 'string' || !toolName.startsWith(CLOUDFORGE_TOOL_PREFIX)) return;
+    if (client.getScopesForTool) return client.getScopesForTool(toolName);
+    const tool = client.getCachedTools().find(item => item.name === toolName);
+    if (tool) return catalogScopes(tool);
+  }
+  function getApprovalContext(toolName) {
+    const scopes = scopesForTool(toolName) || [];
+    const origin = client?.origin || '';
+    const policyDigest = crypto.createHash('sha256').update(JSON.stringify({
+      serverId: 'cloudforge',
+      origin,
+      tool: toolName,
+      scopes,
+    })).digest('hex');
+    return Object.freeze({
+      mode: 'mcp',
+      serverId: 'cloudforge',
+      origin,
+      tool: toolName,
+      policyDigest,
+    });
+  }
   return Object.freeze({
     id: 'cloudforge',
     executionBoundary: 'out-of-process',
+    getApprovalContext,
     ownsTool(toolName) {
-      if (closed || typeof toolName !== 'string' || !toolName.startsWith(CLOUDFORGE_TOOL_PREFIX)) return false;
-      const cached = client.getCachedTools();
-      if (!cached.length) return false;
-      return cached.some(tool => tool.name === toolName);
+      return Boolean(scopesForTool(toolName));
     },
+    getScopesForTool: scopesForTool,
     getToolScopes() {
-      const map = new Map();
-      if (closed) return map;
-      for (const tool of client.getCachedTools()) {
-        map.set(
-          tool.name,
-          tool.annotations?.risk === 'write'
-            ? ['computer:read', 'computer:write']
-            : ['computer:read'],
-        );
-      }
-      return map;
+      if (closed) return new Map();
+      return client.getToolScopes?.() ?? new Map(client.getCachedTools().map(tool => [tool.name, catalogScopes(tool)]));
     },
     checkToolEnabled(toolName) {
       if (closed) {

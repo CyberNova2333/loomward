@@ -12,9 +12,23 @@ import {
   classifyIpLiteral,
   isOriginBlocked,
   unsafeTargetUrlError,
+  OUTBOUND_TLS_OPTIONS,
 } from '@loomward/shared';
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024;
+
+function annotateTlsError(err) {
+  const code = String(err?.code || err?.cause?.code || '');
+  if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
+    try {
+      err.hint = 'Upstream HTTPS endpoint requires TLS 1.3 with X25519MLKEM768 key exchange and a valid certificate.';
+      if (typeof err.message === 'string' && !err.message.includes('X25519MLKEM768')) {
+        err.message = `${err.message} (TLS 1.3 / X25519MLKEM768 required)`;
+      }
+    } catch {}
+  }
+  return err;
+}
 export {
   assertSafeEndpointUrl,
   assertSafeIntegrationOrigin,
@@ -294,7 +308,7 @@ function sendPinnedNodeRequest(
           port: parsed.port,
           dnsLookup,
         }),
-        ...(isHttps ? { minVersion: 'TLSv1.2' } : {}),
+        ...(isHttps ? OUTBOUND_TLS_OPTIONS : {}),
         ...(isHttps && net.isIP(bareHost.split('%')[0]) === 0 ? { servername: bareHost } : {}),
       },
       res => {
@@ -327,7 +341,7 @@ function sendPinnedNodeRequest(
           chunks.push(chunk);
         });
         res.on('aborted', () => done(new Error('Upstream response stream aborted.')));
-        res.on('error', err => done(err));
+        res.on('error', err => done(annotateTlsError(err)));
         res.on('end', () => {
           if (!res.complete) {
             done(new Error('Upstream response stream ended prematurely.'));
@@ -350,7 +364,7 @@ function sendPinnedNodeRequest(
         });
       },
     );
-    req.on('error', err => done(err));
+    req.on('error', err => done(annotateTlsError(err)));
     if (payloadBuf !== null) req.write(payloadBuf);
     req.end();
   });

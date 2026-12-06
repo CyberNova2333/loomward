@@ -60,6 +60,10 @@ export function createMcpHubToolProvider({
       }
       return false;
     },
+    getApprovalContext(toolName) {
+      if (closed || !effectiveHub?.getApprovalContext) throw new Error('External MCP approval target is unavailable.');
+      return effectiveHub.getApprovalContext(toolName);
+    },
     getToolScopes() {
       if (!effectiveHub || closed) return new Map();
       const raw = effectiveHub.getConfiguredToolScopes();
@@ -151,7 +155,7 @@ export function apply(ctx, config = {}) {
             { label: '隔离边界', value: 'out-of-process', tone: 'ok' },
           ],
           notices: [
-            { tone: 'info', text: '第三方 MCP 服务器配置与启停仅允许在 Ring 2 Trust Origin 中修改。' },
+            { tone: 'info', text: '第三方 MCP 服务器配置与启停可在统一控制台「第三方 MCP」页修改。' },
           ],
         };
       },

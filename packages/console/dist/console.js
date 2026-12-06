@@ -279,7 +279,7 @@
   var state = {
     auth: null,
     snapshot: null,
-    draftAuth: { setupToken: "", password: "", passkeyLabel: "" },
+    draftAuth: { setupToken: "", password: "", passkeyLabel: "", backupPasskeyLabel: "", switchPassword: "", deletePasskeyConfirmId: "" },
     draftSecret: { unitId: "", key: "", value: "" },
     pluginSecretUnits: null,
     page: "overview",
@@ -692,7 +692,10 @@
         user: { ...opt.publicKey.user, id: b64urlToBytes(opt.publicKey.user.id) },
         excludeCredentials: (opt.publicKey.excludeCredentials || []).map((c) => ({ ...c, id: b64urlToBytes(c.id) }))
       };
-      const cred = await navigator.credentials.create({ publicKey: pubKey });
+      const cred = await navigator.credentials.create({ publicKey: pubKey }).catch((err) => {
+        if (err.name === "NotSupportedError") throw new Error("\u6B64\u6D4F\u89C8\u5668\u6216\u8BA4\u8BC1\u5668\u4E0D\u652F\u6301\u65B0\u901A\u884C\u5BC6\u94A5\u6240\u9700\u7684 ML-DSA-65\u3002\u8BF7\u6362\u7528\u652F\u6301\u8BE5\u7B97\u6CD5\u7684\u8BA4\u8BC1\u5668\u3002");
+        throw err;
+      });
       if (!cred) throw new Error("PassKey \u6CE8\u518C\u5DF2\u53D6\u6D88\u3002");
       await client.api("/api/auth/setup/passkey/verify", {
         method: "POST",
@@ -711,7 +714,7 @@
           }
         }
       });
-      state.draftAuth = { setupToken: "", password: "", passkeyLabel: "" };
+      state.draftAuth = { setupToken: "", password: "", passkeyLabel: "", backupPasskeyLabel: "", switchPassword: "", deletePasskeyConfirmId: "" };
       setNotice("PassKey \u6CE8\u518C\u5E76\u767B\u5F55\u6210\u529F\u3002");
       await refreshAuthState();
     });
@@ -1285,6 +1288,12 @@
           })
         ]));
       } else {
+        if (String(auth.hostPasskeyReason || "").endsWith("-mldsa65-unverified")) {
+          body.push(el("div", {
+            class: "lw-doc-callout is-info",
+            text: "\u68C0\u6D4B\u5230\u672C\u673A WebAuthn \u786C\u4EF6\uFF0C\u4F46\u5C1A\u672A\u9A8C\u8BC1\u65B0\u901A\u884C\u5BC6\u94A5\u6240\u9700\u7684 ML-DSA-65 \u7B97\u6CD5\u652F\u6301\uFF1B\u53EF\u5148\u8BBE\u7F6E\u5F3A\u5BC6\u7801\uFF08\u226514 \u4F4D scrypt\uFF09\uFF0C\u6216\u76F4\u63A5\u5C1D\u8BD5\u6CE8\u518C ML-DSA-65 PassKey\u3002"
+          }));
+        }
         body.push(makeField("\u8BBE\u7F6E\u5F3A\u5BC6\u7801\uFF08\u226514 \u4F4D\uFF09", pwInput));
         body.push(el("div", { class: "lw-row" }, [
           el("button", {
@@ -1297,7 +1306,7 @@
                 method: "POST",
                 body: { setupToken: state.draftAuth.setupToken.trim(), password: state.draftAuth.password }
               });
-              state.draftAuth = { setupToken: "", password: "", passkeyLabel: "" };
+              state.draftAuth = { setupToken: "", password: "", passkeyLabel: "", backupPasskeyLabel: "", switchPassword: "", deletePasskeyConfirmId: "" };
               await refreshAuthState();
             })
           }),
@@ -1411,7 +1420,7 @@
     const antileakCacheStatus = snap?.antileak?.status || state.fencingData?.cache?.status || null;
     const antileakMounted = snap?.antileak?.mounted;
     const cacheLabelMap = { fresh: "\u7F13\u5B58\u5C31\u7EEA", stale: "\u7F13\u5B58\u8FC7\u671F", corrupt: "\u7F13\u5B58\u635F\u574F", error: "\u7F13\u5B58\u5F02\u5E38", missing: "\u672A\u521D\u59CB\u5316" };
-    const antileakFlowValue = antileakCacheStatus ? `${antileakMounted === true ? "\u5DF2\u6302\u8F7D" : antileakMounted === false ? "\u672A\u6302\u8F7D" : "\u56F4\u680F"} \xB7 ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}` : "\u67E5\u770B\u7B56\u7565";
+    const antileakFlowValue = antileakCacheStatus ? `${antileakMounted === true ? "\u5DF2\u6302\u8F7D" : antileakMounted === false ? "\u672A\u6302\u8F7D" : "\u6302\u8F7D\u72B6\u6001\u672A\u4E0A\u62A5"} \xB7 ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}` : "\u67E5\u770B\u7B56\u7565";
     const standaloneWebui = kernel?.connected === false && (!Array.isArray(roots) || roots.length === 0) && (!Array.isArray(units) || units.length === 0);
     const topology = el("section", { class: "lw-board-panel lw-map-panel" }, [
       el("div", { class: "lw-board-heading" }, [
@@ -1471,7 +1480,8 @@
             fact("\u6587\u4EF6\u8BFB\u53D6", switchValue(cap?.fileRead)),
             fact("\u6587\u4EF6\u5199\u5165", switchValue(cap?.fileWrite)),
             fact(native ? "\u5DF2\u767B\u8BB0\u670D\u52A1\u542F\u505C" : "\u5BB9\u5668\u547D\u4EE4\u6267\u884C", switchValue(cap?.allowExec)),
-            fact("\u5DF2\u542F\u7528\u5DE5\u5177", cap?.effectiveTools?.filter((tool) => tool.enabled).length ?? unknown)
+            fact("\u5DF2\u542F\u7528\u672C\u673A\u548C MCP \u6CE8\u518C\u5DE5\u5177", cap?.effectiveTools?.filter((tool) => tool.enabled).length ?? unknown),
+            fact("\u5176\u4ED6\u6269\u5C55\u5DF2\u62A5\u544A\u7684\u53EF\u7528\u5DE5\u5177", kernel?.extensionTools?.map((item) => item.provider + " " + (item.count ?? unknown)).join("\u3001") || (kernel?.extensionTools ? "0" : unknown))
           ])
         ]),
         el("section", { class: "lw-board-panel" }, [
@@ -1821,7 +1831,7 @@
             el("div", { class: "lw-tool-chip-head" }, [
               el("div", { class: "lw-stack-2xs" }, [
                 el("strong", { text: native ? "\u539F\u751F\u5DE5\u5177\u4E0E\u7B2C\u4E09\u65B9 MCP \u5F00\u5173" : "\u5355\u5DE5\u5177\u72EC\u7ACB\u5F00\u5173\u77E9\u9635\uFF08\u5185\u7F6E\u6C99\u7BB1 + \u7B2C\u4E09\u65B9 MCP\uFF09" }),
-                el("span", { class: "lw-muted", text: "\u70B9\u51FB\u5DE6\u4FA7\u5DE5\u5177\u540D\u76F4\u8FBE API \u63A5\u53E3\u5DE5\u4F5C\u53F0\u67E5\u770B\u5951\u7EA6\uFF1B\u53F3\u4FA7\u62E8\u7247\u53EF\u9010\u9879\u5355\u72EC\u505C\u7528\u6216\u6062\u590D\u5355\u4E2A MCP \u5DE5\u5177\u3002" })
+                el("span", { class: "lw-muted", text: "\u53EF\u5728\u6B64\u5207\u6362\u5185\u7F6E\u5DE5\u5177\u4E0E MCP \u6CE8\u518C\u5DE5\u5177\u3002\u5176\u4ED6\u6269\u5C55\u5DE5\u5177\u7531\u5404\u81EA\u7684\u63D0\u4F9B\u7A0B\u5E8F\u7BA1\u7406\u3002" })
               ]),
               el("span", {
                 class: "lw-pill lw-pill-info",
@@ -1899,7 +1909,147 @@
             serviceBtn("\u91CD\u542F\u8FDE\u63A5\u5668", "restart", "refresh"),
             serviceBtn("\u505C\u6B62\u8FDE\u63A5\u5668", "stop", "stop", true)
           ])
-        ])
+        ]),
+        (() => {
+          const auth = state.auth || {};
+          const passkeys = Array.isArray(auth.passkeys) ? auth.passkeys : [];
+          const isPreview = Boolean(auth.previewMode || publicPreview);
+          const isPasskeyMode = auth.mode === "passkey" || auth.passkeyRequired || passkeys.length > 0;
+          const algLabels = { "-49": "ML-DSA-65", "-7": "ES256 (\u65E7)", "-35": "ES384 (\u65E7)", "-257": "RS256 (\u65E7)", "-8": "EdDSA (\u65E7)" };
+          const canSwitchToPassword = passkeys.length > 0 && !auth.hardwarePasskeyEnforced && !auth.hostPasskeySupported;
+          const backupLabelInput = el("input", {
+            type: "text",
+            class: "lw-input",
+            disabled: state.busy || isPreview,
+            value: state.draftAuth.backupPasskeyLabel,
+            placeholder: "PassKey \u5907\u6CE8\u540D\u79F0\uFF08\u5982 Backup ML-DSA-65\uFF09",
+            onInput: (e) => {
+              state.draftAuth.backupPasskeyLabel = e.target.value;
+            }
+          });
+          const switchPwInput = el("input", {
+            type: "password",
+            autocomplete: "new-password",
+            class: "lw-input",
+            disabled: state.busy || isPreview,
+            value: state.draftAuth.switchPassword,
+            placeholder: "\u65B0\u5F3A\u5BC6\u7801\uFF08\u226514 \u4F4D\uFF0C\u542B\u5927\u5C0F\u5199/\u6570\u5B57/\u7B26\u53F7\uFF09",
+            onInput: (e) => {
+              state.draftAuth.switchPassword = e.target.value;
+            }
+          });
+          const formatStamp = (raw) => {
+            if (!raw) return "\u672A\u77E5";
+            const d = new Date(raw);
+            return Number.isFinite(d.getTime()) ? d.toLocaleString("zh-CN", { hour12: false }) : String(raw);
+          };
+          return el("section", { class: "lw-section" }, [
+            el("div", { class: "lw-section-head" }, [
+              el("div", {}, [
+                el("h3", { text: "\u672C\u673A\u8BA4\u8BC1\u4E0E PassKey \u7BA1\u7406" }),
+                el("p", { text: "\u65B0\u6CE8\u518C\u901A\u884C\u5BC6\u94A5\u56FA\u5B9A\u4F7F\u7528 ML-DSA-65\uFF08COSE -49\uFF09\uFF1B\u5DF2\u767B\u8BB0\u7684\u65E7\u51ED\u636E\u4ECD\u53EF\u767B\u5F55\u5E76\u7528\u4E8E\u8F6E\u6362\u3002" })
+              ]),
+              el("span", { class: `lw-pill ${isPasskeyMode ? "lw-pill-ok" : "lw-pill-info"}`, text: `${isPasskeyMode ? "PassKey" : "\u5F3A\u5BC6\u7801"} \xB7 ${passkeys.length} \u679A` })
+            ]),
+            String(auth.hostPasskeyReason || "").endsWith("-mldsa65-unverified") ? el("div", {
+              class: "lw-doc-callout is-info",
+              text: "\u5F53\u524D\u5BBF\u4E3B\u68C0\u6D4B\u5230\u4F20\u7EDF WebAuthn \u786C\u4EF6\uFF0C\u4F46\u672A\u9A8C\u8BC1 ML-DSA-65 \u652F\u6301\uFF1B\u5DF2\u4FDD\u7559\u5F3A\u5BC6\u7801\u914D\u7F6E\u6743\u9650\uFF0C\u4E5F\u53EF\u76F4\u63A5\u6CE8\u518C\u652F\u6301\u7684 ML-DSA-65 \u901A\u884C\u5BC6\u94A5\u3002"
+            }) : null,
+            passkeys.length > 0 ? el("div", { class: "lw-stack-xs" }, passkeys.map((pk) => {
+              const algLabel = algLabels[String(pk.alg)] || `COSE ${pk.alg}`;
+              const confirming = state.draftAuth.deletePasskeyConfirmId === pk.id;
+              const deleteDisabled = state.busy || isPreview || passkeys.length <= 1;
+              return el("div", { class: "lw-hairline-row" }, [
+                el("div", { class: "lw-switch-main" }, [
+                  makeIcon("key"),
+                  el("div", { class: "lw-switch-copy" }, [
+                    el("div", { class: "lw-row" }, [
+                      el("span", { class: "lw-switch-label", text: pk.label || "PassKey" }),
+                      el("span", { class: `lw-pill ${pk.alg === -49 ? "lw-pill-ok" : "lw-pill-warn"}`, text: algLabel })
+                    ]),
+                    el("span", {
+                      class: "lw-switch-sub lw-mono",
+                      text: `ID ${pk.idShort || pk.id.slice(0, 12)} \xB7 \u521B\u5EFA ${formatStamp(pk.createdAt)}${pk.lastUsedAt ? ` \xB7 \u6700\u8FD1\u4F7F\u7528 ${formatStamp(pk.lastUsedAt)}` : ""}`
+                    })
+                  ])
+                ]),
+                confirming ? el("div", { class: "lw-row" }, [
+                  el("button", {
+                    type: "button",
+                    class: "lw-btn lw-btn-danger",
+                    disabled: deleteDisabled,
+                    text: "\u786E\u8BA4\u5220\u9664",
+                    onClick: () => runMutation(async () => {
+                      const res = await client.api("/api/auth/passkey/delete", {
+                        method: "POST",
+                        body: { credentialId: pk.id }
+                      });
+                      state.draftAuth.deletePasskeyConfirmId = "";
+                      if (res.authState) state.auth = res.authState;
+                      if (res.snapshot) state.snapshot = res.snapshot;
+                      setNotice(`\u5DF2\u5220\u9664 PassKey\u300C${pk.label || pk.idShort}\u300D\u3002`);
+                    })
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "lw-btn",
+                    disabled: state.busy,
+                    text: "\u53D6\u6D88",
+                    onClick: () => {
+                      state.draftAuth.deletePasskeyConfirmId = "";
+                      render();
+                    }
+                  })
+                ]) : el("button", {
+                  type: "button",
+                  class: "lw-btn lw-btn-danger",
+                  disabled: deleteDisabled,
+                  title: passkeys.length <= 1 ? "\u81F3\u5C11\u4FDD\u7559 1 \u679A PassKey\uFF0C\u8BF7\u5148\u6CE8\u518C\u65B0\u51ED\u636E\u518D\u5220\u9664\u65E7\u51ED\u636E" : `\u5220\u9664 ${pk.label || pk.idShort}`,
+                  text: "\u5220\u9664",
+                  onClick: () => {
+                    state.draftAuth.deletePasskeyConfirmId = pk.id;
+                    render();
+                  }
+                })
+              ]);
+            })) : el("p", { class: "lw-muted", text: "\u5F53\u524D\u5C1A\u672A\u767B\u8BB0\u4EFB\u4F55 PassKey \u51ED\u636E\u3002" }),
+            el("div", { class: "lw-form-grid" }, [
+              makeField("\u65B0\u589E / \u5907\u7528 PassKey \u540D\u79F0\uFF08ML-DSA-65\uFF09", backupLabelInput)
+            ]),
+            el("div", { class: "lw-row" }, [
+              el("button", {
+                type: "button",
+                class: "lw-btn lw-btn-trust",
+                disabled: state.busy || isPreview,
+                text: passkeys.length > 0 ? "\u6CE8\u518C\u5907\u7528 ML-DSA-65 PassKey" : "\u6CE8\u518C ML-DSA-65 PassKey",
+                onClick: () => handlePasskeyEnroll("", state.draftAuth.backupPasskeyLabel.trim() || "Backup PassKey")
+              })
+            ]),
+            canSwitchToPassword ? el("div", { class: "lw-stack-xs" }, [
+              makeField("\u5728\u975E\u786C\u4EF6\u5F3A\u5236\u5BBF\u4E3B\u4E0A\u5207\u6362\u56DE\u5F3A\u5BC6\u7801", switchPwInput),
+              el("div", { class: "lw-row" }, [
+                el("button", {
+                  type: "button",
+                  class: "lw-btn",
+                  disabled: state.busy || isPreview,
+                  text: "\u5220\u9664\u5168\u90E8 PassKey \u5E76\u5207\u56DE\u5F3A\u5BC6\u7801",
+                  onClick: () => runMutation(async () => {
+                    const res = await client.api("/api/auth/passkey/switch-password", {
+                      method: "POST",
+                      body: { password: state.draftAuth.switchPassword }
+                    });
+                    state.draftAuth.switchPassword = "";
+                    state.draftAuth.deletePasskeyConfirmId = "";
+                    if (res.authState) state.auth = res.authState;
+                    if (res.snapshot) state.snapshot = res.snapshot;
+                    startLiveStream();
+                    setNotice("\u5DF2\u5207\u6362\u4E3A\u5F3A\u5BC6\u7801\u8BA4\u8BC1\u5E76\u8F6E\u6362\u5F53\u524D\u4F1A\u8BDD\u4EE4\u724C\u3002");
+                  })
+                })
+              ])
+            ]) : null
+          ]);
+        })()
       ]),
       native ? renderNativeScope(state.snapshot.native) : el("aside", { class: "lw-doc-aside" }, [
         el("div", { class: "lw-section-head" }, [
@@ -2582,8 +2732,8 @@
       method: "POST",
       path: "/api/fencing/refresh",
       group: "Agent \u56F4\u680F",
-      title: "\u89E6\u53D1\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (refresh-private.py)",
-      summary: "\u663E\u5F0F\u7531\u7BA1\u7406\u5458\u70B9\u51FB\u89E6\u53D1 refresh-private.py\uFF0C\u66F4\u65B0 private-repos.json \u540E\u4EC5\u8FD4\u56DE\u72B6\u6001\u8BA1\u6570\u4E0E\u8017\u65F6\u3002",
+      title: "\u89E6\u53D1\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (Node X25519MLKEM768)",
+      summary: "\u663E\u5F0F\u7531\u7BA1\u7406\u5458\u70B9\u51FB\u89E6\u53D1\u7ECF\u56FA\u5B9A Node \u6808\uFF08TLS 1.3 + X25519MLKEM768\uFF09\u5237\u65B0 private-repos.json \u540E\u4EC5\u8FD4\u56DE\u72B6\u6001\u8BA1\u6570\u4E0E\u8017\u65F6\u3002",
       canTryGet: false,
       bodyExample: {},
       params: [],
@@ -3137,10 +3287,10 @@ ${sampleBodyStr}` : curlSnippet })
     return el("div", { class: "lw-stack-md" }, [
       makePageHeader("API \u5DE5\u4F5C\u53F0", "\u68C0\u7D22\u5DE5\u5177\u548C\u63A7\u5236\u53F0\u63A5\u53E3\uFF0C\u67E5\u770B\u53C2\u6570\u3001\u6743\u9650\u4E0E\u8C03\u8BD5\u7ED3\u679C\u3002"),
       makeStatStrip([
-        { icon: "code", label: "MCP \u5DE5\u5177\u603B\u8BA1", value: `${allTools.length} \u9879` },
+        { icon: "code", label: "\u672C\u673A\u548C MCP \u6CE8\u518C\u5DE5\u5177", value: `${allTools.length} \u9879` },
         { icon: "lock", label: native ? "\u5BBF\u4E3B\u539F\u751F\u5DE5\u5177" : "Docker \u6C99\u7BB1\u63A5\u53E3", value: `${sandboxCount} \u9879`, tone: "ok" },
         { icon: "plug", label: "\u8FDB\u7A0B\u5916 MCP \u5DE5\u5177", value: `${externalCount} \u9879`, tone: externalCount > 0 ? "warn" : "" },
-        { icon: "check", label: "\u5F53\u524D\u5F00\u542F\u53EF\u7528", value: `${enabledCount} \u9879`, tone: enabledCount > 0 ? "ok" : "err" }
+        { icon: "check", label: "\u76EE\u5F55\u5185\u5DF2\u542F\u7528", value: `${enabledCount} \u9879`, tone: enabledCount > 0 ? "ok" : "err" }
       ]),
       el("div", { class: "lw-apifox-modebar" }, [
         makeSegmentedChoice({
@@ -3608,10 +3758,10 @@ ${sampleBodyStr}` : curlSnippet })
               })
             }),
             makeIconButton({
-              text: state.auth?.previewMode ? "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58\uFF08\u9884\u89C8\u7981\u7528\uFF09" : "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (refresh-private.py)",
+              text: publicPreview || state.auth?.previewMode ? "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58\uFF08\u9884\u89C8\u7981\u7528\uFF09" : "\u5237\u65B0\u79C1\u6709\u4ED3\u7F13\u5B58 (Node X25519MLKEM768)",
               iconName: "refresh",
               className: "lw-btn",
-              disabled: state.busy || Boolean(state.auth?.previewMode),
+              disabled: state.busy || publicPreview || Boolean(state.auth?.previewMode),
               onClick: () => runMutation(async () => {
                 const res = await client.api("/api/fencing/refresh", { method: "POST", body: {} });
                 state.fencingRefreshResult = res.result;

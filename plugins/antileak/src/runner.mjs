@@ -326,7 +326,7 @@ export function createPolicyResolver({
 }
 
 export function createAntileakEngineRunner({
-  pythonPath = process.platform === 'win32' ? 'python' : 'python3',
+  pythonPath = process.env.LOOMWARD_PYTHON_BIN?.trim() || (process.platform === 'win32' ? 'python' : 'python3'),
   checkScriptPath = DEFAULT_CHECK_SCRIPT,
   policyPath = null,
   stateDir = null,

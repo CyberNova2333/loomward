@@ -36,7 +36,7 @@
     "anthropic/"
   ],
   "agent_signing_fingerprint": "SHA256:32dP45eSMmVSt/G/CGvcxl/P+MO3Nwj9xeTh/GSA2wc",
-  "signing_instructions": "规则6：提交必须用【你自己生成的】SSH Signing Key 签名。请执行：ssh-keygen -t ed25519 -N '' -C signing -f ~/.ssh/signing_ed25519 ；然后 git config --global gpg.format ssh && git config --global user.signingkey ~/.ssh/signing_ed25519.pub && git config --global commit.gpgsign true ；最后把 ~/.ssh/signing_ed25519.pub 的【完整内容】发给我，我手动添加到 GitHub 账号后再重试提交。",
+  "signing_instructions": "规则6：使用本人独立的 SSH 提交签名密钥。新建前用 ssh -Q key 确认包含 ssh-mldsa44-ed25519，并确认 CI 验签器和托管平台支持并可登记该类型。使用 ssh-keygen -t mldsa44-ed25519 -C signing -f ~/.ssh/signing_mldsa44，交互设置口令；只向维护者提供 .pub 公钥。获准登记后在目标仓库设置 git config --local gpg.format ssh、git config --local user.signingkey ~/.ssh/signing_mldsa44 和 git config --local commit.gpgsign true。能力不足请联系维护者；轮换时保留历史公钥供验签。",
   "agent_provider_emails": [
     "noreply@anthropic.com",
     "noreply@openai.com",

@@ -4,7 +4,7 @@
 # resolve-private.py — R1 补充：对"缓存里没有、但长得像仓库名(xxx-xxx)"的裸名做单名可见性查询。
 #   用法: resolve-private.py <name>...      name = 裸名(如 foo-bar) 或 owner/repo
 #   输出: 一行 JSON {name: {"status": private|public|absent|error, "owner": "..."}}；总是 exit 0，结果看 status。
-import http.client, ipaddress, json, os, re, secrets, socket, ssl, stat, subprocess, sys, time
+import http.client, ipaddress, json, os, re, secrets, socket, stat, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
 # 中文 Windows / GBK 区域设置下 Python 默认按本地编码读写标准流：统一走 UTF-8，
@@ -184,14 +184,39 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, 'HTTP redirects are disabled', headers, fp)
 
 
+_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_tls_module():
+    try:
+        import private_source_tls
+        return private_source_tls
+    except ModuleNotFoundError:
+        if _ENGINE_DIR not in sys.path:
+            sys.path.insert(0, _ENGINE_DIR)
+        import private_source_tls
+        return private_source_tls
+
+
+def _extract_tls_policy_error(exc):
+    tls_mod = _load_tls_module()
+    if isinstance(exc, tls_mod.TlsPolicyError):
+        return exc
+    reason = getattr(exc, 'reason', None)
+    if isinstance(reason, tls_mod.TlsPolicyError):
+        return reason
+    return None
+
+
 def _make_pinned_opener(pinned_ips, expected_host):
     ip_list = [pinned_ips] if isinstance(pinned_ips, str) else [str(ip) for ip in pinned_ips if ip]
     if not ip_list:
         raise ValueError('no validated IP addresses available')
-    ssl_ctx = ssl.create_default_context()
+    tls_mod = _load_tls_module()
 
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self):
+            ssl_ctx = tls_mod.private_source_context()
             last_err = None
             for ip_addr in ip_list:
                 raw_sock = None
@@ -228,10 +253,17 @@ def _make_pinned_opener(pinned_ips, expected_host):
     if https_proxy:
         proxy_url = str(https_proxy).strip()
         parsed_proxy = urllib.parse.urlsplit(proxy_url)
-        if parsed_proxy.scheme.lower() not in ('http', 'https') or not parsed_proxy.hostname:
+        # urllib establishes CONNECT before starting the target TLS handshake.
+        if parsed_proxy.scheme.lower() == 'https':
+            raise tls_mod.TlsPolicyError('Python private source downloads cannot negotiate TLS to an HTTPS proxy; use a direct connection or an explicitly trusted HTTP CONNECT proxy.')
+        if parsed_proxy.scheme.lower() != 'http' or not parsed_proxy.hostname:
             raise ValueError('unsupported HTTPS proxy URL scheme')
         opener.add_handler(urllib.request.ProxyHandler({'https': proxy_url}))
-        opener.add_handler(urllib.request.HTTPSHandler(context=ssl_ctx))
+        class _ProxyHTTPSHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(http.client.HTTPSConnection, req, context=tls_mod.private_source_context())
+
+        opener.add_handler(_ProxyHTTPSHandler())
     else:
         opener.add_handler(_PinnedHTTPSHandler())
     return opener
@@ -341,7 +373,11 @@ def api(owner, repo, tok):
                 time.sleep(0.5)
                 continue
             return 'error'
-        except Exception:
+        except Exception as exc:
+            tls_err = _extract_tls_policy_error(exc)
+            if tls_err is not None:
+                print('WARN: ' + str(tls_err), file=sys.stderr)
+                return 'error'
             if attempt == 0:
                 time.sleep(0.5)
                 continue
@@ -388,7 +424,11 @@ def cnb_api(group_path, repo, tok):
                 time.sleep(0.5)
                 continue
             return 'error'
-        except Exception:
+        except Exception as exc:
+            tls_err = _extract_tls_policy_error(exc)
+            if tls_err is not None:
+                print('WARN: ' + str(tls_err), file=sys.stderr)
+                return 'error'
             if attempt == 0:
                 time.sleep(0.5)
                 continue

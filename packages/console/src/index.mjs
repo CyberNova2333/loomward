@@ -30,14 +30,19 @@ export async function apply(ctx, config = {}) {
   });
 
   let instance = null;
-  if (config.enabled === true && config.stateDir) {
-    instance = await startUnifiedConsole({
-      ...config,
-      panelSlot,
-      controlChannel,
-    });
-  } else if (!config.controlChannel && defaultSocketPath) {
-    await controlChannel.startSocketServer(defaultSocketPath).catch(() => null);
+  try {
+    if (config.enabled === true && config.stateDir) {
+      instance = await startUnifiedConsole({
+        ...config,
+        panelSlot,
+        controlChannel,
+      });
+    } else if (!config.controlChannel && defaultSocketPath) {
+      await controlChannel.startSocketServer(defaultSocketPath);
+    }
+  } catch (error) {
+    if (!config.controlChannel) await controlChannel.close();
+    throw error;
   }
 
   ctx.effect(() => async () => {
@@ -47,7 +52,6 @@ export async function apply(ctx, config = {}) {
 
   ctx.provide('console:loopback', Object.freeze({
     status: instance ? 'listening' : 'standby',
-    legacyEntry: 'local/webui.mjs',
     url: instance?.url ?? null,
     port: instance?.port ?? null,
     controlChannel,

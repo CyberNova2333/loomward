@@ -75,7 +75,7 @@ try:
     SECRETS = [re.compile(p) for p in _raw_secrets if p]
     FINGER = norm_fp(POLICY.get('agent_signing_fingerprint', ''))
     BRANCH_PREFIXES = [p.casefold() for p in (POLICY.get('agent_branch_prefixes') or [])]
-    SIGN_HELP = POLICY.get('signing_instructions', '请生成独立的 ed25519 SSH Signing Key 并把公钥发给维护者。')
+    SIGN_HELP = POLICY.get('signing_instructions', '请先确认本地、CI 和托管平台能使用 ssh-mldsa44-ed25519 提交签名，再生成独立的带口令密钥并向维护者登记公钥。')
     PROVIDER_EMAILS = [e.casefold() for e in (POLICY.get('agent_provider_emails') or [])]
     CACHE = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or POLICY.get('private_cache', '')
     REFRESH = (
@@ -273,13 +273,14 @@ def private_check(text):
         if hits:
             return VIOLATION, ['[R4] 业务标识: ' + ' '.join(hits[:5])]
     priv = cache_private(d)
+    priv_rxs = [(p, re.compile(r'(?<![a-z0-9])' + re.escape(p) + r'(?![a-z0-9])')) for p in priv if p]
     for variant in variants:
         low = variant.casefold()
         for m in re.finditer(r'[\w.-]+/[\w.-]+', variant):
             if ck(m.group(0)) in priv:
                 return VIOLATION, ['[R1] 私有仓名: ' + m.group(0)]
-        for p in priv:
-            if p and p in low:
+        for p, rx in priv_rxs:
+            if rx.search(low):
                 return VIOLATION, ['[R1] 私有仓名: ' + p]
     if NET:
         return resolve_unknown(text, d, priv)

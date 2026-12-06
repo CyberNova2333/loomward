@@ -46,7 +46,7 @@ from core.locking import ledger_lock
 
 MAX_BODY_SIZE = 10 * 1024 * 1024  # 10MB 最大请求体限制防 DoS
 REQUEST_TIMEOUT = 10
-# LoomWard 托管模式：写接口要求单进程随机能力令牌；读取后立即从环境移除，不传给 git 等子进程。
+# LoomWard 托管模式：台账读取和写入均要求单进程随机能力令牌；读取后立即从环境移除，不传给 git 等子进程。
 SERVICE_TOKEN = os.environ.pop("LOOMWARD_DECISIONS_SERVICE_TOKEN", "") or ""
 
 
@@ -69,7 +69,10 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
 
 class DashboardServer:
-    def __init__(self, config: Config, web_dir: Optional[Path] = None, host: Optional[str] = None, port: Optional[int] = None):
+    def __init__(self, config: Config, web_dir: Optional[Path] = None, host: Optional[str] = None, port: Optional[int] = None, read_only: bool = False):
+        self.read_only = read_only
+        self.cached_summary = None
+        self.last_consistency = None
         self.host = config.host if host is None else host
         self.port = config.port if port is None else port
         if not is_loopback_host(self.host):
@@ -92,8 +95,9 @@ class DashboardServer:
     def _ensure_initial_data(self):
         """数据库为空时从 Markdown 导入；摘要导出不能用于恢复正文。"""
         try:
-            db_topics = self.db.get_all_topics()
-            if not db_topics:
+            with self.db.get_connection() as conn:
+                has_topics = conn.execute("SELECT 1 FROM topics LIMIT 1").fetchone()
+            if not has_topics:
                 # 优先从 Markdown 重建
                 if self.config.decisions_dir.exists() and list(self.config.decisions_dir.glob("*.md")):
                     self.recovery.rebuild_index_from_markdown()
@@ -101,7 +105,7 @@ class DashboardServer:
                     print("[WARN] 只有 metadata.json 摘要，未找到权威 Markdown；未导入议题，请恢复原始文档")
 
             # 若修订历史为空（如全新空项目），建立初始空基线快照供回滚/撤销首次创建 (R11)
-            if len(self.db.get_revisions(limit=1)) == 0:
+            if self.current_revision() == 0:
                 self.db.commit_revision(
                     action_type="INIT",
                     summary="项目初始基线快照",
@@ -109,6 +113,17 @@ class DashboardServer:
                 )
         except Exception as e:
             print(f"[WARN] 初始数据自检异常: {e}")
+
+    def current_revision(self):
+        with self.db.get_connection() as conn:
+            return conn.execute("SELECT COALESCE(MAX(rev_id), 0) FROM revisions").fetchone()[0]
+
+    def panel_summary(self):
+        revision = self.current_revision()
+        if self.cached_summary is None or self.cached_summary["revision"] != revision:
+            total, topics = self.db.get_panel_topics(self.config.active_topic_ids)
+            self.cached_summary = {"revision": revision, "total": total, "topics": topics}
+        return {**self.cached_summary, "last_consistency": self.last_consistency}
 
     def load_all_topics_meta(self) -> list:
         """从当前 SQLite 索引读取元数据；文件漂移由一致性检查处理。"""
@@ -336,7 +351,34 @@ def make_handler(server: DashboardServer):
             self.end_headers()
             self.wfile.write(text.encode("utf-8"))
 
+        def _valid_service_token(self):
+            provided = self.headers.get_all("X-LoomWard-Service-Token", [])
+            return len(provided) == 1 and hmac.compare_digest(provided[0].encode("utf-8"), SERVICE_TOKEN.encode("utf-8"))
+
+        def do_HEAD(self):
+            if SERVICE_TOKEN and not self._valid_service_token():
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(405)
+            self.send_header("Allow", "GET, POST, OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_GET(self):
+            if SERVICE_TOKEN and not self._valid_service_token():
+                if urllib.parse.urlsplit(self.path).path == "/api/status":
+                    res = {"status": "ok"}
+                    challenge = self.headers.get("X-LoomWard-Challenge", "")
+                    if 1 <= len(challenge) <= 128:
+                        res["token_proof"] = hmac.new(
+                            SERVICE_TOKEN.encode("utf-8"), f"status:{challenge}".encode("utf-8"), hashlib.sha256
+                        ).hexdigest()
+                    self._send_json(200, res)
+                else:
+                    self._send_json(401, {"error": "service_token_required"})
+                return
             # Reads must not observe a half-finished file/index mutation.
             with ledger_lock(server.config.database_path):
                 try:
@@ -361,7 +403,6 @@ def make_handler(server: DashboardServer):
 
             elif path == "/api/status":
                 head_hash = server.git.get_head_hash(short=True)
-                consistency = server.recovery.check_consistency()
                 res = {
                     "status": "ok",
                     "project_name": server.config.project_name,
@@ -369,17 +410,14 @@ def make_handler(server: DashboardServer):
                     "database_path": str(server.config.database_path.resolve()),
                     "git_commit": head_hash,
                     "topics_dir": str(server.config.decisions_dir.resolve()),
-                    "consistency": consistency,
+                    "consistency": server.last_consistency,
                     "server_time": datetime.datetime.now().isoformat()
                 }
-                challenge = self.headers.get("X-LoomWard-Challenge", "")
-                if SERVICE_TOKEN and isinstance(challenge, str) and 1 <= len(challenge) <= 128:
-                    res["token_proof"] = hmac.new(
-                        SERVICE_TOKEN.encode("utf-8"),
-                        f"status:{challenge}".encode("utf-8"),
-                        hashlib.sha256,
-                    ).hexdigest()
                 self._send_json(200, res)
+                return
+
+            elif path == "/api/summary":
+                self._send_json(200, server.panel_summary())
                 return
 
             elif path == "/api/topics":
@@ -470,6 +508,10 @@ def make_handler(server: DashboardServer):
 
             elif path == "/api/recovery/check":
                 report = server.recovery.check_consistency()
+                server.last_consistency = {
+                    "revision": server.current_revision(), "consistent": report["consistent"],
+                    "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                }
                 self._send_json(200, report)
                 return
 
@@ -482,11 +524,12 @@ def make_handler(server: DashboardServer):
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 self._send_json(403, {"error": "forbidden_origin", "message": "拒绝跨站写入"})
                 return
-            if SERVICE_TOKEN:
-                provided = self.headers.get("X-LoomWard-Service-Token", "") or ""
-                if not hmac.compare_digest(provided.encode("utf-8"), SERVICE_TOKEN.encode("utf-8")):
-                    self._send_json(401, {"error": "service_token_required", "message": "托管模式下写入须经 LoomWard 审批工具链"})
-                    return
+            if SERVICE_TOKEN and not self._valid_service_token():
+                self._send_json(401, {"error": "service_token_required"})
+                return
+            if server.read_only:
+                self._send_json(403, {"error": "read_only"})
+                return
             if self.headers.get_content_type() != "application/json":
                 self._send_json(415, {"error": "unsupported_media_type", "message": "写请求必须使用 application/json"})
                 return
@@ -541,6 +584,7 @@ def make_handler(server: DashboardServer):
                 return
 
             with ledger_lock(server.config.database_path):
+                server.cached_summary = None
                 self._dispatch_post(data)
 
         def _dispatch_post(self, data):
@@ -777,6 +821,7 @@ def make_handler(server: DashboardServer):
             # 6. 从 Markdown 重新全量重建索引 (P1-A Recovery)
             elif path == "/api/recovery/rebuild":
                 try:
+                    server.last_consistency = None
                     res = server.recovery.rebuild_index_from_markdown()
                     self._send_json(200 if res.get("status") == "success" else 409, res)
                 except Exception as e:
@@ -803,6 +848,7 @@ def main():
     parser.add_argument("--config", type=str, help="配置文件路径")
     parser.add_argument("--host", type=str, help="绑定主机地址 (默认 127.0.0.1)")
     parser.add_argument("--port", type=int, help="绑定服务端口 (默认 8765)")
+    parser.add_argument("--read-only", action="store_true", help="允许本机回环只读浏览，禁止看板写入")
     parser.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
     parser.add_argument("--check-consistency", action="store_true", help="检查 Markdown、SQLite 与 metadata.json 一致性后退出")
     parser.add_argument("--rebuild-index", action="store_true", help="以 Markdown 文件为事实源全量重建索引后退出")
@@ -834,7 +880,7 @@ def main():
     host = args.host or config.host
     port = config.port if args.port is None else args.port
 
-    server = DashboardServer(config, host=host, port=port)
+    server = DashboardServer(config, host=host, port=port, read_only=args.read_only)
     handler_class = make_handler(server)
 
     httpd = DashboardHTTPServer((host, port), handler_class)

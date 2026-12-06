@@ -40,7 +40,7 @@ test('mcp-hub with enableMcpHub: true only claims configured servers and never h
 
   await daemon.control.mountExtensionUnit({
     contract: decisionsContract,
-    load: async () => import(pathToFileURL(path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs')).href),
+    entryPath: path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs'),
     config: { spawnService: false, eagerStart: false },
     trust: { autoApproveTrusted: true, trustLevel: 'official', signed: true },
   });

@@ -168,7 +168,7 @@ function terminateChildProcess(proc) {
 
 export function createDecisionsServiceClient({
   baseUrl = null,
-  pythonPath = process.platform === 'win32' ? 'python' : 'python3',
+  pythonPath = process.env.LOOMWARD_PYTHON_BIN?.trim() || (process.platform === 'win32' ? 'python' : 'python3'),
   configPath = null,
   host = '127.0.0.1',
   port = 0,
@@ -182,7 +182,7 @@ export function createDecisionsServiceClient({
   let child = null;
   let starting = null;
   let closed = false;
-  // Per-process write capability: managed ledger writes must go through LoomWard's approval pipeline.
+  // Only the verified managed child receives the capability for ledger reads and writes.
   let activeToken = typeof serviceToken === 'string' && serviceToken ? serviceToken : null;
 
   async function ensureRunning({ signal } = {}) {
@@ -311,11 +311,10 @@ export function createDecisionsServiceClient({
 
   async function requestJson(pathname, opts = {}) {
     const url = await ensureRunning({ signal: opts.signal });
-    const method = String(opts.method || 'GET').toUpperCase();
     return httpJsonRequest(url, pathname, {
       timeoutMs: boundedTimeoutMs,
       ...opts,
-      token: method === 'POST' ? activeToken : null,
+      token: activeToken,
     });
   }
 
@@ -323,6 +322,17 @@ export function createDecisionsServiceClient({
     const res = await requestJson('/api/status', opts);
     if (res.status !== 200) throw new Error(`Decisions status HTTP ${res.status}`);
     return res.data;
+  }
+
+  async function getSummary(opts = {}) {
+    const res = await requestJson('/api/summary', opts);
+    if (res.status !== 200) throw new Error(`Decisions summary HTTP ${res.status}`);
+    return res.data;
+  }
+
+  async function getTopic(topicId, opts = {}) {
+    if (!isValidTopicId(topicId)) throw new Error('Invalid topic_id.');
+    return requestJson(`/api/topic/${encodeURIComponent(topicId)}`, opts);
   }
 
   async function listTopics(opts = {}) {
@@ -401,7 +411,9 @@ export function createDecisionsServiceClient({
   return Object.freeze({
     ensureRunning,
     getStatus,
+    getSummary,
     listTopics,
+    getTopic,
     exportContext,
     checkConsistency,
     recordDecision,

@@ -12,7 +12,7 @@ import {
 } from '../../../local/capabilities.mjs';
 import { mcpServersFilePath } from '../../../local/mcp-registry.mjs';
 import { detectHostPasskeySupport, readWebUiAuthSync } from '../../../local/webui-auth.mjs';
-import { collectStatusSnapshot, isLoopbackHost } from '../../../local/webui.mjs';
+import { collectStatusSnapshot, isLoopbackHost } from '../../../local/host-status.mjs';
 import { readTrustedJsonFile, validateStateDir } from './http-security.mjs';
 import { createConsoleSessionBroker } from './session-broker.mjs';
 import { createControlChannel } from './control-channel.mjs';
@@ -58,7 +58,7 @@ export async function startUnifiedConsole({
     err.status = 400;
     throw err;
   },
-  getKernelSummary = () => ({ roots: [], units: [], pendingTrustDecisions: [] }),
+  getKernelSummary = () => null,
   trustDecider = null,
   pluginSecretsAdmin = null,
   getPluginSecretsAdmin = null,
@@ -233,11 +233,10 @@ export async function startUnifiedConsole({
     }
   });
 
-  if (enableControlSocket && !controlChannel.getSocketPath()) {
-    await controlChannel.startSocketServer(controlSocketPath || path.join(resolvedState, 'control.sock')).catch(() => null);
-  }
-
   try {
+    if (enableControlSocket && !controlChannel.getSocketPath()) {
+      await controlChannel.startSocketServer(controlSocketPath || path.join(resolvedState, 'control.sock'));
+    }
     consoleServer = await createUnifiedConsoleServer({
       host,
       port: listenPort,

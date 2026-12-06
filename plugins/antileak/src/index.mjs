@@ -155,7 +155,7 @@ export function apply(ctx, config = {}) {
 
   const invokeSlot = ctx.get('tool:invoke@1');
   if (invokeSlot) {
-    // Register with order: 10 so offline R1-R7 anti-leak always executes BEFORE any external LLM moderation plugin.
+    // Register with order: 10 so offline R1-R7 anti-leak always executes BEFORE any external content inspection plugins.
     invokeSlot.hook('before', async input => {
       if (!config.inspectControlTools && getExemptTools().has(input.toolName)) {
         return input;

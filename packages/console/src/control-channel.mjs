@@ -3,6 +3,7 @@
 // Real-time kernel control & metadata-only event channel (in-process bus + optional 0600 POSIX Unix domain socket).
 import fs from 'node:fs';
 import net from 'node:net';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { sanitizeAuditMetadata } from '@loomward/shared';
@@ -18,7 +19,9 @@ export function createControlChannel({ socketPath = null } = {}) {
   let nextSeq = 0;
   let server = null;
   let boundSocketPath = null;
+  let socketIdentity = null;
   let closed = false;
+  let starting = false;
 
   function sanitizeEvent(raw, seq) {
     const type = typeof raw?.type === 'string' && /^[a-z0-9._:-]{1,64}$/i.test(raw.type)
@@ -89,13 +92,16 @@ export function createControlChannel({ socketPath = null } = {}) {
         throw new Error('Control socket directory must be owned by the current user.');
       }
     }
-    const existing = fs.lstatSync(resolved, { throwIfNoEntry: false });
-    if (existing) {
-      if (existing.isSymbolicLink() || !existing.isSocket()) {
-        throw new Error('Control socket path must not overwrite an existing non-socket file, directory, or symlink.');
-      }
-      fs.rmSync(resolved, { force: true });
+    const current = () => fs.lstatSync(resolved, { throwIfNoEntry: false });
+    const inUse = () => Object.assign(new Error('A control channel is already listening or starting for this state directory.'), { code: 'EADDRINUSE' });
+    if (server || closed || starting) throw inUse();
+    // Node unlinks its bind address on close. Publish a hard link so its cleanup
+    // never unlinks another process's public socket, even after pathname replacement.
+    const privateAddress = path.join(dir, '.' + randomBytes(5).toString('hex'));
+    if (Buffer.byteLength(privateAddress, 'utf8') > 100) {
+      return null;
     }
+    starting = true;
 
     const srv = net.createServer(sock => {
       if (socketClients.size >= MAX_SOCKET_CLIENTS) {
@@ -133,16 +139,82 @@ export function createControlChannel({ socketPath = null } = {}) {
       sock.on('error', cleanup);
     });
 
-    await new Promise((resolve, reject) => {
-      srv.once('error', reject);
-      srv.listen(resolved, () => {
-        srv.removeListener('error', reject);
-        resolve();
+    let recovery;
+    let linkedPublic = false;
+    try {
+      await new Promise((resolve, reject) => {
+        srv.once('error', reject);
+        srv.listen(privateAddress, () => {
+          srv.removeListener('error', reject);
+          resolve();
+        });
       });
-    });
-    fs.chmodSync(resolved, 0o600);
-    server = srv;
-    boundSocketPath = resolved;
+      fs.chmodSync(privateAddress, 0o600);
+      const identity = fs.lstatSync(privateAddress);
+      const existing = current();
+      if (existing) {
+        if (!existing.isSocket()) throw new Error('Control socket path must not overwrite an existing non-socket file, directory, or symlink.');
+        const stale = await new Promise(resolveProbe => {
+          const probe = net.createConnection(resolved);
+          probe.setTimeout(1000);
+          const finish = value => { probe.destroy(); resolveProbe(value); };
+          probe.once('connect', () => finish(false));
+          probe.once('timeout', () => finish(false));
+          probe.once('error', err => finish(err.code === 'ECONNREFUSED'));
+        });
+        if (!stale) throw inUse();
+        // Serialize reclaimers across processes. An OS-backed SQLite writer lock
+        // is released even if its holder exits between the inode check and unlink.
+        const { DatabaseSync } = await import('node:sqlite');
+        const mutex = resolved + '.recovery.sqlite';
+        try {
+          const fd = fs.openSync(
+            mutex,
+            fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0),
+            0o600,
+          );
+          try {
+            if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch (err) {
+          if (err?.code !== 'EEXIST') throw err;
+        }
+        const mutexStat = fs.lstatSync(mutex);
+        if (
+          !mutexStat.isFile()
+          || mutexStat.nlink !== 1
+          || mutexStat.uid !== dirStat.uid
+          || (process.platform !== 'win32' && (mutexStat.mode & 0o077) !== 0)
+        ) {
+          throw new Error('Unsafe control socket recovery lock.');
+        }
+        recovery = new DatabaseSync(mutex);
+        try { recovery.exec('BEGIN IMMEDIATE'); } catch { throw inUse(); }
+        const live = current();
+        if (live?.dev !== existing.dev || live?.ino !== existing.ino) throw inUse();
+        fs.unlinkSync(resolved);
+      }
+      if (closed) throw inUse();
+      fs.linkSync(privateAddress, resolved);
+      linkedPublic = true;
+      fs.unlinkSync(privateAddress);
+      server = srv;
+      boundSocketPath = resolved;
+      socketIdentity = identity;
+    } catch (error) {
+      if (linkedPublic) {
+        try { fs.unlinkSync(resolved); } catch {}
+      }
+      try { fs.unlinkSync(privateAddress); } catch {}
+      await new Promise(resolveClose => srv.close(resolveClose));
+      if (error.code === 'EEXIST') throw inUse();
+      throw error;
+    } finally {
+      starting = false;
+      recovery?.close();
+    }
     return resolved;
   }
 
@@ -152,15 +224,15 @@ export function createControlChannel({ socketPath = null } = {}) {
     listeners.clear();
     for (const sock of [...socketClients]) sock.destroy();
     socketClients.clear();
+    if (boundSocketPath) {
+      const live = fs.lstatSync(boundSocketPath, { throwIfNoEntry: false });
+      if (live && live.dev === socketIdentity.dev && live.ino === socketIdentity.ino) fs.unlinkSync(boundSocketPath);
+      boundSocketPath = null;
+    }
     if (server) {
       const srv = server;
       server = null;
       await new Promise(resolve => srv.close(resolve));
-    }
-    if (boundSocketPath) {
-      const p = boundSocketPath;
-      boundSocketPath = null;
-      fs.rmSync(p, { force: true });
     }
   }
 

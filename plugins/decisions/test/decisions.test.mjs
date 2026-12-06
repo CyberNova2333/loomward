@@ -97,6 +97,7 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
 
   let pluginCtx;
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract,
     load: async () => {
       const mod = await import(pathToFileURL(path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs')).href);
@@ -124,18 +125,26 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
   assert.ok(names.includes('mcp__decisions__export_context'));
   assert.ok(names.includes('mcp__decisions__check_consistency'));
   assert.ok(names.includes('mcp__decisions__record'));
+  assert.equal(daemon.getKernelSummary().extensionTools.find(entry => entry.provider === 'decisions').count,
+    names.filter(name => name.startsWith('mcp__decisions__')).length);
 
-  // Helper to invoke a tool with exact local approval flow.
+  const denied = await daemon.localIngress.dispatchRpc({
+    jsonrpc: '2.0', id: 'scope-check', method: 'tools/call', params: { name: 'mcp__decisions__record' },
+  }, { scope: ['computer:read'] });
+  assert.match(denied.error?.message, /scope/i);
+
+  // Helper to invoke a tool with the minimum grant and exact local approval flow.
   const callApproved = async (toolName, args, prefix) => {
+    const scope = toolName === 'mcp__decisions__record' ? ['computer:read', 'computer:write'] : ['computer:read'];
     const first = await daemon.localIngress.dispatchRpc(
       { jsonrpc: '2.0', id: `${prefix}-1`, method: 'tools/call', params: { name: toolName, arguments: args } },
-      { requestId: `${prefix}_1` },
+      { requestId: `${prefix}_1`, scope },
     );
     assert.equal(first.error?.data?.code, 'LOCAL_APPROVAL_REQUIRED');
     await approvePendingOnDisk(stateDir, first.error.data.approval_id);
     return daemon.localIngress.dispatchRpc(
       { jsonrpc: '2.0', id: `${prefix}-2`, method: 'tools/call', params: { name: toolName, arguments: args } },
-      { requestId: `${prefix}_2` },
+      { requestId: `${prefix}_2`, scope },
     );
   };
 
@@ -201,6 +210,17 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
   const serviceBaseUrl = serviceClient.getBaseUrl();
   assert.match(serviceBaseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
 
+  const readiness = await fetch(new URL('/api/status', serviceBaseUrl));
+  assert.deepEqual(await readiness.json(), { status: 'ok' });
+  for (const pathname of ['/api/config', '/api/topics', '/api/agent/context', '/api/git/log', '/api/recovery/check', '/api/summary']) {
+    const read = await fetch(new URL(pathname, serviceBaseUrl));
+    assert.equal(read.status, 401, pathname);
+    assert.deepEqual(await read.json(), { error: 'service_token_required' });
+  }
+  const summary = await serviceClient.getSummary();
+  assert.equal(summary.total, 1);
+  assert.equal(summary.last_consistency.revision, summary.revision);
+  assert.equal(summary.last_consistency.consistent, true);
   // 6. R4-H1: any other local process POSTing directly to the managed loopback ledger without the
   // per-process service token is rejected (writes cannot bypass LoomWard's exact local approval).
   const directStatus = await new Promise((resolve, reject) => {
@@ -232,17 +252,9 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
       assert.equal(checkAfterLink.result.structuredContent.consistent, false);
       assert.equal(JSON.stringify(checkAfterLink).includes('TOP_SECRET_SYMLINK_PAYLOAD'), false);
 
-      const topicGetRes = await new Promise((resolve, reject) => {
-        const target = new URL('/api/topic/symlink-leak', serviceBaseUrl);
-        const req = http.get(target, res => {
-          const chunks = [];
-          res.on('data', c => chunks.push(c));
-          res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
-        });
-        req.on('error', reject);
-      });
+      const topicGetRes = await serviceClient.getTopic('symlink-leak');
       assert.equal(topicGetRes.status, 400);
-      assert.equal(topicGetRes.text.includes('TOP_SECRET_SYMLINK_PAYLOAD'), false);
+      assert.equal(topicGetRes.rawText.includes('TOP_SECRET_SYMLINK_PAYLOAD'), false);
 
       const ctxAfterLink = await callApproved('mcp__decisions__export_context', { topic_id: 'symlink-leak' }, 'dec_symlink_ctx');
       assert.equal(JSON.stringify(ctxAfterLink).includes('TOP_SECRET_SYMLINK_PAYLOAD'), false);
@@ -305,13 +317,7 @@ test('Round 7 decisions hardening: blocks U+2028 frontmatter injection, null aut
   const consistency = await client.checkConsistency();
   assert.equal(consistency.consistent, true);
   // Also assert the topic retained workflow_state='discussing' and version=1 (not forged 999).
-  const topicDetail = await new Promise((resolve, reject) => {
-    http.get(new URL('/api/topic/adr-u2028', client.getBaseUrl()), res => {
-      const chunks = [];
-      res.on('data', c => chunks.push(c));
-      res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
-    }).on('error', reject);
-  });
+  const { data: topicDetail } = await client.getTopic('adr-u2028');
   assert.equal(topicDetail.workflow_state, 'discussing');
   assert.equal(topicDetail.version, 1);
 
@@ -658,7 +664,7 @@ test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id a
 
   await daemon.control.mountExtensionUnit({
     contract,
-    load: async () => import(pathToFileURL(path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs')).href),
+    entryPath: path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs'),
     config: {
       spawnService: true,
       eagerStart: true,
@@ -671,8 +677,7 @@ test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id a
   });
   const consoleSvc = daemon.control.getService('console:loopback');
   const panelWithWeb = await consoleSvc.panelCollector.collectById('decisions');
-  assert.equal(panelWithWeb.links.length, 1);
-  assert.match(panelWithWeb.links[0].href, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(panelWithWeb.links.length, 0, 'Managed ledgers require service identity even when UI assets exist.');
 
   // 2. Node isValidTopicId matches Python contracts.validate_portable_id across dots, length 128/129, and Windows reserved names.
   const validIds = ['adr-001', '_draft_1', 'A'.repeat(128), 'topic_2026-12-01'];
@@ -744,4 +749,113 @@ print('DECISIONS_WAVE_B_OK')
 `;
   const pyOut = execFileSync('python3', ['-c', pySuite], { encoding: 'utf8' });
   assert.match(pyOut, /DECISIONS_WAVE_B_OK/);
+});
+
+test('Decisions standalone read-only dashboard serves bounded, versioned panel summaries', async t => {
+  const { configPath } = await makeTempFixture(t);
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+import http.client, json, sys, threading
+from pathlib import Path
+from unittest.mock import patch
+from core.config import load_config
+from core.server import DashboardServer, DashboardHTTPServer, make_handler
+
+server = DashboardServer(load_config(Path(sys.argv[1])), read_only=True)
+httpd = DashboardHTTPServer(("127.0.0.1", 0), make_handler(server))
+thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+thread.start()
+
+def request(path, method="GET"):
+    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port)
+    try:
+        conn.request(method, path)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+try:
+    assert request("/api/topic/create", "POST")[0] == 403
+    insert = """INSERT INTO topics(id,title,section,object,function,lifecycle_status,
+                decision_status,impl_status,updated_at,content) VALUES (?,?,'','','','pending','','',?,?)"""
+    for first, end in [(0, 2), (2, 502)]:
+        with server.db.get_connection() as conn:
+            conn.executemany(insert, [(f"item-{i:04d}", "T"*300, f"{i:04d}", "body"*1024) for i in range(first, end)])
+            conn.execute("INSERT INTO revisions(action_type,summary,author,created_at,rev_hash,snapshot_json) VALUES ('UPDATE','fixture','test','today',?,'{}')", (str(end),))
+            conn.commit()
+        with patch.object(server.db, "get_all_topics", side_effect=AssertionError("full topic load")), \\
+             patch.object(server.recovery, "check_consistency", side_effect=AssertionError("unexpected full check")), \\
+             patch.object(server.db, "get_panel_topics", wraps=server.db.get_panel_topics) as reads:
+            for _ in range(2):
+                status, body = request("/api/summary")
+                summary = json.loads(body)
+                assert status == 200 and summary["total"] == end
+                assert len(summary["topics"]) == min(end, 10) and len(body) < 8192
+                assert summary["topics"][0]["id"] == f"item-{end-1:04d}"
+                assert set(summary["topics"][0]) == {"id", "title", "workflow_state", "version"}
+                assert summary["last_consistency"] is None
+            assert reads.call_count == 1
+    count, topics = server.db.get_panel_topics({"item-0001", "item-0002"})
+    assert count == 2 and [t["id"] for t in topics] == ["item-0002","item-0001"]
+finally:
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join()
+`;
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  execFileSync(python, ['-B', '-c', script, configPath], {
+    cwd: path.join(REPO_ROOT, 'plugins/decisions/service'), stdio: 'pipe', timeout: 15000,
+  });
+});
+
+test('decisions Python server guards HEAD requests and provider exposes getApprovalContext', async t => {
+  const { configPath } = await makeTempFixture(t);
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+import http.client, sys, threading
+from pathlib import Path
+from core.config import load_config
+from core.server import DashboardServer, DashboardHTTPServer, make_handler
+
+server = DashboardServer(load_config(Path(sys.argv[1])), read_only=True)
+httpd = DashboardHTTPServer(("127.0.0.1", 0), make_handler(server))
+thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+thread.start()
+
+def req_head(headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port)
+    try:
+        conn.request("HEAD", "/api/summary", headers=headers or {})
+        resp = conn.getresponse()
+        return resp.status, resp.getheader("Allow"), resp.read()
+    finally:
+        conn.close()
+
+try:
+    st1, _, b1 = req_head()
+    assert st1 == 401 and b1 == b"", (st1, b1)
+    st2, allow2, b2 = req_head({"X-LoomWard-Service-Token": "test-head-token-1234"})
+    assert st2 == 405 and "GET" in (allow2 or "") and b2 == b"", (st2, allow2, b2)
+finally:
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join()
+`;
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  execFileSync(python, ['-B', '-c', script, configPath], {
+    cwd: path.join(REPO_ROOT, 'plugins/decisions/service'),
+    env: { ...process.env, LOOMWARD_DECISIONS_SERVICE_TOKEN: 'test-head-token-1234' },
+    stdio: 'pipe',
+    timeout: 15000,
+  });
+
+  const client = createDecisionsServiceClient({ baseUrl: 'http://127.0.0.1:19999' });
+  const { createDecisionsToolProvider } = await import('../src/index.mjs');
+  const provider = createDecisionsToolProvider({ client });
+  const ctx = provider.getApprovalContext('mcp__decisions__record');
+  assert.equal(ctx.mode, 'mcp');
+  assert.equal(ctx.serverId, 'decisions');
+  assert.equal(ctx.tool, 'mcp__decisions__record');
+  assert.match(ctx.policyDigest, /^[a-f0-9]{64}$/);
 });

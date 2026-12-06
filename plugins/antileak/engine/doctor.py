@@ -162,8 +162,25 @@ def run_loomward_mode():
     except Exception as e:
         ok('策略文件可读', False, type(e).__name__)
 
-    for script_name in ('check.py', 'refresh-private.py', 'resolve-private.py'):
+    for script_name in ('check.py', 'refresh-private.py', 'resolve-private.py', 'private_source_tls.py'):
         ok('离线引擎脚本 %s 就绪' % script_name, _is_safe_reg_file(os.path.join(P, script_name)))
+    tls_ok = False
+    tls_why = '未知错误'
+    try:
+        if P not in sys.path:
+            sys.path.insert(0, P)
+        from private_source_tls import private_source_context
+        private_source_context()
+        tls_ok = True
+    except Exception as e:
+        tls_why = str(e)
+    warn(
+        '当前 Python/OpenSSL 支持 TLS 1.3 + X25519MLKEM768(LoomWard 已优先经固定 Node 栈执行 HTTPS 刷新)',
+        tls_ok,
+        ('LoomWard 已启用 Node X25519MLKEM768 刷新；若单独直跑 Python 脚本需高版本 OpenSSL: ' + tls_why)
+        if os.environ.get('LOOMWARD_ANTILEAK_NODE_REFRESH') == '1'
+        else tls_why,
+    )
 
     cache = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or pol.get('private_cache') or ''
     if cache and _is_safe_reg_file(cache, MAX_CACHE_BYTES):

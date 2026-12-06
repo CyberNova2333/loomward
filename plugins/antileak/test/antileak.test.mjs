@@ -117,6 +117,7 @@ test('antileak mounts out-of-process on Cordis kernel, blocks leaked arguments b
 
   let pluginCtx;
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract,
     load: async () => {
       const mod = await import(pathToFileURL(path.join(REPO_ROOT, 'plugins/antileak/src/index.mjs')).href);
@@ -839,7 +840,8 @@ test('Round 2 antileak network hardening: blocks Teredo/benchmark IPv6, falls ba
 
   const res = spawnSync('python3', [
     '-c',
-    `import importlib.util, io, socket, ssl, urllib.error, urllib.request
+    `import importlib.util, io, socket, ssl, urllib.error, urllib.request, sys
+sys.path.insert(0, ${JSON.stringify(path.dirname(refreshPy))})
 from unittest import mock
 
 for name, mod_path in [('ref2', ${JSON.stringify(refreshPy)}), ('res2', ${JSON.stringify(resolvePy)})]:
@@ -916,6 +918,7 @@ for name, mod_path in [('ref2', ${JSON.stringify(refreshPy)}), ('res2', ${JSON.s
         conn = pinned_handler.https_open(urllib.request.Request('https://api.cnb.cool/user/groups'))
         assert conn.sock == ('wrapped', '1.0.0.1', 'api.cnb.cool')
         assert len(created_socks) == 2
+        fake_ctx.set_groups.assert_called_once_with('X25519MLKEM768')
         assert created_socks[0].closed is True, 'First socket must be closed on TLS handshake failure'
         assert created_socks[1].closed is False
 
@@ -940,4 +943,58 @@ print('R2_ANTILEAK_NET_OK')
   });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.match(res.stdout, /R2_ANTILEAK_NET_OK/);
+});
+
+test('antileak propagates TlsPolicyError without retry, matches bare repo with ASCII boundaries, and fails closed on 10-page truncation', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { stateDir, cachePath } = await makeTempState(t);
+  const policyPath = path.join(stateDir, 'antileak', 'policy.json');
+  const basePolicy = JSON.parse(await fs.readFile(path.join(REPO_ROOT, 'plugins/antileak/engine/policy.json'), 'utf8'));
+  await fs.writeFile(policyPath, JSON.stringify({ ...basePolicy, private_cache: cachePath }, null, 2), { mode: 0o600 });
+  const nowSec = Math.floor(Date.now() / 1000);
+  await fs.writeFile(cachePath, JSON.stringify({
+    status: 'fresh',
+    generated_at: nowSec,
+    expires_at: nowSec + 3600,
+    sources: ['seed'],
+    private: ['api', 'myorg/api'],
+    patterns: [],
+  }), { mode: 0o600 });
+
+  const runner = createAntileakEngineRunner({ stateDir, cachePath, policyPath });
+  assert.equal((await runner.inspectText('Use capital letters safely')).decision, 'allow');
+  assert.equal((await runner.inspectText('call myapi helper')).decision, 'allow');
+  assert.equal((await runner.inspectText('see api docs')).decision, 'block');
+  assert.equal((await runner.inspectText('这是api仓库')).decision, 'block');
+
+  const refreshPy = path.join(REPO_ROOT, 'plugins/antileak/engine/refresh-private.py');
+  const tlsAndPagination = spawnSync('python3', [
+    '-c',
+    `import importlib.util, socket, ssl, sys
+from unittest import mock
+engine_dir = ${JSON.stringify(path.dirname(refreshPy))}
+sys.path.insert(0, engine_dir)
+import private_source_tls
+spec = importlib.util.spec_from_file_location('ref_tls', ${JSON.stringify(refreshPy)})
+ref = importlib.util.module_from_spec(spec); spec.loader.exec_module(ref)
+
+# 1. TlsPolicyError is non-retryable ('fatal') and executes api_once exactly once.
+calls = [0]
+def fail_tls(*a, **kw):
+    calls[0] += 1
+    raise private_source_tls.TlsPolicyError('Private source HTTPS requires TLS 1.3 and X25519MLKEM768; select with LOOMWARD_PYTHON_BIN.')
+with mock.patch.object(ref, '_safe_urlopen', side_effect=fail_tls), mock.patch('time.sleep', side_effect=AssertionError('must not sleep/retry fatal TLS')):
+    kind, msg = ref.api_retry('https://api.github.com/user', 'tok')
+assert kind == 'fatal' and 'X25519MLKEM768' in msg and 'LOOMWARD_PYTHON_BIN' in msg, (kind, msg)
+assert calls[0] == 1, calls
+
+# 2. Full 10 pages (1000 items) fails closed rather than silently dropping items beyond page 10.
+full_page = [{'name': f'r{i}', 'full_name': f'o/r{i}', 'private': True, 'fork': False} for i in range(100)]
+with mock.patch.object(ref, 'api_retry', return_value=('resolved', full_page)):
+    pkind, pmsg = ref.api_pages('user/repos?affiliation=owner', 'tok')
+assert pkind == 'fatal' and '1000' in pmsg, (pkind, pmsg)
+print('ANTILEAK_TLS_BOUNDARY_OK')`,
+  ], { encoding: 'utf8' });
+  assert.equal(tlsAndPagination.status, 0, tlsAndPagination.stdout + tlsAndPagination.stderr);
+  assert.match(tlsAndPagination.stdout, /ANTILEAK_TLS_BOUNDARY_OK/);
 });

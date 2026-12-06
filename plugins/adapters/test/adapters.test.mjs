@@ -95,6 +95,7 @@ test('CloudForge adapter supports RFC 9728/8414 OAuth 2.1 + PKCE discovery, meta
   const secretToken = 'cf-live-access-token-secret-xyz';
   let expectedChallenge = null;
   let lastToolCall = null;
+  let additionalTools = [];
 
   const mockForge = await listenServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -175,6 +176,7 @@ test('CloudForge adapter supports RFC 9728/8414 OAuth 2.1 + PKCE discovery, meta
             tools: [
               { name: 'list_repos', description: 'List CloudForge repositories', inputSchema: { type: 'object' } },
               { name: 'merge_pull_request', description: 'Merge pull request', inputSchema: { type: 'object' } },
+              ...additionalTools,
             ],
           },
         }));
@@ -269,6 +271,21 @@ test('CloudForge adapter supports RFC 9728/8414 OAuth 2.1 + PKCE discovery, meta
   assert.equal(res.isError, undefined);
   assert.equal(res.content[0].text, 'merged:loomward#7');
   assert.deepEqual(lastToolCall, { name: 'merge_pull_request', arguments: { repo: 'loomward', pr: 7 } });
+
+  additionalTools = Array.from({ length: 64 }, (_, i) => ({ name: `list_project_${i}`, inputSchema: { type: 'object' } }));
+  await cf.listTools({ refresh: true });
+  let indexReads = 0;
+  const indexed = adaptersPlugin.createCloudForgeToolProvider({ ...cf,
+    getScopesForTool(name) { indexReads++; return cf.getScopesForTool(name); },
+    getCachedTools() { assert.fail('An indexed lookup should not copy the directory'); },
+  });
+  const scopes = indexed.getToolScopes();
+  assert.equal(scopes.size, 66);
+  for (const name of scopes.keys()) assert(indexed.ownsTool(name));
+  assert.equal(indexReads, scopes.size);
+  additionalTools = [];
+  await cf.listTools({ refresh: true });
+  assert.equal(indexed.ownsTool('mcp__cloudforge__list_project_0'), false);
 });
 
 test('ModelBridge adapter enforces 12s timeout cap, sanitizes secrets, and degrades gracefully on timeout', async t => {
@@ -437,6 +454,7 @@ test('adapters plugin integrates with LoomWard daemon approval pipeline, unified
 
   let pluginCtx;
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: adaptersPlugin.contract,
     load: async () => {
       const mod = await import(pathToFileURL(path.join(REPO_ROOT, 'plugins/adapters/src/index.mjs')).href);
@@ -469,6 +487,8 @@ test('adapters plugin integrates with LoomWard daemon approval pipeline, unified
   // Verify tool discovery via daemon local ingress
   const listed = await daemon.localIngress.dispatchRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   assert.ok(listed.result.tools.some(item => item.name === 'mcp__cloudforge__merge_pull_request'));
+  assert.equal(daemon.getKernelSummary().extensionTools.find(entry => entry.provider === 'cloudforge').count,
+    listed.result.tools.filter(item => item.name.startsWith('mcp__cloudforge__')).length);
 
   // Calling write tool without approval returns LOCAL_APPROVAL_REQUIRED without touching CloudForge.
   const firstCall = await daemon.localIngress.dispatchRpc(
@@ -908,4 +928,32 @@ test('Round 2 adapter network hardening: strips %zone before net.isIP() and bloc
     allowPrivateNetwork: false,
     dnsLookup: async () => [{ address: '2001:4860:4860::8888%eth0', family: 6 }],
   });
+});
+
+test('CloudForge OAuth rejects mismatched tokenEndpoint origin and provider exposes getApprovalContext', async () => {
+  const { createCloudForgeToolProvider } = adaptersPlugin;
+  const cf = createCloudForgeClient({
+    origin: 'https://forge.example.test',
+    fetchImpl: async () => { throw new Error('must not call fetch on mismatched origin'); },
+  });
+  await assert.rejects(() => cf.exchangeCode({
+    tokenEndpoint: 'https://other.example.test/oauth/token',
+    clientId: 'c1',
+    code: 'k',
+    redirectUri: 'http://127.0.0.1:9999/cb',
+    codeVerifier: 'v',
+  }), /origin mismatch/i);
+  await assert.rejects(() => cf.refreshToken({
+    tokenEndpoint: 'https://other.example.test/oauth/token',
+    clientId: 'c1',
+    refreshToken: 'rt',
+  }), /origin mismatch/i);
+
+  const provider = createCloudForgeToolProvider(cf);
+  const ctx = provider.getApprovalContext('mcp__cloudforge__merge_pull_request');
+  assert.equal(ctx.mode, 'mcp');
+  assert.equal(ctx.serverId, 'cloudforge');
+  assert.equal(ctx.origin, 'https://forge.example.test');
+  assert.equal(ctx.tool, 'mcp__cloudforge__merge_pull_request');
+  assert.match(ctx.policyDigest, /^[a-f0-9]{64}$/);
 });

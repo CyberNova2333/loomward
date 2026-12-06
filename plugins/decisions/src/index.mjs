@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateConsolePanelDecl } from '@loomward/shared';
+import { officialToolScopes, validateConsolePanelDecl } from '@loomward/shared';
 import {
   VALID_TOPIC_ID_RE,
   createDecisionsServiceClient,
@@ -42,7 +43,7 @@ export const DECISIONS_TOOLS = Object.freeze([
   Object.freeze({
     name: 'mcp__decisions__export_context',
     description: '[Decisions Ledger] Export structured human-agent governance decisions and constraints context (read-only).',
-    scopes: Object.freeze(['computer:read']),
+    scopes: officialToolScopes('mcp__decisions__export_context'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -57,14 +58,14 @@ export const DECISIONS_TOOLS = Object.freeze([
   Object.freeze({
     name: 'mcp__decisions__check_consistency',
     description: '[Decisions Ledger] Verify SQLite index, Markdown files, and metadata.json consistency (read-only).',
-    scopes: Object.freeze(['computer:read']),
+    scopes: officialToolScopes('mcp__decisions__check_consistency'),
     inputSchema: { type: 'object', properties: {}, required: [] },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }),
   Object.freeze({
     name: 'mcp__decisions__record',
     description: '[Decisions Ledger] Create or update a decision topic with CAS expected_version optimistic locking and request_id idempotency (requires exact local human approval).',
-    scopes: Object.freeze(['computer:read', 'computer:write']),
+    scopes: officialToolScopes('mcp__decisions__record'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -98,9 +99,29 @@ export function createDecisionsAdapterDescriptor() {
 }
 
 export function createDecisionsToolProvider({ client } = {}) {
+  const target = client?.getBaseUrl?.() || 'managed-loopback';
+  function getApprovalContext(toolName) {
+    const toolDef = TOOL_MAP.get(toolName);
+    if (!toolDef) return null;
+    const scopes = [...(toolDef.scopes || [])];
+    const policyDigest = crypto.createHash('sha256').update(JSON.stringify({
+      serverId: 'decisions',
+      target,
+      tool: toolName,
+      scopes,
+    })).digest('hex');
+    return Object.freeze({
+      mode: 'mcp',
+      serverId: 'decisions',
+      target,
+      tool: toolName,
+      policyDigest,
+    });
+  }
   return Object.freeze({
     id: 'decisions',
     executionBoundary: 'out-of-process',
+    getApprovalContext,
     ownsTool(toolName) {
       return TOOL_MAP.has(toolName);
     },
@@ -217,24 +238,22 @@ export async function apply(ctx, config = {}) {
           };
         }
         try {
-          const [statusData, topicsData] = await Promise.all([
-            client.getStatus({ timeoutMs: 1500, signal: context?.signal }),
-            client.listTopics({ timeoutMs: 1500, signal: context?.signal }),
-          ]);
-          const topics = Array.isArray(topicsData?.topics)
-            ? topicsData.topics
-            : Array.isArray(topicsData) ? topicsData : [];
-          const consistent = statusData?.consistency?.consistent === true;
+          const summary = await client.getSummary({ timeoutMs: 1500, signal: context?.signal });
+          const checked = summary.last_consistency;
+          const current = checked?.revision === summary.revision;
+          const consistent = current && checked.consistent === true;
+          const checkLabel = !checked ? '尚未核查' : !current ? '台账已更新，待复核' : consistent ? '一致' : '发现差异';
+          const standalone = Boolean(config.baseUrl && !config.spawnService && !config.serviceToken && hasStandaloneDashboardHtml(config.webDir));
           return {
             status: consistent ? 'ok' : 'warn',
             summary: [
-              { label: '一致性', value: consistent ? '一致' : '待核查', tone: consistent ? 'ok' : 'warn' },
-              { label: '决策议题', value: String(topics.length), tone: 'info' },
+              { label: '上次一致性核查', value: checkLabel, tone: consistent ? 'ok' : 'warn' },
+              { label: '决策议题', value: String(summary.total), tone: 'info' },
               { label: '隔离模式', value: 'out-of-process', tone: 'ok' },
             ],
             table: {
               columns: ['议题 ID', '标题', '流程状态', '版本'],
-              rows: topics.slice(0, 10).map(item => [
+              rows: summary.topics.map(item => [
                 String(item.id || ''),
                 String(item.title || ''),
                 String(item.workflow_state || item.lifecycle_status || item.lifecycle_state || item.status || ''),
@@ -243,12 +262,12 @@ export async function apply(ctx, config = {}) {
             },
             notices: [{
               tone: 'info',
-              text: hasStandaloneDashboardHtml(config.webDir)
-                ? '托管模式下台账写入须经 LoomWard 本机审批工具链；独立看板页面仅供只读浏览。'
-                : '托管模式下台账写入须经 LoomWard 本机审批工具链；当前未打包独立前端页面，请在本面板或审批工具链中只读观测。',
+              text: standalone
+                ? '独立看板使用本机服务配置的访问权限。'
+                : '台账详情通过本机审批工具读取，可使用一致性检查工具核验当前版本。',
             }],
-            links: hasStandaloneDashboardHtml(config.webDir)
-              ? [{ label: '打开独立决策台账（只读）', href: url }]
+            links: standalone
+              ? [{ label: '打开独立决策台账', href: url }]
               : [],
           };
         } catch {

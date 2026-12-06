@@ -21,7 +21,7 @@ const root = document.getElementById('app');
 const state = {
   auth: null,
   snapshot: null,
-  draftAuth: { setupToken: '', password: '', passkeyLabel: '' },
+  draftAuth: { setupToken: '', password: '', passkeyLabel: '', backupPasskeyLabel: '', switchPassword: '', deletePasskeyConfirmId: '' },
   draftSecret: { unitId: '', key: '', value: '' },
   pluginSecretUnits: null,
   page: 'overview',
@@ -457,7 +457,10 @@ async function handlePasskeyEnroll(setupToken, label) {
       user: { ...opt.publicKey.user, id: b64urlToBytes(opt.publicKey.user.id) },
       excludeCredentials: (opt.publicKey.excludeCredentials || []).map(c => ({ ...c, id: b64urlToBytes(c.id) })),
     };
-    const cred = await navigator.credentials.create({ publicKey: pubKey });
+    const cred = await navigator.credentials.create({ publicKey: pubKey }).catch(err => {
+      if (err.name === 'NotSupportedError') throw new Error('此浏览器或认证器不支持新通行密钥所需的 ML-DSA-65。请换用支持该算法的认证器。');
+      throw err;
+    });
     if (!cred) throw new Error('PassKey 注册已取消。');
     await client.api('/api/auth/setup/passkey/verify', {
       method: 'POST',
@@ -476,7 +479,7 @@ async function handlePasskeyEnroll(setupToken, label) {
         },
       },
     });
-    state.draftAuth = { setupToken: '', password: '', passkeyLabel: '' };
+    state.draftAuth = { setupToken: '', password: '', passkeyLabel: '', backupPasskeyLabel: '', switchPassword: '', deletePasskeyConfirmId: '' };
     setNotice('PassKey 注册并登录成功。');
     await refreshAuthState();
   });
@@ -1044,6 +1047,12 @@ function renderAuthGate() {
         }),
       ]));
     } else {
+      if (String(auth.hostPasskeyReason || '').endsWith('-mldsa65-unverified')) {
+        body.push(el('div', {
+          class: 'lw-doc-callout is-info',
+          text: '检测到本机 WebAuthn 硬件，但尚未验证新通行密钥所需的 ML-DSA-65 算法支持；可先设置强密码（≥14 位 scrypt），或直接尝试注册 ML-DSA-65 PassKey。',
+        }));
+      }
       body.push(makeField('设置强密码（≥14 位）', pwInput));
       body.push(el('div', { class: 'lw-row' }, [
         el('button', {
@@ -1056,7 +1065,7 @@ function renderAuthGate() {
               method: 'POST',
               body: { setupToken: state.draftAuth.setupToken.trim(), password: state.draftAuth.password },
             });
-            state.draftAuth = { setupToken: '', password: '', passkeyLabel: '' };
+            state.draftAuth = { setupToken: '', password: '', passkeyLabel: '', backupPasskeyLabel: '', switchPassword: '', deletePasskeyConfirmId: '' };
             await refreshAuthState();
           }),
         }),
@@ -1179,7 +1188,7 @@ function renderOverviewPage() {
   const antileakMounted = snap?.antileak?.mounted;
   const cacheLabelMap = { fresh: '缓存就绪', stale: '缓存过期', corrupt: '缓存损坏', error: '缓存异常', missing: '未初始化' };
   const antileakFlowValue = antileakCacheStatus
-    ? `${antileakMounted === true ? '已挂载' : antileakMounted === false ? '未挂载' : '围栏'} · ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}`
+    ? `${antileakMounted === true ? '已挂载' : antileakMounted === false ? '未挂载' : '挂载状态未上报'} · ${cacheLabelMap[antileakCacheStatus] || antileakCacheStatus}`
     : '查看策略';
   const standaloneWebui = kernel?.connected === false && (!Array.isArray(roots) || roots.length === 0) && (!Array.isArray(units) || units.length === 0);
 
@@ -1237,7 +1246,8 @@ function renderOverviewPage() {
           fact('文件读取', switchValue(cap?.fileRead)),
           fact('文件写入', switchValue(cap?.fileWrite)),
           fact(native ? '已登记服务启停' : '容器命令执行', switchValue(cap?.allowExec)),
-          fact('已启用工具', cap?.effectiveTools?.filter(tool => tool.enabled).length ?? unknown),
+          fact('已启用本机和 MCP 注册工具', cap?.effectiveTools?.filter(tool => tool.enabled).length ?? unknown),
+          fact('其他扩展已报告的可用工具', kernel?.extensionTools?.map(item => item.provider + ' ' + (item.count ?? unknown)).join('、') || (kernel?.extensionTools ? '0' : unknown)),
         ]),
       ]),
       el('section', { class: 'lw-board-panel' }, [
@@ -1587,7 +1597,7 @@ function renderCapabilitiesPage() {
           el('div', { class: 'lw-tool-chip-head' }, [
             el('div', { class: 'lw-stack-2xs' }, [
               el('strong', { text: native ? '原生工具与第三方 MCP 开关' : '单工具独立开关矩阵（内置沙箱 + 第三方 MCP）' }),
-              el('span', { class: 'lw-muted', text: '点击左侧工具名直达 API 接口工作台查看契约；右侧拨片可逐项单独停用或恢复单个 MCP 工具。' }),
+              el('span', { class: 'lw-muted', text: '可在此切换内置工具与 MCP 注册工具。其他扩展工具由各自的提供程序管理。' }),
             ]),
             el('span', {
               class: 'lw-pill lw-pill-info',
@@ -1668,6 +1678,144 @@ function renderCapabilitiesPage() {
           serviceBtn('停止连接器', 'stop', 'stop', true),
         ]),
       ]),
+      (() => {
+        const auth = state.auth || {};
+        const passkeys = Array.isArray(auth.passkeys) ? auth.passkeys : [];
+        const isPreview = Boolean(auth.previewMode || publicPreview);
+        const isPasskeyMode = auth.mode === 'passkey' || auth.passkeyRequired || passkeys.length > 0;
+        const algLabels = { '-49': 'ML-DSA-65', '-7': 'ES256 (旧)', '-35': 'ES384 (旧)', '-257': 'RS256 (旧)', '-8': 'EdDSA (旧)' };
+        const canSwitchToPassword = passkeys.length > 0 && !auth.hardwarePasskeyEnforced && !auth.hostPasskeySupported;
+        const backupLabelInput = el('input', {
+          type: 'text',
+          class: 'lw-input',
+          disabled: state.busy || isPreview,
+          value: state.draftAuth.backupPasskeyLabel,
+          placeholder: 'PassKey 备注名称（如 Backup ML-DSA-65）',
+          onInput: e => { state.draftAuth.backupPasskeyLabel = e.target.value; },
+        });
+        const switchPwInput = el('input', {
+          type: 'password',
+          autocomplete: 'new-password',
+          class: 'lw-input',
+          disabled: state.busy || isPreview,
+          value: state.draftAuth.switchPassword,
+          placeholder: '新强密码（≥14 位，含大小写/数字/符号）',
+          onInput: e => { state.draftAuth.switchPassword = e.target.value; },
+        });
+        const formatStamp = raw => {
+          if (!raw) return '未知';
+          const d = new Date(raw);
+          return Number.isFinite(d.getTime()) ? d.toLocaleString('zh-CN', { hour12: false }) : String(raw);
+        };
+        return el('section', { class: 'lw-section' }, [
+          el('div', { class: 'lw-section-head' }, [
+            el('div', {}, [
+              el('h3', { text: '本机认证与 PassKey 管理' }),
+              el('p', { text: '新注册通行密钥固定使用 ML-DSA-65（COSE -49）；已登记的旧凭据仍可登录并用于轮换。' }),
+            ]),
+            el('span', { class: `lw-pill ${isPasskeyMode ? 'lw-pill-ok' : 'lw-pill-info'}`, text: `${isPasskeyMode ? 'PassKey' : '强密码'} · ${passkeys.length} 枚` }),
+          ]),
+          String(auth.hostPasskeyReason || '').endsWith('-mldsa65-unverified')
+            ? el('div', {
+                class: 'lw-doc-callout is-info',
+                text: '当前宿主检测到传统 WebAuthn 硬件，但未验证 ML-DSA-65 支持；已保留强密码配置权限，也可直接注册支持的 ML-DSA-65 通行密钥。',
+              })
+            : null,
+          passkeys.length > 0
+            ? el('div', { class: 'lw-stack-xs' }, passkeys.map(pk => {
+                const algLabel = algLabels[String(pk.alg)] || `COSE ${pk.alg}`;
+                const confirming = state.draftAuth.deletePasskeyConfirmId === pk.id;
+                const deleteDisabled = state.busy || isPreview || passkeys.length <= 1;
+                return el('div', { class: 'lw-hairline-row' }, [
+                  el('div', { class: 'lw-switch-main' }, [
+                    makeIcon('key'),
+                    el('div', { class: 'lw-switch-copy' }, [
+                      el('div', { class: 'lw-row' }, [
+                        el('span', { class: 'lw-switch-label', text: pk.label || 'PassKey' }),
+                        el('span', { class: `lw-pill ${pk.alg === -49 ? 'lw-pill-ok' : 'lw-pill-warn'}`, text: algLabel }),
+                      ]),
+                      el('span', {
+                        class: 'lw-switch-sub lw-mono',
+                        text: `ID ${pk.idShort || pk.id.slice(0, 12)} · 创建 ${formatStamp(pk.createdAt)}${pk.lastUsedAt ? ` · 最近使用 ${formatStamp(pk.lastUsedAt)}` : ''}`,
+                      }),
+                    ]),
+                  ]),
+                  confirming
+                    ? el('div', { class: 'lw-row' }, [
+                        el('button', {
+                          type: 'button',
+                          class: 'lw-btn lw-btn-danger',
+                          disabled: deleteDisabled,
+                          text: '确认删除',
+                          onClick: () => runMutation(async () => {
+                            const res = await client.api('/api/auth/passkey/delete', {
+                              method: 'POST',
+                              body: { credentialId: pk.id },
+                            });
+                            state.draftAuth.deletePasskeyConfirmId = '';
+                            if (res.authState) state.auth = res.authState;
+                            if (res.snapshot) state.snapshot = res.snapshot;
+                            setNotice(`已删除 PassKey「${pk.label || pk.idShort}」。`);
+                          }),
+                        }),
+                        el('button', {
+                          type: 'button',
+                          class: 'lw-btn',
+                          disabled: state.busy,
+                          text: '取消',
+                          onClick: () => { state.draftAuth.deletePasskeyConfirmId = ''; render(); },
+                        }),
+                      ])
+                    : el('button', {
+                        type: 'button',
+                        class: 'lw-btn lw-btn-danger',
+                        disabled: deleteDisabled,
+                        title: passkeys.length <= 1 ? '至少保留 1 枚 PassKey，请先注册新凭据再删除旧凭据' : `删除 ${pk.label || pk.idShort}`,
+                        text: '删除',
+                        onClick: () => { state.draftAuth.deletePasskeyConfirmId = pk.id; render(); },
+                      }),
+                ]);
+              }))
+            : el('p', { class: 'lw-muted', text: '当前尚未登记任何 PassKey 凭据。' }),
+          el('div', { class: 'lw-form-grid' }, [
+            makeField('新增 / 备用 PassKey 名称（ML-DSA-65）', backupLabelInput),
+          ]),
+          el('div', { class: 'lw-row' }, [
+            el('button', {
+              type: 'button',
+              class: 'lw-btn lw-btn-trust',
+              disabled: state.busy || isPreview,
+              text: passkeys.length > 0 ? '注册备用 ML-DSA-65 PassKey' : '注册 ML-DSA-65 PassKey',
+              onClick: () => handlePasskeyEnroll('', state.draftAuth.backupPasskeyLabel.trim() || 'Backup PassKey'),
+            }),
+          ]),
+          canSwitchToPassword
+            ? el('div', { class: 'lw-stack-xs' }, [
+                makeField('在非硬件强制宿主上切换回强密码', switchPwInput),
+                el('div', { class: 'lw-row' }, [
+                  el('button', {
+                    type: 'button',
+                    class: 'lw-btn',
+                    disabled: state.busy || isPreview,
+                    text: '删除全部 PassKey 并切回强密码',
+                    onClick: () => runMutation(async () => {
+                      const res = await client.api('/api/auth/passkey/switch-password', {
+                        method: 'POST',
+                        body: { password: state.draftAuth.switchPassword },
+                      });
+                      state.draftAuth.switchPassword = '';
+                      state.draftAuth.deletePasskeyConfirmId = '';
+                      if (res.authState) state.auth = res.authState;
+                      if (res.snapshot) state.snapshot = res.snapshot;
+                      startLiveStream();
+                      setNotice('已切换为强密码认证并轮换当前会话令牌。');
+                    }),
+                  }),
+                ]),
+              ])
+            : null,
+        ]);
+      })(),
     ]),
     native ? renderNativeScope(state.snapshot.native) : el('aside', { class: 'lw-doc-aside' }, [
       el('div', { class: 'lw-section-head' }, [
@@ -2374,8 +2522,8 @@ const CONSOLE_HTTP_CONTRACTS = [
     method: 'POST',
     path: '/api/fencing/refresh',
     group: 'Agent 围栏',
-    title: '触发刷新私有仓缓存 (refresh-private.py)',
-    summary: '显式由管理员点击触发 refresh-private.py，更新 private-repos.json 后仅返回状态计数与耗时。',
+    title: '触发刷新私有仓缓存 (Node X25519MLKEM768)',
+    summary: '显式由管理员点击触发经固定 Node 栈（TLS 1.3 + X25519MLKEM768）刷新 private-repos.json 后仅返回状态计数与耗时。',
     canTryGet: false,
     bodyExample: {},
     params: [],
@@ -2958,10 +3106,10 @@ function renderToolsPage() {
   return el('div', { class: 'lw-stack-md' }, [
     makePageHeader('API 工作台', '检索工具和控制台接口，查看参数、权限与调试结果。'),
     makeStatStrip([
-      { icon: 'code', label: 'MCP 工具总计', value: `${allTools.length} 项` },
+      { icon: 'code', label: '本机和 MCP 注册工具', value: `${allTools.length} 项` },
       { icon: 'lock', label: native ? '宿主原生工具' : 'Docker 沙箱接口', value: `${sandboxCount} 项`, tone: 'ok' },
       { icon: 'plug', label: '进程外 MCP 工具', value: `${externalCount} 项`, tone: externalCount > 0 ? 'warn' : '' },
-      { icon: 'check', label: '当前开启可用', value: `${enabledCount} 项`, tone: enabledCount > 0 ? 'ok' : 'err' },
+      { icon: 'check', label: '目录内已启用', value: `${enabledCount} 项`, tone: enabledCount > 0 ? 'ok' : 'err' },
     ]),
     el('div', { class: 'lw-apifox-modebar' }, [
       makeSegmentedChoice({
@@ -3398,10 +3546,10 @@ function renderFencingAntileakTab() {
             }),
           }),
           makeIconButton({
-            text: state.auth?.previewMode ? '刷新私有仓缓存（预览禁用）' : '刷新私有仓缓存 (refresh-private.py)',
+            text: publicPreview || state.auth?.previewMode ? '刷新私有仓缓存（预览禁用）' : '刷新私有仓缓存 (Node X25519MLKEM768)',
             iconName: 'refresh',
             className: 'lw-btn',
-            disabled: state.busy || Boolean(state.auth?.previewMode),
+            disabled: state.busy || publicPreview || Boolean(state.auth?.previewMode),
             onClick: () => runMutation(async () => {
               const res = await client.api('/api/fencing/refresh', { method: 'POST', body: {} });
               state.fencingRefreshResult = res.result;

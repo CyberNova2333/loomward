@@ -37,7 +37,7 @@ import {
   upsertMcpServersSync,
 } from '../../../local/mcp-registry.mjs';
 import { probeMcpServer } from '../../../local/mcp-client.mjs';
-import { verifyAuthenticationResponse, verifyRegistrationResponse, toBase64Url } from '../../../local/webauthn.mjs';
+import { PASSKEY_ALGORITHM, verifyAuthenticationResponse, verifyRegistrationResponse, toBase64Url } from '../../../local/webauthn.mjs';
 import {
   deletePasskeySync,
   enrollPasskeySync,
@@ -117,7 +117,7 @@ export async function createUnifiedConsoleServer({
   mcpProber,
   fencingRunners = null,
   serviceController,
-  getKernelSummary = () => ({ roots: [], units: [], pendingTrustDecisions: [] }),
+  getKernelSummary = () => null,
   getRecentChannelEvents = () => [],
   trustDecider = null,
   getPluginSecretsAdmin = () => null,
@@ -223,12 +223,13 @@ export async function createUnifiedConsoleServer({
   }
 
   function enrichSnapshot(snap, panels) {
-    const rawKernel = getKernelSummary() || {};
+    const rawKernel = getKernelSummary() ?? snap?.daemon?.kernel ?? {};
     const rootsList = Array.isArray(rawKernel.roots) ? rawKernel.roots : [];
     const unitsList = Array.isArray(rawKernel.units) ? rawKernel.units : [];
     const pendingTrustList = Array.isArray(rawKernel.pendingTrustDecisions) ? rawKernel.pendingTrustDecisions : [];
     const antileakUnit = unitsList.find(u => (u?.id || u) === 'antileak') || null;
-    const antileakMounted = Boolean(antileakUnit);
+    const connected = rawKernel.connected ?? (rootsList.length > 0 || unitsList.length > 0);
+    const antileakMounted = connected && Array.isArray(rawKernel.units) ? Boolean(antileakUnit) : null;
     let antileakCache;
     try {
       const wsRoots = loadCurrentWorkspaceRoots();
@@ -257,7 +258,7 @@ export async function createUnifiedConsoleServer({
       consoleOrigin: getConsoleOrigin(),
       antileak: {
         mounted: antileakMounted,
-        unitStatus: antileakUnit?.status || (antileakMounted ? 'mounted' : 'not-mounted'),
+        unitStatus: antileakMounted === null ? 'unknown' : antileakUnit?.status || (antileakMounted ? 'mounted' : 'not-mounted'),
         status: antileakCache.status,
         cache: antileakCache,
       },
@@ -265,7 +266,8 @@ export async function createUnifiedConsoleServer({
         roots: rootsList,
         units: unitsList,
         pendingTrustDecisions: pendingTrustList,
-        connected: Boolean(rawKernel.connected ?? (rootsList.length > 0 || unitsList.length > 0)),
+        connected,
+        extensionTools: connected && Array.isArray(rawKernel.extensionTools) ? rawKernel.extensionTools : null,
       },
       channelEvents: getRecentChannelEvents(),
       panels: Array.isArray(panels) ? panels : [],
@@ -624,7 +626,7 @@ export async function createUnifiedConsoleServer({
       if (authz.via === 'session' && !verifyAuthMutation(req, authz.session)) {
         return sendJson(res, 403, { error: 'Authenticated CSRF validation failed.' }), true;
       }
-      if (body.uvpa === true) {
+      if (body.uvpa === true && body.mldsa65 === true) {
         const wasRequired = Boolean(authRecord.requirePasskey);
         const updated = markPasskeyRequiredSync(stateDir, {
           workspaceRoots: roots,
@@ -642,6 +644,16 @@ export async function createUnifiedConsoleServer({
           }, { 'Set-Cookie': nextCsrf.setCookies }), true;
         }
         return sendJson(res, 200, { ok: true, authState: formatAuthStatePayload(updated, authz.session) }), true;
+      }
+      if (body.uvpa === true) {
+        return sendJson(res, 200, {
+          ok: true,
+          upgraded: false,
+          passkeyRequired: Boolean(authRecord.requirePasskey),
+          hardwarePasskeyEnforced: Boolean(authRecord.hardwarePasskeyEnforced),
+          reason: 'mldsa65-unverified',
+          authState: formatAuthStatePayload(authRecord, authz.session),
+        }), true;
       }
       return sendJson(res, 200, { ok: true, authState: formatAuthStatePayload(authRecord, authz.session) }), true;
     }
@@ -672,12 +684,7 @@ export async function createUnifiedConsoleServer({
             name: safeUserLabel(),
             displayName: 'LoomWard Owner',
           },
-          pubKeyCredParams: [
-            { type: 'public-key', alg: -7 },
-            { type: 'public-key', alg: -35 },
-            { type: 'public-key', alg: -257 },
-            { type: 'public-key', alg: -8 },
-          ],
+          pubKeyCredParams: [{ type: 'public-key', alg: PASSKEY_ALGORITHM }],
           timeout: 120000,
           attestation: 'none',
           authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
@@ -1153,7 +1160,8 @@ export async function createUnifiedConsoleServer({
 
       if (req.method === 'GET' && reqUrl.pathname === '/api/trust/units') {
         if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
-        return sendJson(res, 200, { ok: true, ...getKernelSummary() });
+        const observed = getKernelSummary() ?? getLastSnapshot()?.daemon?.kernel;
+        return sendJson(res, 200, { ok: true, connected: Boolean(observed), roots: [], units: [], pendingTrustDecisions: [], ...observed });
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/trust/decide') {
@@ -1337,7 +1345,13 @@ export async function createUnifiedConsoleServer({
         if (reviewing) {
           const { safeText } = await import('../../../local/approval-cli.mjs');
           const requestText = JSON.stringify(pending.request, null, 2).split('\n').map(safeText).join('\n');
-          return sendJson(res, 200, { id: pending.id, digest, requestText, executionMode: pending.request?.execution?.mode === 'native' ? 'native' : 'docker' });
+          const rawMode = pending.request?.execution?.mode;
+          return sendJson(res, 200, {
+            id: pending.id,
+            digest,
+            requestText,
+            executionMode: rawMode === 'native' || rawMode === 'mcp' ? rawMode : 'docker',
+          });
         }
         if (!timingSafeEqualText(digest, body.digest)) {
           return sendJson(res, 409, { error: 'Approval request changed during review; refresh and inspect again.' });
@@ -1434,7 +1448,11 @@ export async function createUnifiedConsoleServer({
         if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
         const admin = getPluginSecretsAdmin();
         if (!admin) return sendJson(res, 503, { error: 'Plugin secrets admin service is unavailable.' });
-        return sendJson(res, 200, { ok: true, units: admin.listUnitsMeta() });
+        return sendJson(res, 200, {
+          ok: true,
+          backend: admin.getBackendInfo?.()?.backend ?? null,
+          units: admin.listUnitsMeta(),
+        });
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/plugin-secrets/save') {

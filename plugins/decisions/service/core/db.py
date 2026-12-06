@@ -83,6 +83,8 @@ class DatabaseManager:
                 )
             """)
 
+            cursor.execute("CREATE INDEX IF NOT EXISTS topics_panel_recent ON topics(updated_at DESC, id ASC)")
+
             # 自动迁移检查：补齐现有库可能缺失的扩展列
             existing_cols = {row["name"] for row in cursor.execute("PRAGMA table_info(topics)").fetchall()}
             migrations = [
@@ -195,6 +197,21 @@ class DatabaseManager:
             cursor = conn.cursor()
             rows = cursor.execute("SELECT * FROM topics ORDER BY rowid ASC").fetchall()
             return [dict(r) for r in rows]
+
+    def get_panel_topics(self, active_ids):
+        # The panel never loads content, discussion history or revision snapshots.
+        where, params = "", ()
+        if active_ids is not None:
+            where = " WHERE id IN (SELECT value FROM json_each(?))"
+            params = (json.dumps(sorted(active_ids)),)
+        with self.get_connection() as conn:
+            count = conn.execute("SELECT count(*) FROM topics" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT substr(id,1,128) AS id, substr(title,1,160) AS title, "
+                "substr(coalesce(workflow_state,lifecycle_status),1,48) AS workflow_state, version "
+                "FROM topics" + where + " ORDER BY updated_at DESC, id ASC LIMIT 10", params
+            )
+            return count, [dict(row) for row in rows]
 
     def get_topic(self, topic_id: str) -> Optional[Dict[str, Any]]:
         """按 ID 查询单个议题"""

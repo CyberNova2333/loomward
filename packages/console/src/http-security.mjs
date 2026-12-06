@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertPrivateFile, assertPrivateState } from '../../../local/host-safety.mjs';
-import { isLoopbackHost } from '../../../local/webui.mjs';
+import { isLoopbackHost } from '../../../local/host-status.mjs';
 
 export { isLoopbackHost };
 

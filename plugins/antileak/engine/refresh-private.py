@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # This file is part of Claude Code Antileak Hooks and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 # refresh-private.py — 重建 private-repos.json：对**所有所有者**做一次私有仓并集。
-import base64, http.client, ipaddress, json, os, re, secrets, socket, ssl, stat, subprocess, sys, time
+import base64, http.client, ipaddress, json, os, re, secrets, socket, stat, subprocess, sys, time
 import urllib.error, urllib.parse, urllib.request
 
 # 中文 Windows / GBK 区域设置下 Python 默认按本地编码读写标准流：统一走 UTF-8，
@@ -187,14 +187,39 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, 'HTTP redirects are disabled', headers, fp)
 
 
+_ENGINE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_tls_module():
+    try:
+        import private_source_tls
+        return private_source_tls
+    except ModuleNotFoundError:
+        if _ENGINE_DIR not in sys.path:
+            sys.path.insert(0, _ENGINE_DIR)
+        import private_source_tls
+        return private_source_tls
+
+
+def _extract_tls_policy_error(exc):
+    tls_mod = _load_tls_module()
+    if isinstance(exc, tls_mod.TlsPolicyError):
+        return exc
+    reason = getattr(exc, 'reason', None)
+    if isinstance(reason, tls_mod.TlsPolicyError):
+        return reason
+    return None
+
+
 def _make_pinned_opener(pinned_ips, expected_host):
     ip_list = [pinned_ips] if isinstance(pinned_ips, str) else [str(ip) for ip in pinned_ips if ip]
     if not ip_list:
         raise ValueError('no validated IP addresses available')
-    ssl_ctx = ssl.create_default_context()
+    tls_mod = _load_tls_module()
 
     class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         def connect(self):
+            ssl_ctx = tls_mod.private_source_context()
             last_err = None
             for ip_addr in ip_list:
                 raw_sock = None
@@ -231,10 +256,17 @@ def _make_pinned_opener(pinned_ips, expected_host):
     if https_proxy:
         proxy_url = str(https_proxy).strip()
         parsed_proxy = urllib.parse.urlsplit(proxy_url)
-        if parsed_proxy.scheme.lower() not in ('http', 'https') or not parsed_proxy.hostname:
+        # urllib establishes CONNECT before starting the target TLS handshake.
+        if parsed_proxy.scheme.lower() == 'https':
+            raise tls_mod.TlsPolicyError('Python private source downloads cannot negotiate TLS to an HTTPS proxy; use a direct connection or an explicitly trusted HTTP CONNECT proxy.')
+        if parsed_proxy.scheme.lower() != 'http' or not parsed_proxy.hostname:
             raise ValueError('unsupported HTTPS proxy URL scheme')
         opener.add_handler(urllib.request.ProxyHandler({'https': proxy_url}))
-        opener.add_handler(urllib.request.HTTPSHandler(context=ssl_ctx))
+        class _ProxyHTTPSHandler(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(http.client.HTTPSConnection, req, context=tls_mod.private_source_context())
+
+        opener.add_handler(_ProxyHTTPSHandler())
     else:
         opener.add_handler(_PinnedHTTPSHandler())
     return opener
@@ -300,7 +332,10 @@ def api_once(url, tok):
                 return 'error', None                   # 限流不是"看不到"，是失败
             return 'skipped', None
         return 'error', None
-    except Exception:
+    except Exception as exc:
+        tls_err = _extract_tls_policy_error(exc)
+        if tls_err is not None:
+            return 'fatal', str(tls_err)
         return 'error', None
 
 
@@ -318,14 +353,16 @@ def api_pages(path, tok):
     out = []
     for page in range(1, 11):                          # ≤1000 仓/owner
         kind, r = api_retry('https://api.github.com/%s%sper_page=100&page=%d' % (path, '&' if '?' in path else '?', page), tok)
+        if kind == 'fatal':
+            return 'fatal', r
         if kind != 'resolved':
             return kind, out
         if not isinstance(r, list):
             return 'error', out
         out.extend(r)
         if len(r) < 100:
-            break
-    return 'resolved', out
+            return 'resolved', out
+    return 'fatal', 'GitHub private repository pagination exceeded 1000-item limit; narrow owner scope.'
 
 
 # ---------- gh CLI (best-effort) ----------
@@ -353,11 +390,11 @@ def gh_list(path):
         r = gh_json(['%s%sper_page=100&page=%d' % (path, '&' if '?' in path else '?', page),
                      '--jq', '[.[]|{name,full_name,private,fork}]'])
         if not isinstance(r, list):
-            return None if page == 1 else out
+            return None
         out.extend(r)
         if len(r) < 100:
-            break
-    return out
+            return out
+    return None
 
 
 def cnb_api_once(cnb_api_base, path, tok):
@@ -372,7 +409,10 @@ def cnb_api_once(cnb_api_base, path, tok):
         if e.code == 404:
             return 'skipped', None
         return 'error', None
-    except Exception:
+    except Exception as exc:
+        tls_err = _extract_tls_policy_error(exc)
+        if tls_err is not None:
+            return 'fatal', str(tls_err)
         return 'error', None
 
 
@@ -390,6 +430,8 @@ def cnb_pages(cnb_api_base, path, tok):
     out = []
     for page in range(1, 11):
         kind, r = cnb_api_retry(cnb_api_base, '%s%spage=%d&page_size=100' % (path, '&' if '?' in path else '?', page), tok)
+        if kind == 'fatal':
+            return 'fatal', r
         if kind != 'resolved':
             return kind, out
         items = r if isinstance(r, list) else (r.get('list') or r.get('items') or []) if isinstance(r, dict) else None
@@ -397,8 +439,8 @@ def cnb_pages(cnb_api_base, path, tok):
             return 'error', out
         out.extend(items)
         if len(items) < 100:
-            break
-    return 'resolved', out
+            return 'resolved', out
+    return 'fatal', 'CNB repository pagination exceeded 1000-item limit; narrow group scope.'
 
 
 def read_cnb_token(cnb_token_file):
@@ -551,12 +593,16 @@ def main():
     for idx, (envname, tok) in enumerate(all_tokens(), 1):
         seen_here = set()
         kind, u = api_retry('https://api.github.com/user', tok)
+        if kind == 'fatal':
+            fail('token #%d: %s' % (idx, u))
         if kind == 'error':
             fail('token #%d 调用 /user 失败(网络/限流/无效)' % idx)
         login = u.get('login') if kind == 'resolved' and isinstance(u, dict) else None
         if login:
             owners.add(login)
         kind, mine = api_pages('user/repos?affiliation=owner', tok)
+        if kind == 'fatal':
+            fail('token #%d: %s' % (idx, mine))
         if kind == 'error':
             fail('token #%d 枚举 user/repos 失败' % idx)
         if kind == 'resolved':
@@ -565,6 +611,8 @@ def main():
             if o in ('', '.', '..') or (login and o.casefold() == login.casefold()):
                 continue
             kind, r = api_pages('orgs/%s/repos?type=all' % _safe_seg(o), tok)
+            if kind == 'fatal':
+                fail('token #%d: %s' % (idx, r))
             if kind == 'error':
                 fail('token #%d 枚举 orgs 失败' % idx)
             if kind == 'resolved':
@@ -576,6 +624,8 @@ def main():
     cnb_tok = read_cnb_token(cnb_token_file)
     if cnb_tok:
         kind, groups = cnb_pages(cnb_api_base, '/user/groups', cnb_tok)
+        if kind == 'fatal':
+            fail(str(groups))
         if kind != 'resolved':
             fail('CNB 令牌已配置，但枚举 /user/groups 失败(网络/权限不足/令牌无效)')
         queue = [g.get('path') for g in (groups or []) if isinstance(g, dict) and g.get('path')]
@@ -592,12 +642,16 @@ def main():
                 if seg:
                     owners.add(seg)
             kind, subs = cnb_pages(cnb_api_base, '/user/groups/%s' % safe_gp, cnb_tok)
+            if kind == 'fatal':
+                fail(str(subs))
             if kind == 'error':
                 fail('CNB 枚举子组织失败')
             for s in subs or []:
                 if isinstance(s, dict) and s.get('path'):
                     queue.append(s['path'])
             kind, repos = cnb_pages(cnb_api_base, '/%s/-/repos' % safe_gp, cnb_tok)
+            if kind == 'fatal':
+                fail(str(repos))
             if kind == 'error':
                 fail('CNB 枚举仓库失败')
             if kind == 'resolved':

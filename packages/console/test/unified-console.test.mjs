@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -119,8 +120,8 @@ function encodeCbor(value) {
   throw new Error('Unsupported CBOR type');
 }
 
-function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+function createVirtualMlDsaPasskey({ origin, rpId = 'localhost' }) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-dsa-65');
   const jwk = publicKey.export({ format: 'jwk' });
   const credId = crypto.randomBytes(32);
   let signCount = 0;
@@ -128,9 +129,7 @@ function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
     register(challenge) {
       signCount += 1;
       const coseBytes = encodeCbor(new Map([
-        [1, 2], [3, -7], [-1, 1],
-        [-2, Buffer.from(jwk.x, 'base64url')],
-        [-3, Buffer.from(jwk.y, 'base64url')],
+        [1, 7], [3, -49], [-1, Buffer.from(jwk.pub, 'base64url')],
       ]));
       const rpHash = crypto.createHash('sha256').update(rpId).digest();
       const flags = Buffer.from([0x45]);
@@ -161,7 +160,7 @@ function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
       const authData = Buffer.concat([rpHash, flags, counter]);
       const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge, origin }), 'utf8');
       const clientHash = crypto.createHash('sha256').update(clientData).digest();
-      const sig = crypto.sign('sha256', Buffer.concat([authData, clientHash]), privateKey);
+      const sig = crypto.sign(null, Buffer.concat([authData, clientHash]), privateKey);
       return {
         id: toBase64Url(credId),
         type: 'public-key',
@@ -376,7 +375,7 @@ test('Unified Console enforces loopback security, tab isolation, logout revocati
   })).status, 401);
 });
 
-test('Unified Console enforces WebAuthn PassKey ES256 and exact two-step approval review/approve', async t => {
+test('Unified Console enforces WebAuthn PassKey ML-DSA-65 and exact two-step approval review/approve', async t => {
   const { stateDir, workspace } = await makeTempState(t);
 
   const consoleSrv = await startUnifiedConsole({
@@ -417,7 +416,7 @@ test('Unified Console enforces WebAuthn PassKey ES256 and exact two-step approva
   });
   assert.equal(optRes.status, 200);
   const optJson = optRes.json();
-  const key = createVirtualEs256Passkey({ origin: consoleLocalhost, rpId: 'localhost' });
+  const key = createVirtualMlDsaPasskey({ origin: consoleLocalhost, rpId: 'localhost' });
   const verifyRes = await httpCall(consoleLocalhost, '/api/auth/setup/passkey/verify', {
     method: 'POST',
     headers: {
@@ -534,6 +533,7 @@ test('Cordis kernel + Unified Console host an isolated external content inspecto
   t.after(() => daemon.stop());
 
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'external-inspector',
@@ -699,6 +699,76 @@ test('control-channel refuses to overwrite an existing regular file at socketPat
   assert.equal(await fs.readFile(sentinel, 'utf8'), 'do-not-delete');
 });
 
+test('duplicate consoles preserve the live control endpoint and close only their own socket', { skip: process.platform === 'win32' }, async t => {
+  const { stateDir } = await makeTempState(t);
+  const options = { stateDir, consolePort: 0, pollIntervalMs: 0 };
+  const first = await startUnifiedConsole(options);
+  t.after(() => first.close());
+  const endpoint = first.controlChannel.getSocketPath();
+  assert.ok(endpoint);
+  const inode = (await fs.stat(endpoint)).ino;
+  for (const port of [first.port, 0]) {
+    await assert.rejects(startUnifiedConsole({ ...options, consolePort: port }), { code: 'EADDRINUSE' });
+    assert.equal((await fs.stat(endpoint)).ino, inode);
+  }
+  const received = new Promise(resolve => first.controlChannel.subscribe(resolve));
+  const client = connectControlSocket(endpoint);
+  t.after(() => client.close());
+  await once(client.socket, 'connect');
+  client.publish({ type: 'connector.test' });
+  assert.equal((await received).type, 'connector.test');
+  client.close();
+
+  await fs.rename(endpoint, endpoint + '.retired');
+  await fs.writeFile(endpoint, 'replacement');
+  await first.close();
+  assert.equal(await fs.readFile(endpoint, 'utf8'), 'replacement');
+});
+
+test('concurrent control channels reclaim one stale socket exactly once', { skip: process.platform === 'win32' }, async t => {
+  const { stateDir } = await makeTempState(t);
+  const endpoint = path.join(stateDir, 'control.sock');
+  const retiredPath = path.join(stateDir, 'retired.sock');
+  const retired = net.createServer();
+  await new Promise(resolve => retired.listen(retiredPath, resolve));
+  await fs.link(retiredPath, endpoint);
+  await new Promise(resolve => retired.close(resolve));
+
+  const { createControlChannel } = await import('../src/control-channel.mjs');
+  const channels = [createControlChannel({ socketPath: endpoint }), createControlChannel({ socketPath: endpoint })];
+  t.after(() => Promise.all(channels.map(channel => channel.close())));
+  const attempts = await Promise.allSettled(channels.map(channel => channel.startSocketServer()));
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'EADDRINUSE');
+  const client = connectControlSocket(endpoint);
+  t.after(() => client.close());
+  await once(client.socket, 'connect');
+  client.close();
+});
+
+test('standalone console reports fencing from the current connector and rejects stale reports', async t => {
+  const { stateDir } = await makeTempState(t);
+  const { getProcessIdentity } = await import('../../../local/host-safety.mjs');
+  const identity = process.platform === 'win32' ? { pid: process.pid } : getProcessIdentity(process.pid);
+  const source = path.join(REPO_ROOT, 'local', 'connector.mjs');
+  await fs.writeFile(path.join(stateDir, 'connector-process.json'), JSON.stringify({ ...identity, source }), { mode: 0o600 });
+  const srv = await startUnifiedConsole({ stateDir, runtimeRoot: REPO_ROOT, consolePort: 0, previewAutoSession: true, enableControlSocket: false, pollIntervalMs: 0 });
+  t.after(() => srv.close());
+  const auth = await httpCall(srv.url, '/api/auth/state');
+  const headers = { cookie: mergeCookieHeader('', auth.headers['set-cookie']), 'x-loomward-tab-auth': auth.json().tabToken };
+  const statusFile = path.join(stateDir, 'connector-status.json');
+  for (const [pid, ageMs, units, expected] of [
+    [process.pid + 1, 0, ['antileak'], null], [process.pid, 180000, ['antileak'], null],
+    [process.pid, 0, [], false], [process.pid, 0, ['antileak'], true],
+  ]) {
+    const kernel = { connected: true, roots: [], units, extensionTools: [{ provider: 'decisions', count: 3 }] };
+    await fs.writeFile(statusFile, JSON.stringify({ pid, updatedAt: new Date(Date.now() - ageMs).toISOString(), kernel }), { mode: 0o600 });
+    const status = (await httpCall(srv.url, '/api/status', { headers })).json();
+    assert.equal(status.antileak.mounted, expected);
+    assert.deepEqual(status.kernel.extensionTools, expected === null ? null : kernel.extensionTools);
+  }
+});
+
 test('built console assets enforce allowlist, safe URL filtering, and zero legacy handoff tickets in bundle', async () => {
   const { loadBuiltAsset } = await import('../src/html.mjs');
   const { isSafeNavigationUrl } = await import('../web/shared/client.mjs');
@@ -787,7 +857,7 @@ test('unified console hardening: tab settings preserves snapshot race, cleans up
     body: JSON.stringify({ setupToken: ticket.setupToken }),
   });
   const optJson = optRes.json();
-  const key = createVirtualEs256Passkey({ origin: consoleLocalhost, rpId: 'localhost' });
+  const key = createVirtualMlDsaPasskey({ origin: consoleLocalhost, rpId: 'localhost' });
   const verifyRes = await httpCall(consoleLocalhost, '/api/auth/setup/passkey/verify', {
     method: 'POST',
     headers: { host: `localhost:${consoleSrv.port}`, origin: consoleLocalhost, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
@@ -1526,7 +1596,8 @@ test('Preview mode blocks credential setup without ticket, isolates MCP/refresh/
   });
   assert.equal(tabAStatus.status, 200);
   assert.equal(tabAStatus.json().antileak?.status, 'fresh');
-  assert.equal(tabAStatus.json().antileak?.mounted, false);
+  assert.equal(tabAStatus.json().antileak?.mounted, null);
+  assert.equal(tabAStatus.json().antileak?.unitStatus, 'unknown');
 
   const previewMutHeaders = {
     origin: previewSrv.url,
@@ -2053,4 +2124,80 @@ test('Round 2 Console hardening: requirePrivateState=false across auth/MCP route
   assert.equal(mainSrc.includes('scheduleDeferredBackgroundRender'), true);
   assert.equal(mainSrc.includes('if (!data?.config)'), true);
   assert.equal(mainSrc.includes('queueMicrotask'), false);
+});
+
+test('approvals review preserves mcp executionMode and recovery sqlite lock enforces 0600 permissions', async t => {
+  const { stateDir } = await makeTempState(t);
+  const { createControlChannel } = await import('../src/index.mjs');
+  const { LocalApprovals } = await import('../../../local/approvals.mjs');
+  if (process.platform !== 'win32') {
+    const { spawn } = await import('node:child_process');
+    const sockPath = path.join(stateDir, 'ctrl.sock');
+    const holder = spawn(process.execPath, [
+      '-e',
+      "import('node:net').then(m => { const s = m.default.createServer(); s.listen(process.argv[1], () => { console.log('BOUND'); setTimeout(() => {}, 5000); }); });",
+      sockPath,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    await new Promise((resolve, reject) => {
+      let buf = '';
+      holder.stdout.on('data', d => {
+        buf += d.toString();
+        if (buf.includes('BOUND')) resolve();
+      });
+      holder.once('error', reject);
+      holder.once('exit', code => reject(new Error(`holder exited prematurely: ${code}`)));
+    });
+    holder.kill('SIGKILL');
+    await once(holder, 'exit');
+    const ch2 = createControlChannel({ socketPath: sockPath });
+    t.after(() => ch2.close());
+    await ch2.startSocketServer();
+    const lockStat = await fs.lstat(`${sockPath}.recovery.sqlite`);
+    assert.equal(lockStat.mode & 0o077, 0);
+  }
+
+  const approvals = new LocalApprovals(stateDir, 'https://bridge.example.test');
+  const pendingRes = await approvals.authorize(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'mcp__cloudforge__merge_pr', arguments: { pr: 1 } } },
+    { userId: 'owner', clientId: 'c1', scope: ['computer:read', 'computer:write', 'computer:execute'] },
+    { execution: { mode: 'mcp', serverId: 'cloudforge', policyDigest: 'a'.repeat(64) } },
+  );
+  assert.equal(pendingRes.approved, false);
+
+  const ticket = issueSetupTicketSync(stateDir);
+  const srv = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: REPO_ROOT,
+    host: '127.0.0.1',
+    consolePort: 0,
+    pollIntervalMs: 0,
+    enableControlSocket: false,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+  t.after(() => srv.close());
+
+  const home = await httpCall(srv.url, '/');
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
+  let cookie = mergeCookieHeader('', home.headers['set-cookie']);
+  const setup = await httpCall(srv.url, '/api/auth/setup/password', {
+    method: 'POST',
+    headers: { origin: srv.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    body: JSON.stringify({ setupToken: ticket.setupToken, password: 'Kx9!mP4#vR2@qL8$zW' }),
+  });
+  assert.equal(setup.status, 200);
+  const authHeaders = {
+    origin: srv.url,
+    cookie: mergeCookieHeader(cookie, setup.headers['set-cookie']),
+    'x-loomward-csrf': setup.json().csrfToken,
+    'x-loomward-tab-auth': setup.json().tabToken,
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+  const rev = await httpCall(srv.url, '/api/approvals/review', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ id: pendingRes.id }),
+  });
+  assert.equal(rev.status, 200);
+  assert.equal(rev.json().executionMode, 'mcp');
 });
