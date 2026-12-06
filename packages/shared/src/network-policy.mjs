@@ -2,6 +2,13 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 // Pure zero-Node SSRF IPv4/IPv6 classifier and integration URL validator shared across plugins without cross-plugin imports.
 
+export const OUTBOUND_TLS_OPTIONS = Object.freeze({
+  minVersion: 'TLSv1.3',
+  maxVersion: 'TLSv1.3',
+  ecdhCurve: 'X25519MLKEM768',
+  rejectUnauthorized: true,
+});
+
 export const RESERVED_FIRST_PARTY_SERVERS = Object.freeze(new Set(['decisions', 'cloudforge']));
 
 function parseIpv4Octets(bare) {

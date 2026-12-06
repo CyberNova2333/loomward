@@ -1,0 +1,258 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "id": "shared",
+      "layer": "core",
+      "kind": "library",
+      "packageName": "@loomward/shared",
+      "packageDir": "packages/shared",
+      "mandatory": true,
+      "executionBoundary": "in-process-root",
+      "dependsOn": [],
+      "runtimePaths": [
+        "packages/shared"
+      ],
+      "description": "Zero-host contracts, protocol limits, builtin tool scopes, components manifest validator, and slot primitives."
+    },
+    {
+      "id": "kernel",
+      "layer": "core",
+      "kind": "library",
+      "packageName": "@loomward/kernel",
+      "packageDir": "packages/kernel",
+      "mandatory": true,
+      "executionBoundary": "in-process-root",
+      "dependsOn": [
+        "shared"
+      ],
+      "runtimePaths": [
+        "packages/kernel"
+      ],
+      "description": "Cordis 4 microkernel, KernelGuard AOP proxy, PolicyTree guard, RPM builder/verifier, and out-of-process unit host."
+    },
+    {
+      "id": "host",
+      "layer": "core",
+      "kind": "root-plugin",
+      "packageName": "@loomward/host",
+      "packageDir": "packages/host",
+      "mandatory": true,
+      "executionBoundary": "in-process-root",
+      "contractPath": "packages/host/src/contract.mjs",
+      "entryPath": "packages/host/src/index.mjs",
+      "dependsOn": [
+        "shared",
+        "kernel"
+      ],
+      "runtimePaths": [
+        "packages/host",
+        "local",
+        "scripts/host-cli.mjs",
+        "scripts/generate-rpm.mjs",
+        "scripts/launch-active.mjs"
+      ],
+      "description": "Agent Runtime Guardrails core: local MCP ingress, capability/policy gates, exact local approval, anti-replay ledger, vault, and plugin secrets."
+    },
+    {
+      "id": "sandbox",
+      "layer": "provider",
+      "kind": "root-plugin",
+      "packageName": "@loomward/sandbox",
+      "packageDir": "packages/sandbox",
+      "mandatory": false,
+      "executionBoundary": "in-process-root",
+      "contractPath": "packages/sandbox/src/contract.mjs",
+      "entryPath": "packages/sandbox/src/index.mjs",
+      "dependsOn": [
+        "shared",
+        "host"
+      ],
+      "runtimePaths": [
+        "packages/sandbox",
+        "container"
+      ],
+      "description": "Execution backend provider for isolated Linux Docker sandbox or explicitly authorized native host roots/services."
+    },
+    {
+      "id": "cloud-relay",
+      "layer": "provider",
+      "kind": "root-plugin",
+      "packageName": "@loomward/cloud-relay",
+      "packageDir": "packages/cloud-relay",
+      "mandatory": false,
+      "executionBoundary": "in-process-root",
+      "contractPath": "packages/cloud-relay/src/contract.mjs",
+      "entryPath": "packages/cloud-relay/src/index.mjs",
+      "dependsOn": [
+        "shared",
+        "host"
+      ],
+      "runtimePaths": [
+        "packages/cloud-relay",
+        "cloud",
+        "wrangler.jsonc.example"
+      ],
+      "description": "Optional Cloudflare Workers OAuth 2.1 + WSS /bridge remote ingress provider."
+    },
+    {
+      "id": "console",
+      "layer": "extension",
+      "kind": "root-plugin",
+      "packageName": "@loomward/console",
+      "packageDir": "packages/console",
+      "mandatory": false,
+      "executionBoundary": "in-process-root",
+      "contractPath": "packages/console/src/contract.mjs",
+      "entryPath": "packages/console/src/index.mjs",
+      "dependsOn": [
+        "shared",
+        "host"
+      ],
+      "runtimePaths": [
+        "packages/console"
+      ],
+      "description": "Optional single-origin loopback management WebUI, telemetry SSE stream, and declarative console:panel@1 host."
+    },
+    {
+      "id": "antileak",
+      "layer": "extension",
+      "kind": "extension-plugin",
+      "packageName": "@loomward/plugin-antileak",
+      "packageDir": "plugins/antileak",
+      "mandatory": false,
+      "executionBoundary": "out-of-process",
+      "contractPath": "plugins/antileak/src/contract.mjs",
+      "entryPath": "plugins/antileak/src/index.mjs",
+      "dependsOn": [
+        "shared"
+      ],
+      "stateConfigFiles": [
+        "antileak/policy.json",
+        "antileak/private-repos.json"
+      ],
+      "defaultInspectMandatory": true,
+      "runtimePaths": [
+        "plugins/antileak"
+      ],
+      "description": "Deterministic R1-R7 anti-leak content pre-inspection component with fail-closed blocking."
+    },
+    {
+      "id": "decisions",
+      "layer": "extension",
+      "kind": "extension-plugin",
+      "packageName": "@loomward/plugin-decisions",
+      "packageDir": "plugins/decisions",
+      "mandatory": false,
+      "executionBoundary": "out-of-process",
+      "contractPath": "plugins/decisions/src/contract.mjs",
+      "entryPath": "plugins/decisions/src/index.mjs",
+      "dependsOn": [
+        "shared"
+      ],
+      "stateConfigFiles": [
+        "decisions/config.json"
+      ],
+      "runtimePaths": [
+        "plugins/decisions"
+      ],
+      "description": "Human-Agent collaborative decision ledger (Python + SQLite loopback service) with CAS optimistic locking and idempotency."
+    },
+    {
+      "id": "mcp-hub",
+      "layer": "extension",
+      "kind": "extension-plugin",
+      "packageName": "@loomward/plugin-mcp-hub",
+      "packageDir": "plugins/mcp-hub",
+      "mandatory": false,
+      "executionBoundary": "out-of-process",
+      "contractPath": "plugins/mcp-hub/src/contract.mjs",
+      "entryPath": "plugins/mcp-hub/src/index.mjs",
+      "dependsOn": [
+        "shared"
+      ],
+      "stateConfigFiles": [
+        "mcp-servers.json"
+      ],
+      "runtimePaths": [
+        "plugins/mcp-hub"
+      ],
+      "description": "Out-of-process stdio and Streamable HTTP third-party MCP server aggregator."
+    },
+    {
+      "id": "external-adapters",
+      "layer": "extension",
+      "kind": "extension-plugin",
+      "packageName": "@loomward/plugin-adapters",
+      "packageDir": "plugins/adapters",
+      "mandatory": false,
+      "executionBoundary": "out-of-process",
+      "contractPath": "plugins/adapters/src/contract.mjs",
+      "entryPath": "plugins/adapters/src/index.mjs",
+      "dependsOn": [
+        "shared"
+      ],
+      "stateConfigFiles": [
+        "adapters/config.json"
+      ],
+      "runtimePaths": [
+        "plugins/adapters"
+      ],
+      "description": "External standalone adapters for CloudForge (OAuth 2.1 MCP) and ModelBridge (read-only telemetry)."
+    }
+  ],
+  "profiles": {
+    "local-core": {
+      "description": "Minimal Guardrails Core: local MCP ingress, CLI approval, capability gates, and anti-replay ledger without WebUI, Docker sandbox, or Cloudflare relay.",
+      "components": [
+        "shared",
+        "kernel",
+        "host"
+      ],
+      "mandatoryInspectors": []
+    },
+    "desktop": {
+      "description": "Recommended desktop workstation profile: Guardrails Core, Unified Console, Docker/native execution sandbox, and mandatory R1-R7 anti-leak inspector.",
+      "components": [
+        "shared",
+        "kernel",
+        "host",
+        "sandbox",
+        "console",
+        "antileak"
+      ],
+      "mandatoryInspectors": [
+        "antileak"
+      ]
+    },
+    "remote": {
+      "description": "Headless remote gateway profile: Guardrails Core plus Cloudflare Workers OAuth 2.1 relay and optional Docker/native execution sandbox.",
+      "components": [
+        "shared",
+        "kernel",
+        "host",
+        "cloud-relay",
+        "sandbox"
+      ],
+      "mandatoryInspectors": []
+    },
+    "full": {
+      "description": "Full platform profile enabling Guardrails Core, all providers, Unified Console, mandatory R1-R7 anti-leak, Decisions ledger, MCP Hub, and External Adapters.",
+      "components": [
+        "shared",
+        "kernel",
+        "host",
+        "sandbox",
+        "cloud-relay",
+        "console",
+        "antileak",
+        "decisions",
+        "mcp-hub",
+        "external-adapters"
+      ],
+      "mandatoryInspectors": [
+        "antileak"
+      ]
+    }
+  }
+}

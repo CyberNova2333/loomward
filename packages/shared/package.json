@@ -15,10 +15,13 @@
     "./panel-schema": "./src/panel-schema.mjs",
     "./content-guard": "./src/content-guard.mjs",
     "./network-policy": "./src/network-policy.mjs",
+    "./official-tool-scopes": "./src/official-tool-scopes.mjs",
+    "./tool-protocol": "./src/tool-protocol.mjs",
+    "./components-manifest": "./src/components-manifest.mjs",
     "./plugin-secrets": "./src/plugin-secrets.mjs"
   },
   "scripts": {
-    "check": "node --check src/index.mjs && node --check src/contracts.mjs && node --check src/rpm.mjs && node --check src/deadline.mjs && node --check src/slots.mjs && node --check src/guard-types.mjs && node --check src/panel-schema.mjs && node --check src/content-guard.mjs && node --check src/network-policy.mjs && node --check src/plugin-secrets.mjs",
+    "check": "node --check src/index.mjs && node --check src/contracts.mjs && node --check src/rpm.mjs && node --check src/deadline.mjs && node --check src/slots.mjs && node --check src/guard-types.mjs && node --check src/panel-schema.mjs && node --check src/content-guard.mjs && node --check src/network-policy.mjs && node --check src/official-tool-scopes.mjs && node --check src/tool-protocol.mjs && node --check src/components-manifest.mjs && node --check src/plugin-secrets.mjs",
     "test": "node --test test/*.test.mjs"
   }
 }

@@ -3,12 +3,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  APPROVAL_EXEMPT_TOOLS,
   AUDIT_CODES,
   BOOT_DEADLINE_MS,
+  BUILTIN_TOOL_SCOPES,
   BootDeadlineError,
   CLOSED_SLOTS,
   ImplSlot,
   MechanismSlot,
+  OFFICIAL_PROFILES,
   REJECT_CODES,
   SlotError,
   VAULT_SLOT,
@@ -16,16 +19,19 @@ import {
   buildContentInspectRequest,
   buildPermissionSubject,
   canonicalJson,
+  classifyCloudForgeToolRisk,
   computeManifestHash,
   createFrozenRpm,
   formatActionNode,
   isRpmShape,
   isSafeUnicodeString,
   mechanismActionKind,
+  resolveProfileClosure,
   sanitizeAuditMetadata,
   sanitizeConsolePanelSnapshot,
   serviceInvokeActionKind,
   sha256Tagged,
+  validateComponentsManifest,
   validateConsolePanelDecl,
   validateContentInspectVerdict,
   validateContractDecl,
@@ -716,4 +722,68 @@ test('Round 2 hardening: MechanismSlot short-circuits before-hook blocks before 
   assert.equal(classifyIpLiteral('2001:2::1'), 'blocked');
   assert.equal(classifyIpLiteral('2001:2:0:ffff::1'), 'blocked');
   assert.equal(classifyIpLiteral('2001:4860:4860::8888'), 'public');
+});
+
+test('classifyCloudForgeToolRisk treats write/action verbs anywhere in tool name as write', () => {
+  for (const name of ['read_and_execute', 'check_restart', 'status_reset', 'get_disable', 'list_secrets']) {
+    assert.equal(classifyCloudForgeToolRisk(name), 'write', name);
+  }
+  assert.equal(classifyCloudForgeToolRisk('get_status'), 'read');
+  assert.equal(classifyCloudForgeToolRisk('list_issues'), 'read');
+});
+
+test('validateComponentsManifest enforces star dependencies, mandatory core closure, and shared tool protocol', () => {
+  assert.equal(APPROVAL_EXEMPT_TOOLS.includes('stop_command'), true);
+  assert.deepEqual(BUILTIN_TOOL_SCOPES.read_file, ['computer:read']);
+  assert.deepEqual(OFFICIAL_PROFILES, ['local-core', 'desktop', 'remote', 'full']);
+
+  const baseComponents = [
+    { id: 'shared', layer: 'core', kind: 'library', packageName: '@loomward/shared', packageDir: 'packages/shared', mandatory: true, executionBoundary: 'in-process-root', dependsOn: [] },
+    { id: 'kernel', layer: 'core', kind: 'library', packageName: '@loomward/kernel', packageDir: 'packages/kernel', mandatory: true, executionBoundary: 'in-process-root', dependsOn: ['shared'] },
+    { id: 'host', layer: 'core', kind: 'root-plugin', packageName: '@loomward/host', packageDir: 'packages/host', mandatory: true, executionBoundary: 'in-process-root', contractPath: 'packages/host/src/contract.mjs', entryPath: 'packages/host/src/index.mjs', dependsOn: ['shared', 'kernel'] },
+    { id: 'sandbox', layer: 'provider', kind: 'root-plugin', packageName: '@loomward/sandbox', packageDir: 'packages/sandbox', mandatory: false, executionBoundary: 'in-process-root', contractPath: 'packages/sandbox/src/contract.mjs', entryPath: 'packages/sandbox/src/index.mjs', dependsOn: ['shared', 'host'] },
+    { id: 'antileak', layer: 'extension', kind: 'extension-plugin', packageName: '@loomward/plugin-antileak', packageDir: 'plugins/antileak', mandatory: false, executionBoundary: 'out-of-process', contractPath: 'plugins/antileak/src/contract.mjs', entryPath: 'plugins/antileak/src/index.mjs', dependsOn: ['shared'] },
+    { id: 'decisions', layer: 'extension', kind: 'extension-plugin', packageName: '@loomward/plugin-decisions', packageDir: 'plugins/decisions', mandatory: false, executionBoundary: 'out-of-process', contractPath: 'plugins/decisions/src/contract.mjs', entryPath: 'plugins/decisions/src/index.mjs', dependsOn: ['shared'] },
+  ];
+  const validManifest = {
+    schemaVersion: 1,
+    components: baseComponents,
+    profiles: {
+      'local-core': { description: 'minimal', components: ['host'], mandatoryInspectors: [] },
+      desktop: { description: 'desktop', components: ['host', 'sandbox', 'antileak'], mandatoryInspectors: ['antileak'] },
+      remote: { description: 'remote', components: ['host'], mandatoryInspectors: [] },
+      full: { description: 'full', components: ['host', 'sandbox', 'antileak', 'decisions'], mandatoryInspectors: ['antileak'] },
+    },
+  };
+
+  const validated = validateComponentsManifest(validManifest);
+  const minimalClosure = resolveProfileClosure(validated, { profile: 'local-core' });
+  assert.deepEqual(minimalClosure.componentIds, ['shared', 'kernel', 'host']);
+
+  const withMissingInspInList = validateComponentsManifest({
+    ...validManifest,
+    profiles: {
+      ...validManifest.profiles,
+      desktop: { description: 'desktop', components: ['host', 'sandbox'], mandatoryInspectors: ['antileak'] },
+    },
+  });
+  const desktopClosure = resolveProfileClosure(withMissingInspInList, { profile: 'desktop' });
+  assert.equal(desktopClosure.componentIds.includes('antileak'), true);
+  assert.equal(desktopClosure.extensions.some(e => e.id === 'antileak'), true);
+
+  // Core cannot depend on extension or provider.
+  assert.throws(() => validateComponentsManifest({
+    ...validManifest,
+    components: baseComponents.map(c => (c.id === 'host' ? { ...c, dependsOn: ['antileak'] } : c)),
+  }), /cannot depend on extension/);
+
+  // Extension plugin cannot depend directly on peer extension or provider.
+  assert.throws(() => validateComponentsManifest({
+    ...validManifest,
+    components: baseComponents.map(c => (c.id === 'decisions' ? { ...c, dependsOn: ['antileak'] } : c)),
+  }), /cannot depend on peer extension/);
+  assert.throws(() => validateComponentsManifest({
+    ...validManifest,
+    components: baseComponents.map(c => (c.id === 'decisions' ? { ...c, dependsOn: ['sandbox'] } : c)),
+  }), /must depend only on core contracts/);
 });

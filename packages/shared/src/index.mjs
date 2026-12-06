@@ -67,6 +67,7 @@ export {
   applyOutputRedaction,
 } from './content-guard.mjs';
 export {
+  OUTBOUND_TLS_OPTIONS,
   RESERVED_FIRST_PARTY_SERVERS,
   classifyIpv4Octets,
   parseIpv6Hextets,
@@ -94,3 +95,33 @@ export {
   assertValidPluginSecretKey,
   assertValidPluginSecretValue,
 } from './plugin-secrets.mjs';
+
+export { officialToolScopes, classifyCloudForgeToolRisk, CLOUDFORGE_TOOL_PREFIX, CLOUDFORGE_REMOTE_NAME_PATTERN } from './official-tool-scopes.mjs';
+export {
+  MAX_RPC_BYTES,
+  MAX_REPLY_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
+  MAX_STREAM_CHUNKS,
+  MAX_STREAM_FRAME_BYTES,
+  MAX_STREAM_TOTAL_BYTES,
+  STREAM_FRAME_TYPES,
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_MAX_AGE_MS,
+  FIRST_HEARTBEAT_GRACE_MS,
+  REQUEST_MAX_TTL_MS,
+  COMPUTER_SCOPES,
+  OAUTH_SCOPES,
+  PROTOCOL_VERSIONS,
+  APPROVAL_EXEMPT_TOOLS,
+  BUILTIN_TOOL_SCOPES,
+} from './tool-protocol.mjs';
+export {
+  COMPONENTS_MANIFEST_VERSION,
+  COMPONENT_LAYERS,
+  COMPONENT_KINDS,
+  OFFICIAL_PROFILES,
+  validateComponentsManifest,
+  resolveProfileClosure,
+  getRootPluginSpecsForComponents,
+  getExtensionSpecsForComponents,
+} from './components-manifest.mjs';
