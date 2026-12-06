@@ -160,7 +160,7 @@ export async function apply(ctx, config = {}) {
       stateDir: effectiveStateDir,
       roots: effectiveRoots,
       allowExec: effectiveAllowExec,
-      auditFile: config.sandboxConfig.auditFile || path.join(effectiveStateDir, 'audit.jsonl'),
+      auditFile: config.sandboxConfig.auditFile || (effectiveStateDir ? path.join(effectiveStateDir, 'audit.jsonl') : undefined),
     });
   }
   if (!runtime && config.sandboxConfig?.sandbox?.enabled === true) {

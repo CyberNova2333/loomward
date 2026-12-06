@@ -14,6 +14,7 @@ import {
   loadWorkspaceRootsFromStateConfig,
 } from './capabilities.mjs';
 import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
+import { refreshPrivateCacheNode } from './antileak-network.mjs';
 
 const MAX_POLICY_BYTES = 128 * 1024;
 const MAX_CACHE_BYTES = 4 * 1024 * 1024;
@@ -956,6 +957,7 @@ export function buildSanitizedPythonEnv(stateDir, { includeRefreshAuth = false, 
     PYTHONUTF8: '1',
     PYTHONDONTWRITEBYTECODE: '1',
     LOOMWARD_ANTILEAK_POLICY: policyPath,
+    LOOMWARD_ANTILEAK_NODE_REFRESH: '1',
     ...(cachePath ? { LOOMWARD_ANTILEAK_CACHE: cachePath } : {}),
   };
 
@@ -1025,7 +1027,7 @@ function killProcessTree(child) {
 }
 
 export function spawnPythonScript({
-  pythonPath = process.env.LOOMWARD_PYTHON_BIN || DEFAULT_PYTHON_BIN,
+  pythonPath = process.env.LOOMWARD_PYTHON_BIN?.trim() || DEFAULT_PYTHON_BIN,
   args,
   stdinText = '',
   env,
@@ -1574,7 +1576,17 @@ export async function runAntileakDoctor(
 
 export async function runAntileakRefresh(
   stateDir,
-  { pythonPath, workspaceRoots, requirePrivateState = true, timeoutMs = 20000, signal = null } = {},
+  {
+    pythonPath,
+    workspaceRoots,
+    requirePrivateState = true,
+    timeoutMs = 20000,
+    signal = null,
+    requestJson = null,
+    lookupFn = null,
+    runGh = null,
+    retryDelayMs,
+  } = {},
 ) {
   const validState = normalizeValidStateDir(stateDir);
   if (!validState) {
@@ -1588,20 +1600,44 @@ export async function runAntileakRefresh(
   if (requirePrivateState && process.platform !== 'win32') fs.chmodSync(dir, 0o700);
 
   readAntileakConfigSync(validState, { workspaceRoots: roots, requirePrivateState });
-  const { refreshScript } = resolveAntileakEnginePaths();
-  const res = await spawnPythonScript({
-    pythonPath,
-    args: [refreshScript],
-    env: buildSanitizedPythonEnv(validState, { includeRefreshAuth: true }),
-    timeoutMs,
-    signal,
-  });
+  const env = buildSanitizedPythonEnv(validState, { includeRefreshAuth: true });
+  const startedAt = Date.now();
+  let ok = false;
+  let timedOut = false;
+  let aborted = false;
+  let rawMessage = '';
+  try {
+    const res = await refreshPrivateCacheNode({
+      policyPath: env.LOOMWARD_ANTILEAK_POLICY,
+      cachePath: env.LOOMWARD_ANTILEAK_CACHE,
+      env,
+      timeoutMs,
+      signal,
+      requestJson,
+      lookupFn,
+      runGh,
+      ...(retryDelayMs !== undefined ? { retryDelayMs } : {}),
+      validatePatterns: pythonPath === null ? null : pats => validatePythonRegexList(pats, { pythonPath }),
+    });
+    ok = Boolean(res?.ok);
+    rawMessage = res?.summary || '';
+  } catch (error) {
+    aborted = Boolean(signal?.aborted || error?.name === 'AbortError');
+    timedOut = !aborted && Boolean(error?.name === 'TimeoutError' || /timed out/i.test(String(error?.message || '')));
+    rawMessage = error?.message || String(error);
+  }
+  const durationMs = Date.now() - startedAt;
   const cache = readAntileakCacheHealthSync(validState, {
     workspaceRoots: roots,
     requirePrivateState,
   });
   const scrubTerms = loadCacheScrubTermsSync(validState, requirePrivateState);
-  const redactedMsg = scrubSensitiveOutputText(`${res.stdout}\n${res.stderr}`.trim(), { extraSecrets: scrubTerms, maxLength: 400 })
+  for (const [k, v] of Object.entries(env)) {
+    if ((k === 'CNB_TOKEN' || k === 'GH_TOKEN' || /^GH_TOKEN_\d+$/.test(k)) && typeof v === 'string' && v) {
+      scrubTerms.push(v);
+    }
+  }
+  const redactedMsg = scrubSensitiveOutputText(String(rawMessage || '').trim(), { extraSecrets: scrubTerms, maxLength: 400 })
     .split(/\r?\n/)
     .map(l => l.trim())
     .filter(Boolean)
@@ -1609,12 +1645,12 @@ export async function runAntileakRefresh(
     .join(' · ')
     .slice(0, 240);
   return {
-    ok: res.ok,
-    timedOut: Boolean(res.timedOut),
-    aborted: Boolean(res.aborted),
-    exitCode: res.exitCode,
-    durationMs: res.durationMs,
-    message: redactedMsg || (res.ok ? 'Private cache refreshed.' : 'Private cache refresh failed.'),
+    ok,
+    timedOut,
+    aborted,
+    exitCode: ok ? 0 : 1,
+    durationMs,
+    message: redactedMsg || (ok ? 'Private cache refreshed.' : 'Private cache refresh failed.'),
     cache,
   };
 }

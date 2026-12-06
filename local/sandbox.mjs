@@ -10,6 +10,7 @@ import { beneath } from './file-safety.mjs';
 import { createWindowsReplacementGuard } from './windows-acl.mjs';
 import { isLocalDockerEndpoint, queryDockerState } from './docker-query.mjs';
 import { readCapabilitiesSync, isToolEnabled, filterToolsByCapabilities } from './capabilities.mjs';
+import { digest } from './canonical.mjs';
 
 const exec = promisify(execFile);
 const MAX_OUTPUT = 131072;
@@ -49,7 +50,7 @@ function assertOrdinaryWindowsHostPath(value) {
   if (withoutDrive.includes(':') || /[\x00-\x1f]/.test(withoutDrive)) denySandbox('NTFS alternate streams and control characters are not allowed.');
   for (const component of withoutDrive.split(/[\\/]+/)) {
     if (!component || component === '.' || component === '..') continue;
-    if (/[. ]$/.test(component) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(component)) denySandbox('Windows device names and ambiguous trailing dots/spaces are not allowed.');
+    if (/[. ]$/.test(component) || /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\..*)?$/i.test(component)) denySandbox('Windows device names and ambiguous trailing dots/spaces are not allowed.');
   }
 }
 
@@ -69,7 +70,8 @@ export const SANDBOX_TOOLS = buildSandboxTools(true);
 export async function createSandboxRuntime(config) {
   if (!config?.sandbox || config.sandbox.enabled !== true || config.roots?.length !== 1) throw new Error('Exactly one explicit Docker workspace is required.');
   const root = await fs.realpath(config.roots[0]);
-  if (!(await fs.stat(root)).isDirectory() || root === path.parse(root).root || root.includes(',') || root.includes('"')) throw new Error('Unsafe workspace mount.');
+  const rootStat = await fs.lstat(root, { bigint: true });
+  if (!rootStat.isDirectory() || root === path.parse(root).root || root.includes(',') || root.includes('"')) throw new Error('Unsafe workspace mount.');
   const state = await fs.realpath(config.stateDir);
   const runtimeDir = await fs.realpath(import.meta.dirname).catch(() => import.meta.dirname);
   if (beneath(state, root) || beneath(root, state) || beneath(runtimeDir, root) || beneath(root, runtimeDir)) throw new Error('Host runtime and credentials must be outside the mounted workspace. Install the protected runtime first.');
@@ -83,10 +85,15 @@ export async function createSandboxRuntime(config) {
   const dockerEnv = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOME', 'XDG_RUNTIME_DIR']) if (process.env[key]) dockerEnv[key] = process.env[key];
   const { uid: childUid, gid: childGid } = hostContainerIds();
-  const docker = async (args, timeout = 15000) => exec(dockerPath, ['--context', context, ...args], { windowsHide: true, env: dockerEnv, timeout, maxBuffer: 1024 * 1024 });
-  const inspected = JSON.parse((await queryDockerState(docker, ['context', 'inspect', context])).stdout)[0];
+  const dockerCli = (args, timeout = 15000) => exec(dockerPath, args, { windowsHide: true, env: dockerEnv, timeout, maxBuffer: 1024 * 1024 });
+  const inspectContext = (args, timeout) => dockerCli(['--context', context, ...args], timeout);
+  const inspected = JSON.parse((await queryDockerState(inspectContext, ['context', 'inspect', context])).stdout)[0];
   const endpoint = inspected?.Endpoints?.docker?.Host || '';
   if (!isLocalDockerEndpoint(endpoint)) throw new Error('Only a local Docker engine is permitted.');
+  // Keep all operations on the verified endpoint even if the named CLI context is edited.
+  const docker = (args, timeout) => dockerCli(['--host', endpoint, ...args], timeout);
+  const approvalContext = Object.freeze({ mode: 'docker', defaultCwd: '/workspace',
+    policyDigest: digest({ root, rootIdentity: `${rootStat.dev}:${rootStat.ino}`, image, context, endpoint }) });
   await queryDockerState(docker, ['image', 'inspect', image, '--format', '{{.Id}}']);
   let closed = false;
   let cleanupFailed = false;
@@ -150,6 +157,10 @@ export async function createSandboxRuntime(config) {
   }
   const readStream = (chunks, len) => chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, len);
   async function launch(message, network, cap, { readonly = false } = {}) {
+    const currentRoot = await fs.lstat(root, { bigint: true });
+    if (!currentRoot.isDirectory() || currentRoot.dev !== rootStat.dev || currentRoot.ino !== rootStat.ino || await fs.realpath(root) !== root) {
+      denySandbox('Approved Docker workspace changed. Review the directory before restarting the connector.');
+    }
     if (closed) denySandbox(cleanupFailed ? 'Operation cancelled; container cleanup could not be confirmed and execution is locked.' : 'Operation cancelled.');
     const name = `agentdock-${crypto.randomUUID()}`;
     const childIdFlags = childUid !== 1000 || childGid !== 1000
@@ -180,7 +191,7 @@ export async function createSandboxRuntime(config) {
       try {
         await job.created;
         if (closed || job.cancelled) return;
-        const child = spawn(dockerPath, ['--context', context, 'start', '--attach', '--interactive', name], { windowsHide: true, env: dockerEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = spawn(dockerPath, ['--host', endpoint, 'start', '--attach', '--interactive', name], { windowsHide: true, env: dockerEnv, stdio: ['pipe', 'pipe', 'pipe'] });
         job.child = child;
         child.stdout.on('data', capture('stdoutChunks', 'stdoutBytes'));
         child.stderr.on('data', capture('stderrChunks', 'stderrBytes'));
@@ -320,12 +331,13 @@ export async function createSandboxRuntime(config) {
       // Linux rename on a Windows bind mount can discard a custom NTFS DACL.
       // Refuse such replacements. This metadata preflight does not serialize
       // independent local writers or arbitrary explicitly approved commands.
-      if (name === 'edit_file' || (name === 'write_file' && translated.overwrite === true)) {
+      if (name === 'edit_file' || name === 'delete_file' || (name === 'write_file' && translated.overwrite === true)) {
         try { await checkReplacement(translated.path); }
         catch (error) { denySandbox(error?.message || 'File replacement guard rejected target.'); }
       }
       if (closed || options?.signal?.aborted) denySandbox(cleanupFailed ? 'Operation cancelled; container cleanup could not be confirmed and execution is locked.' : 'Operation cancelled.');
-      job = await launch({ kind: 'file', body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: translated } }, timeout: 30000 }, 'none', MAX_FILE_WORKER_STDOUT, { readonly: !livePolicy.fileWrite });
+      const readonlyFileTool = ['list_directory', 'read_file', 'search_files'].includes(name);
+      job = await launch({ kind: 'file', body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: translated } }, timeout: 30000 }, 'none', MAX_FILE_WORKER_STDOUT, { readonly: readonlyFileTool || !livePolicy.fileWrite });
       abort = () => { void stop(job); };
       options?.signal?.addEventListener('abort', abort, { once: true });
       if (options?.signal?.aborted) abort();
@@ -341,6 +353,7 @@ export async function createSandboxRuntime(config) {
     }
   }
   return {
+    approvalContext,
     async handleRpc(body, options = {}) {
       const reply = value => ({ jsonrpc: '2.0', id: body.id ?? null, result: value });
       if (!body || body.jsonrpc !== '2.0' || typeof body.method !== 'string') return { jsonrpc: '2.0', id: body?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };

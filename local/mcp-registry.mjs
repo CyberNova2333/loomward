@@ -12,7 +12,7 @@ import {
 } from './capabilities.mjs';
 import { beneath } from './file-safety.mjs';
 import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
-import { EXTERNAL_TOOL_NAME } from './request-policy.mjs';
+import { digest, EXTERNAL_TOOL_NAME } from './request-policy.mjs';
 import { RESERVED_FIRST_PARTY_SERVERS } from '../packages/shared/src/index.mjs';
 
 export { RESERVED_FIRST_PARTY_SERVERS };
@@ -1050,7 +1050,7 @@ export function toggleMcpServerSync(
 }
 
 export function serverConfigFingerprint(srv) {
-  return crypto.createHash('sha256').update(JSON.stringify({
+  return digest({
     transport: srv.transport,
     command: srv.command,
     args: srv.args,
@@ -1059,7 +1059,7 @@ export function serverConfigFingerprint(srv) {
     url: srv.url,
     headers: srv.headers,
     timeoutMs: srv.timeoutMs,
-  })).digest('hex');
+  });
 }
 
 export function saveMcpProbeResultSync(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import { PASSKEY_ALGORITHM } from './webauthn.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,7 +79,7 @@ export function detectHostPasskeySupport({ platform = process.platform, linuxPro
   if (platform === 'win32') {
     const dll = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'webauthn.dll');
     if (fs.existsSync(dll)) {
-      return cacheAndReturn({ supported: true, reason: 'windows-hello' });
+      return cacheAndReturn({ supported: false, legacyHardwareDetected: true, reason: 'windows-hello-mldsa65-unverified' });
     }
     return cacheAndReturn({ supported: false, reason: 'no-windows-webauthn' });
   }
@@ -86,21 +87,21 @@ export function detectHostPasskeySupport({ platform = process.platform, linuxPro
   if (platform === 'darwin') {
     const major = Number(os.release().split('.')[0] || 0);
     if (fs.existsSync('/usr/bin/bioutil') || major >= 21) {
-      return cacheAndReturn({ supported: true, reason: 'macos-platform-passkey' });
+      return cacheAndReturn({ supported: false, legacyHardwareDetected: true, reason: 'macos-platform-passkey-mldsa65-unverified' });
     }
     return cacheAndReturn({ supported: false, reason: 'unsupported-macos-release' });
   }
 
   if (platform === 'linux') {
     if (typeof linuxProbe === 'function') return linuxProbe();
-    // Always scan hidraw live (sub-ms sysfs read) so newly hot-plugged FIDO2 keys immediately latch.
+    // Always scan hidraw live (sub-ms sysfs read) so newly hot-plugged FIDO2 keys do not block strong passwords before ML-DSA-65 is verified.
     try {
       for (const entry of fs.readdirSync('/sys/class/hidraw')) {
         const descPath = path.join('/sys/class/hidraw', entry, 'device', 'report_descriptor');
         try {
           const desc = fs.readFileSync(descPath);
           if (desc.includes(FIDO_HID_USAGE_PREFIX)) {
-            return { supported: true, reason: 'linux-fido2-hid' };
+            return { supported: false, legacyHardwareDetected: true, reason: 'linux-fido2-hid-mldsa65-unverified' };
           }
         } catch {}
       }
@@ -108,7 +109,7 @@ export function detectHostPasskeySupport({ platform = process.platform, linuxPro
 
     if (canCache && fprintdCache.expiresAt > Date.now()) {
       return fprintdCache.supported
-        ? { supported: true, reason: 'linux-fprintd' }
+        ? { supported: false, legacyHardwareDetected: true, reason: 'linux-fprintd-mldsa65-unverified' }
         : { supported: false, reason: 'no-host-passkey-authenticator' };
     }
 
@@ -130,7 +131,7 @@ export function detectHostPasskeySupport({ platform = process.platform, linuxPro
     }
     if (canCache) fprintdCache = { expiresAt: Date.now() + HOST_PASSKEY_CACHE_TTL_MS, supported: hasFprint };
     return hasFprint
-      ? { supported: true, reason: 'linux-fprintd' }
+      ? { supported: false, legacyHardwareDetected: true, reason: 'linux-fprintd-mldsa65-unverified' }
       : { supported: false, reason: 'no-host-passkey-authenticator' };
   }
 
@@ -170,7 +171,7 @@ export function validateStrongPassword(password, { forbiddenTerms = [] } = {}) {
   }
 
   const lower = password.toLowerCase();
-  const defaults = ['agentdock', 'password', 'passw0rd', 'qwerty', '123456', 'admin'];
+  const defaults = ['agentdock', 'loomward', 'password', 'passw0rd', 'qwerty', '123456', 'admin'];
   for (const term of [...defaults, ...forbiddenTerms]) {
     if (typeof term === 'string' && term.trim().length >= 3 && lower.includes(term.trim().toLowerCase())) {
       return { valid: false, reason: 'Password must not contain common words or host/user identifiers.' };
@@ -520,6 +521,15 @@ export function enrollPasskeySync(
   stateDir,
   { credential, label = 'Primary PassKey', workspaceRoots, requirePrivateState = true, passkeyDetector = detectHostPasskeySupport } = {},
 ) {
+  let keyType = null;
+  if (credential?.alg === PASSKEY_ALGORITHM && typeof credential.publicKeyPem === 'string') {
+    try {
+      keyType = crypto.createPublicKey(credential.publicKeyPem).asymmetricKeyType;
+    } catch {}
+  }
+  if (keyType !== 'ml-dsa-65') {
+    throw new Error('New PassKeys require an ML-DSA-65 credential.');
+  }
   const current = readWebUiAuthSync(stateDir, { workspaceRoots, passkeyDetector, bypassCache: true, requirePrivateState });
   if (current.error) throw new Error(current.error);
   if (current.passkeys.some(pk => pk.id === credential.credentialId)) {

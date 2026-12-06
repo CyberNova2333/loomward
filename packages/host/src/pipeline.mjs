@@ -2,9 +2,9 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import { ToolBlockedError } from '@loomward/shared';
 import { ApprovalRecordTooLargeError } from '../../../local/approval-store.mjs';
-import { LocalApprovals } from '../../../local/approvals.mjs';
+import { LocalApprovals, authorizeAndClaim } from '../../../local/approvals.mjs';
 import { RequestReceipts, TransientReceipts, StopReceipts } from '../../../local/receipts.mjs';
-import { digest, validateRequestEnvelope, requiresApproval } from '../../../local/request-policy.mjs';
+import { digest, validateRequestEnvelope, requiresApproval, isValidExternalToolName } from '../../../local/request-policy.mjs';
 
 export { ToolBlockedError };
 
@@ -55,7 +55,7 @@ export function createCapabilityPolicyRule() {
   return Object.freeze({
     id: 'host-capabilities',
     order: 10,
-    evaluate(evalCtx) {
+    async evaluate(evalCtx) {
       if (!evalCtx.provider) {
         return {
           decision: 'deny',
@@ -65,7 +65,7 @@ export function createCapabilityPolicyRule() {
         };
       }
       if (typeof evalCtx.provider.checkToolEnabled === 'function') {
-        const verdict = evalCtx.provider.checkToolEnabled(evalCtx.toolName);
+        const verdict = await evalCtx.provider.checkToolEnabled(evalCtx.toolName);
         if (!verdict?.enabled) {
           return {
             decision: 'deny',
@@ -111,40 +111,30 @@ export function createToolDispatchPipeline({
     return slots.toolProvider.entries().find(e => e.name === 'sandbox-docker')?.impl ?? null;
   }
 
-  function collectExternalToolScopes() {
-    const merged = new Map();
-    const sandboxProvider = getSandboxProvider();
-    for (const entry of slots.toolProvider.entries()) {
-      if (entry.name === 'sandbox-docker') continue;
-      if (typeof entry.impl?.getToolScopes !== 'function') continue;
-      let scopes;
-      try {
-        scopes = entry.impl.getToolScopes();
-      } catch {
-        continue;
+  async function externalScopesFor(body) {
+    const toolName = body?.params?.name;
+    if (body?.method !== 'tools/call' || !isValidExternalToolName(toolName) || await getSandboxProvider()?.ownsTool?.(toolName)) return;
+    const owner = await findOwningProvider(toolName);
+    if (!owner || owner.name === 'sandbox-docker') return;
+    try {
+      const impl = owner.impl;
+      const scopes = typeof impl.getScopesForTool === 'function'
+        ? await impl.getScopesForTool(toolName)
+        : await impl.getToolScopes?.()?.get(toolName);
+      if (Array.isArray(scopes) && scopes.length && scopes.every(scope => VALID_SCOPE_SET.has(scope))) {
+        return new Map([[toolName, [...new Set(scopes)]]]);
       }
-      if (!(scopes instanceof Map)) continue;
-      for (const [toolName, scopeList] of scopes.entries()) {
-        if (typeof toolName !== 'string' || merged.has(toolName)) continue;
-        if (sandboxProvider?.ownsTool?.(toolName)) continue;
-        try {
-          if (typeof entry.impl?.ownsTool === 'function' && !entry.impl.ownsTool(toolName)) continue;
-        } catch {
-          continue;
-        }
-        if (!Array.isArray(scopeList) || scopeList.length === 0) continue;
-        const cleanScopes = scopeList.filter(s => typeof s === 'string' && VALID_SCOPE_SET.has(s));
-        if (cleanScopes.length === 0 || cleanScopes.length !== scopeList.length) continue;
-        merged.set(toolName, [...new Set(cleanScopes)]);
-      }
-    }
-    return merged;
+    } catch { /* A provider with unavailable scopes cannot authorize this tool. */ }
   }
 
-  function findOwningProvider(toolName) {
-    for (const entry of slots.toolProvider.entries()) {
+  async function findOwningProvider(toolName) {
+    const entries = slots.toolProvider.entries();
+    const sandbox = entries.find(entry => entry.name === 'sandbox-docker');
+    if (await sandbox?.impl.ownsTool?.(toolName)) return sandbox;
+    for (const entry of entries) {
+      if (entry === sandbox) continue;
       try {
-        if (typeof entry.impl?.ownsTool === 'function' && entry.impl.ownsTool(toolName)) {
+        if (typeof entry.impl?.ownsTool === 'function' && await entry.impl.ownsTool(toolName)) {
           return entry;
         }
       } catch {}
@@ -188,7 +178,7 @@ export function createToolDispatchPipeline({
     return { decision: 'allow' };
   }
 
-  async function handleControlRpc(authorized, { signal, requestId }) {
+  async function handleControlRpc(authorized, { signal }) {
     const { body } = authorized;
     if (body.method.startsWith('notifications/') && !Object.hasOwn(body, 'id')) return undefined;
 
@@ -207,9 +197,9 @@ export function createToolDispatchPipeline({
         if (!Array.isArray(listed)) continue;
         for (const tool of listed) {
           if (!tool || typeof tool.name !== 'string' || seen.has(tool.name)) continue;
-          if (entry.name !== 'sandbox-docker' && sandboxProvider?.ownsTool?.(tool.name)) continue;
+          if (entry.name !== 'sandbox-docker' && await sandboxProvider?.ownsTool?.(tool.name)) continue;
           try {
-            if (typeof entry.impl?.ownsTool === 'function' && !entry.impl.ownsTool(tool.name)) continue;
+            if (typeof entry.impl?.ownsTool === 'function' && !(await entry.impl.ownsTool(tool.name))) continue;
           } catch {
             continue;
           }
@@ -257,12 +247,12 @@ export function createToolDispatchPipeline({
     }
   }
 
-function normalizeErrorRpcId(raw) {
-  if (raw === null) return null;
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-  if (typeof raw === 'string' && raw.length <= 256) return raw;
-  return null;
-}
+  function normalizeErrorRpcId(raw) {
+    if (raw === null) return null;
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    if (typeof raw === 'string' && raw.length <= 256) return raw;
+    return null;
+  }
 
   function runStreamSlot(meta, initialPayload) {
     if (!slots.toolStream || typeof slots.toolStream.run !== 'function') {
@@ -276,7 +266,7 @@ function normalizeErrorRpcId(raw) {
     let authorized;
     try {
       authorized = validateRequestEnvelope(message, Date.now(), {
-        externalToolScopes: collectExternalToolScopes(),
+        externalToolScopes: await externalScopesFor(message?.body),
       });
     } catch (error) {
       return makeRpcError(rpcId, error?.message || 'Invalid request envelope.');
@@ -314,7 +304,7 @@ function normalizeErrorRpcId(raw) {
       let frozenAuth = null;
       if (authorized.body.method === 'tools/call') {
         const calledName = authorized.body.params?.name;
-        ownerEntry = findOwningProvider(calledName);
+        ownerEntry = await findOwningProvider(calledName);
         frozenBody = deepFreezeClone(authorized.body);
         frozenAuth = Object.freeze({
           ...authorized.authorization,
@@ -382,11 +372,12 @@ function normalizeErrorRpcId(raw) {
       controller.signal.throwIfAborted();
 
       if (authorized.body.method !== 'tools/call') {
-        return await handleControlRpc(authorized, { signal: controller.signal, requestId: message.id });
+        return await handleControlRpc(authorized, { signal: controller.signal });
       }
 
       const calledName = authorized.body.params.name;
       const clientRef = digest(frozenAuth.clientId);
+      const isStreaming = Boolean(streaming && typeof onChunk === 'function');
       const invocation = Object.freeze({
         clientRef,
         requestId: message.id,
@@ -394,7 +385,7 @@ function normalizeErrorRpcId(raw) {
         providerName: ownerEntry.name,
         body: frozenBody,
         authorization: frozenAuth,
-        streaming: Boolean(streaming),
+        streaming: isStreaming,
         signal: controller.signal,
       });
 
@@ -408,18 +399,44 @@ function normalizeErrorRpcId(raw) {
 
         controller.signal.throwIfAborted();
 
-        const forced = current?.forceApproval === true;
+        const startGate = isStreaming
+          ? await runStreamSlot({
+              phase: 'stream_start',
+              clientRef,
+              requestId: message.id,
+              streamId: message.id,
+              toolName: calledName,
+              providerName: ownerEntry.name,
+              arguments: deepFreezeClone(authorized.body.params?.arguments ?? {}),
+              signal: controller.signal,
+            }, { phase: 'stream_start', ok: true })
+          : null;
+        if (startGate?.blocked === true) {
+          throw new ToolBlockedError(startGate.reason || 'Tool stream blocked before start.', {
+            code: startGate.code || 'TOOL_HOOK_BLOCKED',
+            rule: startGate.rule || null,
+          });
+        }
+
+        const forced = current?.forceApproval === true || startGate?.forceApproval === true;
         const needsApproval = persistent || forced;
+        let execution;
         if (needsApproval) {
           const channel = resolveApprovalChannel();
           if (!channel || typeof channel.authorize !== 'function') {
             throw new Error('Local approval channel is unavailable.');
           }
           // Approval is strictly verified and unlinked BEFORE claiming the 24h receipt or running the tool.
-          const approval = await channel.authorize(authorized.body, authorized.authorization, {
-            signal: controller.signal,
-            force: forced,
-            ...(ownerEntry.name === 'sandbox-docker' && ownerEntry.impl.approvalContext && { execution: ownerEntry.impl.approvalContext }),
+          execution = typeof ownerEntry.impl.getApprovalContext === 'function'
+            ? await ownerEntry.impl.getApprovalContext(calledName) : ownerEntry.impl.approvalContext;
+          const durableReceipts = stopping ? null : effectiveReceipts;
+          if (!stopping && !durableReceipts) {
+            throw new ControlReplySignal(makeRpcError(authorized.body.id, 'Replay protection ledger is unavailable.'));
+          }
+          const { approval, claim } = await authorizeAndClaim({
+            channel, authorized, message, durableReceipts,
+            transientReceipts: persistent ? null : (stopping ? stopReceipts : controlReceipts),
+            options: { signal: controller.signal, force: forced, ...(execution && { execution }) },
           });
           if (approval?.approved !== true) {
             const approveCommand = process.platform === 'win32' ? 'Approve.cmd' : 'approve';
@@ -439,19 +456,6 @@ function normalizeErrorRpcId(raw) {
             ));
           }
           controller.signal.throwIfAborted();
-          let claim;
-          if (persistent) {
-            claim = await effectiveReceipts.claim(message);
-          } else {
-            const memClaim = (stopping ? stopReceipts : controlReceipts).claim(message);
-            if (!memClaim.acquired) {
-              claim = memClaim;
-            } else if (!stopping && effectiveReceipts) {
-              claim = await effectiveReceipts.claim(message);
-            } else {
-              claim = memClaim;
-            }
-          }
           if (!claim.acquired) {
             throw new ControlReplySignal(makeRpcError(
               authorized.body.id,
@@ -472,28 +476,12 @@ function normalizeErrorRpcId(raw) {
 
         controller.signal.throwIfAborted();
 
-        if (streaming && typeof onChunk === 'function') {
-          const startGate = await runStreamSlot({
-            phase: 'stream_start',
-            clientRef,
-            requestId: message.id,
-            streamId: message.id,
-            toolName: calledName,
-            providerName: ownerEntry.name,
-            arguments: deepFreezeClone(authorized.body.params?.arguments ?? {}),
-            signal: controller.signal,
-          }, { phase: 'stream_start', ok: true });
-          if (startGate?.blocked === true) {
-            throw new ToolBlockedError(startGate.reason || 'Tool stream blocked before start.', {
-              code: startGate.code || 'TOOL_HOOK_BLOCKED',
-              rule: startGate.rule || null,
-            });
-          }
-
+        if (isStreaming) {
           let inSeq = 0;
           let outSeq = 0;
           let streamEnded = false;
           let streamError = null;
+          let chunkQueue = Promise.resolve();
           const emitChunkEnvelope = async chunkPayload => {
             await onChunk({
               seq: outSeq++,
@@ -509,37 +497,41 @@ function normalizeErrorRpcId(raw) {
             });
           };
 
-          const handleRawChunk = async rawChunk => {
-            controller.signal.throwIfAborted();
-            const seq = inSeq++;
-            const gated = await runStreamSlot({
-              phase: 'stream_chunk',
-              clientRef,
-              requestId: message.id,
-              streamId: message.id,
-              toolName: calledName,
-              providerName: ownerEntry.name,
-              seq,
-              signal: controller.signal,
-            }, rawChunk && typeof rawChunk === 'object' ? { ...rawChunk } : { type: 'text', text: String(rawChunk ?? '') });
-            if (gated?.blocked === true) {
-              const blockErr = new ToolBlockedError(gated.reason || 'Tool stream chunk blocked by local safety hook.', {
-                code: gated.code || 'TOOL_OUTPUT_BLOCKED',
-                rule: gated.rule || null,
-              });
-              if (!streamBlockError) streamBlockError = blockErr;
-              controller.abort();
-              throw blockErr;
-            }
-            if (Array.isArray(gated?.releaseChunks)) {
-              for (const rel of gated.releaseChunks) {
-                await emitChunkEnvelope(rel);
+          const handleRawChunk = rawChunk => {
+            const task = chunkQueue.then(async () => {
+              controller.signal.throwIfAborted();
+              const seq = inSeq++;
+              const gated = await runStreamSlot({
+                phase: 'stream_chunk',
+                clientRef,
+                requestId: message.id,
+                streamId: message.id,
+                toolName: calledName,
+                providerName: ownerEntry.name,
+                seq,
+                signal: controller.signal,
+              }, rawChunk && typeof rawChunk === 'object' ? { ...rawChunk } : { type: 'text', text: String(rawChunk ?? '') });
+              if (gated?.blocked === true) {
+                const blockErr = new ToolBlockedError(gated.reason || 'Tool stream chunk blocked by local safety hook.', {
+                  code: gated.code || 'TOOL_OUTPUT_BLOCKED',
+                  rule: gated.rule || null,
+                });
+                if (!streamBlockError) streamBlockError = blockErr;
+                controller.abort();
+                throw blockErr;
               }
-              return;
-            }
-            if (gated?.heldBack !== true) {
-              await emitChunkEnvelope(gated?.chunk !== undefined ? gated.chunk : gated);
-            }
+              if (Array.isArray(gated?.releaseChunks)) {
+                for (const rel of gated.releaseChunks) {
+                  await emitChunkEnvelope(rel);
+                }
+                return;
+              }
+              if (gated?.heldBack !== true) {
+                await emitChunkEnvelope(gated?.chunk !== undefined ? gated.chunk : gated);
+              }
+            });
+            chunkQueue = task.catch(() => {});
+            return task;
           };
 
           try {
@@ -552,6 +544,7 @@ function normalizeErrorRpcId(raw) {
                 {
                   signal: controller.signal,
                   authorization: authorized.authorization,
+                  ...(execution && { execution }),
                   requestId: message.id,
                   emit: handleRawChunk,
                 },
@@ -560,6 +553,7 @@ function normalizeErrorRpcId(raw) {
               const rpcReply = await ownerEntry.impl.handleRpc(authorized.body, {
                 signal: controller.signal,
                 authorization: authorized.authorization,
+                ...(execution && { execution }),
                 requestId: message.id,
               });
               if (!isValidJsonRpcReply(rpcReply, authorized.body.id ?? null)) throw new Error('Invalid sandbox reply.');
@@ -572,11 +566,13 @@ function normalizeErrorRpcId(raw) {
                 {
                   signal: controller.signal,
                   authorization: authorized.authorization,
+                  ...(execution && { execution }),
                   requestId: message.id,
                 },
               );
             }
 
+            await chunkQueue;
             if (streamBlockError) {
               throw streamBlockError;
             }
@@ -610,6 +606,7 @@ function normalizeErrorRpcId(raw) {
             streamError = err;
             throw err;
           } finally {
+            await chunkQueue;
             if (!streamEnded) {
               streamEnded = true;
               const abortedFlag = Boolean(controller.signal.aborted);
@@ -644,6 +641,7 @@ function normalizeErrorRpcId(raw) {
           return ownerEntry.impl.handleRpc(authorized.body, {
             signal: controller.signal,
             authorization: authorized.authorization,
+            ...(execution && { execution }),
             requestId: message.id,
           });
         }
@@ -653,6 +651,7 @@ function normalizeErrorRpcId(raw) {
           {
             signal: controller.signal,
             authorization: authorized.authorization,
+            ...(execution && { execution }),
             requestId: message.id,
           },
         );

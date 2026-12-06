@@ -5,13 +5,44 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { promisify } from 'node:util';
 import { AUDIT_CODES, SlotError, VAULT_SLOT } from '@loomward/shared';
 import { startLoomWardDaemon } from '../src/daemon.mjs';
 import { ToolBlockedError } from '../src/pipeline.mjs';
 import { writeCapabilitiesSync } from '../../../local/capabilities.mjs';
+import { createNativeRuntime } from '../../../local/native-runtime.mjs';
+import { LocalApprovals } from '../../../local/approvals.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
+const execFileAsync = promisify(execFile);
+
+async function protectWindowsPrivateDir(dirPath) {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const shell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const quotedPath = `'${dirPath.replaceAll("'", "''")}'`;
+  const script = [
+    '$ErrorActionPreference = "Stop"',
+    '$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User',
+    '$acl = [Security.AccessControl.DirectorySecurity]::new()',
+    '$acl.SetAccessRuleProtection($true, $false)',
+    '$acl.SetOwner($sid)',
+    'foreach ($principal in @($sid, [Security.Principal.SecurityIdentifier]::new("S-1-5-18"))) {',
+    '  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($principal, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"))',
+    '}',
+    `[IO.Directory]::SetAccessControl(${quotedPath}, $acl)`,
+  ].join('; ');
+  await execFileAsync(
+    shell,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    {
+      env: { ...process.env, PSModulePath: path.join(path.dirname(shell), 'Modules') },
+      windowsHide: true,
+      timeout: 15000,
+    },
+  );
+}
 
 async function makeTempState(t) {
   const base = await fs.mkdtemp(path.join(os.homedir(), '.lw-phase1-'));
@@ -20,6 +51,9 @@ async function makeTempState(t) {
   const workspace = path.join(base, 'workspace');
   await fs.mkdir(stateDir, { mode: 0o700 });
   await fs.mkdir(workspace, { mode: 0o700 });
+  if (process.platform === 'win32') {
+    await protectWindowsPrivateDir(stateDir);
+  }
   t.after(async () => {
     assert.equal(path.dirname(base), os.homedir());
     assert.ok(path.basename(base).startsWith('.lw-phase1-'));
@@ -77,6 +111,9 @@ function createFakeSandboxRuntime({ onCall, onClose } = {}) {
 function createFakeMcpHub({ onCall, onClose } = {}) {
   let closed = false;
   return {
+    getApprovalContext() {
+      return { mode: 'mcp', serverId: 'demo', toolName: 'ping', policyDigest: 'a'.repeat(64) };
+    },
     getConfiguredToolScopes() {
       return new Map([['mcp__demo__ping', ['computer:read', 'computer:write', 'computer:execute']]]);
     },
@@ -98,6 +135,33 @@ function createFakeMcpHub({ onCall, onClose } = {}) {
     isClosed: () => closed,
   };
 }
+
+test('native approvals survive a stable restart and require review after the directory is replaced', async t => {
+  const { base, stateDir, workspace } = await makeTempState(t);
+  const makeRuntime = () => createNativeRuntime({ executionMode: 'native', sandbox: { enabled: false },
+    requireLocalApproval: true, roots: [workspace], stateDir, allowExec: false });
+  const approvals = new LocalApprovals(stateDir, 'https://bridge.example.test');
+  const body = { method: 'tools/call', params: { name: 'read_file', arguments: { path: 'settings.txt' } } };
+  const authorization = { userId: 'owner', clientId: 'local-test', scope: ['computer:read'] };
+  const original = await makeRuntime();
+  const pending = await approvals.authorize(body, authorization, { execution: original.approvalContext });
+  await original.close();
+  const same = await makeRuntime();
+  assert.deepEqual(same.approvalContext, original.approvalContext);
+  await same.close();
+  await approvePendingOnDisk(stateDir, pending.id);
+  await fs.rename(workspace, path.join(base, 'previous'));
+  await fs.mkdir(workspace);
+  const next = await makeRuntime();
+  try {
+    const review = await approvals.authorize(body, authorization, { execution: next.approvalContext });
+    assert.equal(review.approved, false);
+    assert.notEqual(review.id, pending.id);
+    await approvePendingOnDisk(stateDir, review.id);
+    assert.equal((await approvals.authorize(body, authorization, { execution: next.approvalContext })).approved, true);
+    assert.equal((await approvals.authorize(body, authorization, { execution: next.approvalContext })).approved, false);
+  } finally { await next.close(); }
+});
 
 test('startLoomWardDaemon boots frozen workspace RPM, mounts mcp-hub out-of-process, and enforces exact approval -> unlink -> claim ordering', async t => {
   const { stateDir, workspace } = await makeTempState(t);
@@ -190,7 +254,18 @@ test('startLoomWardDaemon boots frozen workspace RPM, mounts mcp-hub out-of-proc
     { requestId: 'req_mcp_1' },
   );
   assert.equal(extFirst.error.data.code, 'LOCAL_APPROVAL_REQUIRED');
-  await approvePendingOnDisk(stateDir, extFirst.error.data.approval_id);
+  const previousTarget = await approvePendingOnDisk(stateDir, extFirst.error.data.approval_id);
+  const pending = JSON.parse(await fs.readFile(previousTarget.reqFile, 'utf8'));
+  assert.deepEqual(pending.request.execution, fakeHub.getApprovalContext());
+  fakeHub.getApprovalContext = () => ({ ...pending.request.execution, policyDigest: 'b'.repeat(64) });
+  const reconfigured = await daemon.localIngress.dispatchRpc(
+    { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'mcp__demo__ping', arguments: { msg: 'hi' } } },
+    { requestId: 'req_mcp_rotated' },
+  );
+  assert.equal(reconfigured.error.data.code, 'LOCAL_APPROVAL_REQUIRED');
+  assert.notEqual(reconfigured.error.data.approval_id, extFirst.error.data.approval_id);
+  assert.deepEqual(events, ['sandbox:read_file']);
+  await approvePendingOnDisk(stateDir, reconfigured.error.data.approval_id);
   const extSecond = await daemon.localIngress.dispatchRpc(
     { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'mcp__demo__ping', arguments: { msg: 'hi' } } },
     { requestId: 'req_mcp_2' },
@@ -240,6 +315,7 @@ test('policy:rule@1 and tool:invoke@1@before block disallowed requests before to
 
   let extCtx;
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'sim-antileak',
@@ -457,6 +533,7 @@ test('Wave 2 hardening: sandbox lockdown blocks before approval, forceApproval c
   let forceExempt = false;
   let blockOutput = false;
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'mod-hook-ext',
@@ -732,6 +809,7 @@ test('Host native streaming pipeline enforces approval before streaming, support
     origin: 'https://bridge.example.test',
     workspaceRoots: [workspace],
     sandboxRuntime: createFakeSandboxRuntime(),
+    pluginSecretsBackend: 'posix-file',
     enableMcpHub: false,
     approvals: {
       async authorize(body) {
@@ -748,13 +826,20 @@ test('Host native streaming pipeline enforces approval before streaming, support
     },
     consoleConfig: {},
   });
-  t.after(() => daemon.stop());
+  t.after(async () => {
+    try {
+      admin.deleteSecret('stream-ext', 'LLM_KEY');
+      admin.deleteSecret('other-ext', 'LLM_KEY');
+    } catch {}
+    await daemon.stop();
+  });
 
   const admin = daemon.control.getService('host:plugin-secrets-admin');
   admin.setSecrets('stream-ext', { LLM_KEY: 'secret-for-stream-ext' });
   admin.setSecrets('other-ext', { LLM_KEY: 'secret-for-other-ext' });
 
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'stream-ext',
@@ -798,6 +883,7 @@ test('Host native streaming pipeline enforces approval before streaming, support
   });
 
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'other-ext',
@@ -819,8 +905,21 @@ test('Host native streaming pipeline enforces approval before streaming, support
   assert.equal(extAlphaSecrets.getSecret('LLM_KEY'), 'secret-for-stream-ext');
   assert.equal(extBetaSecrets.getSecret('LLM_KEY'), 'secret-for-other-ext');
   assert.deepEqual(extBetaSecrets.buildChildEnvBindings({ MY_ENV: 'LLM_KEY' }), { MY_ENV: 'secret-for-other-ext' });
-  const perm = (await fs.stat(path.join(stateDir, 'plugin-secrets', 'stream-ext.secrets.json'))).mode & 0o777;
-  assert.equal(perm, 0o600);
+  const backendInfo = admin.getBackendInfo();
+  if (backendInfo.backend === 'posix-file') {
+    if (process.platform !== 'win32') {
+      const perm = (await fs.stat(path.join(stateDir, 'plugin-secrets', 'stream-ext.secrets.json'))).mode & 0o777;
+      assert.equal(perm, 0o600);
+    }
+  } else {
+    const idxPath = path.join(stateDir, 'plugin-secrets', 'index.json');
+    const idxText = await fs.readFile(idxPath, 'utf8');
+    if (process.platform !== 'win32') {
+      assert.equal((await fs.stat(idxPath)).mode & 0o777, 0o600);
+    }
+    assert.equal(idxText.includes('secret-for-stream-ext'), false);
+    await assert.rejects(fs.access(path.join(stateDir, 'plugin-secrets', 'stream-ext.secrets.json')), { code: 'ENOENT' });
+  }
 
   // 1. Unapproved streaming request fails BEFORE tool runs or emits chunks.
   const emittedUnapproved = [];
@@ -887,6 +986,7 @@ test('tool:stream@1 before-hook blocks fail-closed, abort-race preserves TOOL_OU
   t.after(() => daemon.stop());
 
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'stream-before-guard',
@@ -1092,10 +1192,10 @@ test('startLoomWardDaemon enableAntileak auto/true/false and plugin-secrets requ
   // 5. plugin-secrets obeys requirePrivateState: false (while still rejecting symlinks) and enforces fstat mode when true.
   const { PLUGIN_SECRET_BINDER } = await import('@loomward/shared');
   const { createPluginSecretsStore } = await import('../src/plugin-secrets.mjs');
-  const relaxedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-relaxed-secrets-'));
+  const relaxedRoot = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'lw-relaxed-secrets-'));
   t.after(() => fs.rm(relaxedRoot, { recursive: true, force: true }));
   await fs.chmod(relaxedRoot, 0o755);
-  const relaxedStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: false });
+  const relaxedStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: false, backend: 'posix-file' });
   relaxedStore.adminView.setSecrets('demo-plugin', { API_KEY: 'val-123' });
   assert.equal(relaxedStore.adminView.listUnitsMeta().length, 1);
   assert.equal(relaxedStore.binderService[PLUGIN_SECRET_BINDER]('demo-plugin').getSecret('API_KEY'), 'val-123');
@@ -1105,7 +1205,7 @@ test('startLoomWardDaemon enableAntileak auto/true/false and plugin-secrets requ
   // Still readable with requirePrivateState: false, rejected with requirePrivateState: true on POSIX!
   assert.equal(relaxedStore.adminView.getUnitSecretMeta('demo-plugin').keys[0], 'API_KEY');
   if (process.platform !== 'win32') {
-    const strictStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: true });
+    const strictStore = createPluginSecretsStore({ stateDir: relaxedRoot, requirePrivateState: true, backend: 'posix-file' });
     assert.throws(() => strictStore.adminView.getUnitSecretMeta('demo-plugin'), /0700|0600|owner|writable/i);
   }
 });
@@ -1139,6 +1239,7 @@ test('Round 2 hardening: before-hook returning { blocked: true } without throwin
   t.after(() => daemon.stop());
 
   await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'r2-before-blocker',
@@ -1240,4 +1341,419 @@ test('native host serves approved roots and registered operations through the or
     assert(!restricted.includes('start_service') && !restricted.includes('write_file') && restricted.includes('service_status'));
     assert.ok((await call('stop_service', { name: 'test-instance' })).error);
   } finally { await daemon.stop(); }
+});
+
+test('stream_start block preserves approval, concurrent emit preserves order, and missing ledger reports explicit error', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  let authorizeCalls = 0;
+  let blockStart = true;
+
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    approvals: {
+      async authorize() {
+        authorizeCalls += 1;
+        return { approved: true, id: 'ap-stream-order', expiresAt: Date.now() + 60_000 };
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  await daemon.control.mountExtensionUnit({
+    inProcessForTest: true,
+    contract: {
+      schemaVersion: 1,
+      id: 'stream-order-test',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: ['tool:stream-order'],
+      consumes: ['tool:provider@1', 'tool:stream@1'],
+      registers: [{ slot: 'tool:provider@1', name: 'stream-order' }],
+      writes: { hooks: [{ slot: 'tool:stream@1', phase: 'before' }] },
+    },
+    trust: { autoApproveTrusted: true },
+    load: () => ({
+      name: 'stream-order-test',
+      apply(ctx) {
+        ctx.get('tool:provider@1').register('stream-order', {
+          ownsTool: name => name === 'mcp__order__stream',
+          getToolScopes: () => new Map([['mcp__order__stream', ['computer:write']]]),
+          checkToolEnabled: () => ({ enabled: true }),
+          listTools: () => [{ name: 'mcp__order__stream', inputSchema: { type: 'object', properties: {} } }],
+          async callToolStream(_name, _args, { emit }) {
+            // Fire concurrently without awaiting each emit; chunk #0 is delayed inside stream_chunk hook.
+            await Promise.all([
+              emit({ type: 'text', text: 'first' }),
+              emit({ type: 'text', text: 'second' }),
+              emit({ type: 'text', text: 'third' }),
+            ]);
+            return { content: [{ type: 'text', text: 'done' }] };
+          },
+          async callTool() { return { content: [] }; },
+        });
+        ctx.get('tool:stream@1').hook('before', async meta => {
+          if (meta.phase === 'stream_start' && blockStart) {
+            return { ...meta, blocked: true, code: 'TOOL_HOOK_BLOCKED', reason: 'Blocked at stream_start.' };
+          }
+          if (meta.phase === 'stream_chunk' && meta.seq === 0) {
+            await new Promise(r => setTimeout(r, 35));
+          }
+          return meta;
+        });
+      },
+    }),
+  });
+
+  const blocked = await daemon.localIngress.dispatchRpcStream(
+    { jsonrpc: '2.0', id: 'ord-1', method: 'tools/call', params: { name: 'mcp__order__stream', arguments: {} } },
+    { requestId: 'req_ord_1', onChunk: () => {} },
+  );
+  assert.equal(blocked.error.data.code, 'TOOL_HOOK_BLOCKED');
+  assert.equal(authorizeCalls, 0, 'stream_start block must run before consuming approval');
+
+  blockStart = false;
+  const received = [];
+  const ok = await daemon.localIngress.dispatchRpcStream(
+    { jsonrpc: '2.0', id: 'ord-2', method: 'tools/call', params: { name: 'mcp__order__stream', arguments: {} } },
+    { requestId: 'req_ord_2', onChunk: c => received.push(c) },
+  );
+  assert.equal(ok.result.content[0].text, 'done');
+  assert.equal(authorizeCalls, 1);
+  assert.deepEqual(received.map(c => c.seq), [0, 1, 2]);
+  assert.deepEqual(received.map(c => c.body.params.chunk.text), ['first', 'second', 'third']);
+
+  // Missing durable ledger on forced approval returns explicit ledger unavailability message.
+  const noStateDaemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    approvals: { async authorize() { return { approved: true, id: 'ap-nostate', expiresAt: Date.now() + 60_000 }; } },
+  });
+  t.after(() => noStateDaemon.stop());
+  await noStateDaemon.control.mountExtensionUnit({
+    inProcessForTest: true,
+    contract: {
+      schemaVersion: 1,
+      id: 'force-approval-nostate',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: [],
+      consumes: ['tool:invoke@1'],
+      writes: { hooks: [{ slot: 'tool:invoke@1', phase: 'before' }] },
+    },
+    trust: { autoApproveTrusted: true },
+    load: () => ({
+      name: 'force-approval-nostate',
+      apply(ctx) {
+        ctx.get('tool:invoke@1').hook('before', input => ({ ...input, forceApproval: true }));
+      },
+    }),
+  });
+  const forcedErr = await noStateDaemon.localIngress.dispatchRpc({
+    jsonrpc: '2.0', id: 'no-ledger', method: 'tools/call', params: { name: 'computer_context', arguments: {} },
+  });
+  assert.equal(forcedErr.error.message, 'Replay protection ledger is unavailable.');
+});
+
+test('daemon composes minimal local-core profile, discovers decisions/adapters, and fails closed on missing mandatory inspector', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+
+  // 1. Minimal local-core profile mounts only mandatory 'host' root plugin.
+  const coreDaemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    profile: 'local-core',
+    stateDir,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+  });
+  t.after(() => coreDaemon.stop());
+  assert.deepEqual(coreDaemon.control.roots().map(r => r.id), ['host']);
+  const initReply = await coreDaemon.localIngress.dispatchRpc({ jsonrpc: '2.0', id: 'core-init', method: 'initialize', params: {} });
+  assert.ok(initReply.result?.protocolVersion);
+
+  // 2. Configuring disabled providers fails closed instead of silently downgrading.
+  await assert.rejects(() => startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    profile: 'local-core',
+    stateDir,
+    relay: { origin: 'https://relay.example.test', bridgeToken: 'tok-123' },
+  }), /cloud-relay/);
+  await assert.rejects(() => startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    profile: 'local-core',
+    stateDir,
+    sandboxConfig: { sandbox: { enabled: true } },
+  }), /sandbox/);
+  await assert.rejects(() => startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    profile: 'local-core',
+    stateDir,
+    consoleConfig: { host: '127.0.0.1', consolePort: 0 },
+  }), /console/);
+
+  // 3. Auto-discovery mounts decisions & external-adapters from stateDir config files without blocking core.
+  await fs.mkdir(path.join(stateDir, 'decisions'), { mode: 0o700 });
+  await fs.writeFile(path.join(stateDir, 'decisions/config.json'), JSON.stringify({
+    baseUrl: 'http://127.0.0.1:19876',
+    spawnService: false,
+  }), { mode: 0o600 });
+  await fs.mkdir(path.join(stateDir, 'adapters'), { mode: 0o700 });
+  await fs.writeFile(path.join(stateDir, 'adapters/config.json'), JSON.stringify({
+    cloudforge: { origin: 'https://cloudforge.example.test' },
+  }), { mode: 0o600 });
+
+  const composed = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    profile: 'full',
+    stateDir,
+    origin: 'https://bridge.example.test',
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    enableAntileak: false,
+    mandatoryInspectors: ['antileak'],
+    enableDecisions: 'auto',
+    enableAdapters: 'auto',
+  });
+  t.after(() => composed.stop());
+
+  const mountedIds = composed.control.units().map(u => u.id).sort();
+  assert.deepEqual(mountedIds, ['decisions', 'external-adapters']);
+  const healthBefore = composed.getComponentHealth();
+  assert.equal(healthBefore.find(c => c.id === 'antileak')?.status, 'unavailable-fail-closed');
+
+  // Non-exempt tool call is blocked fail-closed when mandatory antileak is unavailable, while exempt control stays available.
+  const blockedRead = await composed.localIngress.dispatchRpc({
+    jsonrpc: '2.0', id: 'mand-block', method: 'tools/call', params: { name: 'read_file', arguments: { path: 'a.txt' } },
+  });
+  assert.equal(blockedRead.error?.data?.code, 'MANDATORY_INSPECTOR_UNAVAILABLE');
+
+  const exemptStop = await composed.localIngress.dispatchRpc({
+    jsonrpc: '2.0', id: 'mand-stop', method: 'tools/call', params: { name: 'stop_command', arguments: { command_id: 'c-1' } },
+  }, { scope: ['computer:read', 'computer:execute'] });
+  assert.equal(exemptStop.error, undefined);
+
+  assert.equal(await composed.unmountComponent('decisions'), true);
+  assert.equal(composed.getComponentHealth().find(c => c.id === 'decisions')?.status, 'unmounted');
+});
+
+test('Phase 3A: resolvePluginSecretBackend enforces OS rules, owner posix-file preference, and explicit rejections', async t => {
+  const { stateDir } = await makeTempState(t);
+  const { resolvePluginSecretBackend } = await import('../src/plugin-secrets.mjs');
+
+  assert.equal(resolvePluginSecretBackend({ requested: 'auto', stateDir: null }), 'memory');
+  assert.equal(resolvePluginSecretBackend({ requested: 'auto', stateDir, requirePrivateState: false, platform: 'win32' }), 'posix-file');
+  assert.equal(resolvePluginSecretBackend({ requested: 'auto', stateDir, platform: 'win32' }), 'windows-dpapi');
+  assert.equal(resolvePluginSecretBackend({
+    requested: 'auto', stateDir, platform: 'darwin', probes: { canUseMacosKeychain: () => true },
+  }), 'macos-keychain');
+  assert.throws(() => resolvePluginSecretBackend({
+    requested: 'auto', stateDir, platform: 'darwin', probes: { canUseMacosKeychain: () => false },
+  }), /Keychain is unavailable or locked/i);
+  assert.equal(resolvePluginSecretBackend({
+    requested: 'auto', stateDir, platform: 'linux', probes: { canUseLinuxSecretService: () => true },
+  }), 'linux-secret-service');
+  assert.equal(resolvePluginSecretBackend({
+    requested: 'auto', stateDir, platform: 'linux', probes: { canUseLinuxSecretService: () => false },
+  }), 'posix-file');
+
+  // Owner secrets.meta.json posix-file choice is honored automatically across platforms.
+  await fs.writeFile(path.join(stateDir, 'secrets.meta.json'), JSON.stringify({ backend: 'posix-file' }), { mode: 0o600 });
+  assert.equal(resolvePluginSecretBackend({ requested: 'auto', stateDir, platform: 'win32' }), 'posix-file');
+  assert.equal(resolvePluginSecretBackend({
+    requested: 'auto', stateDir, platform: 'linux', probes: { canUseLinuxSecretService: () => true },
+  }), 'posix-file');
+
+  // Explicit platform mismatches & unknown backends fail closed.
+  assert.throws(() => resolvePluginSecretBackend({ requested: 'windows-dpapi', stateDir, platform: 'linux' }), /requires Windows/);
+  assert.throws(() => resolvePluginSecretBackend({ requested: 'macos-keychain', stateDir, platform: 'linux' }), /requires macOS/);
+  assert.throws(() => resolvePluginSecretBackend({ requested: 'linux-secret-service', stateDir, platform: 'darwin' }), /requires Linux/);
+  assert.throws(() => resolvePluginSecretBackend({ requested: 'bogus', stateDir }), /Unsupported plugin secret backend/);
+});
+
+test('Phase 3A: plugin-secrets OS keyring adapter isolates secrets, omits plaintext from index.json, and cleans empty entries', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const { PLUGIN_SECRET_BINDER } = await import('@loomward/shared');
+  const { createPluginSecretsStore } = await import('../src/plugin-secrets.mjs');
+
+  const backing = new Map();
+  const deletes = [];
+  const adapter = {
+    name: 'mock-os-keyring',
+    read: unitId => backing.get(unitId) ?? null,
+    write: (unitId, rec) => { backing.set(unitId, structuredClone(rec)); },
+    delete: unitId => { deletes.push(unitId); backing.delete(unitId); },
+  };
+
+  const store = createPluginSecretsStore({ stateDir, workspaceRoots: [workspace], backendAdapter: adapter });
+  const info = store.adminView.getBackendInfo();
+  assert.equal(info.backend, 'mock-os-keyring');
+  assert.equal(info.encryptedAtRest, true);
+  assert.match(info.service, /^cbnv\.loomward\.plugin-secrets\.[a-f0-9]{16}$/);
+
+  const metaAlpha = store.adminView.setSecrets('alpha-ext', {
+    API_KEY: 'SUPER_SECRET_ALPHA_12345',
+    SECOND_KEY: 'SECOND_VAL',
+  });
+  store.adminView.setSecrets('beta-ext', { API_KEY: 'SUPER_SECRET_BETA_999' });
+  assert.deepEqual(metaAlpha.keys, ['API_KEY', 'SECOND_KEY']);
+
+  const idxFile = path.join(stateDir, 'plugin-secrets', 'index.json');
+  const idxText = await fs.readFile(idxFile, 'utf8');
+  assert.equal(idxText.includes('SUPER_SECRET_'), false);
+  const idxJson = JSON.parse(idxText);
+  assert.equal(idxJson.backend, 'mock-os-keyring');
+  assert.deepEqual(idxJson.units['alpha-ext'].keys, ['API_KEY', 'SECOND_KEY']);
+  await assert.rejects(fs.access(path.join(stateDir, 'plugin-secrets', 'alpha-ext.secrets.json')), { code: 'ENOENT' });
+
+  const alphaScoped = store.binderService[PLUGIN_SECRET_BINDER]('alpha-ext');
+  const betaScoped = store.binderService[PLUGIN_SECRET_BINDER]('beta-ext');
+  assert.equal(alphaScoped.getSecret('API_KEY'), 'SUPER_SECRET_ALPHA_12345');
+  assert.equal(betaScoped.getSecret('API_KEY'), 'SUPER_SECRET_BETA_999');
+  assert.deepEqual(alphaScoped.buildChildEnvBindings({ EXT_TOKEN: 'API_KEY' }), { EXT_TOKEN: 'SUPER_SECRET_ALPHA_12345' });
+
+  assert.equal(store.adminView.deleteSecret('beta-ext', 'API_KEY').deleted, true);
+  assert.deepEqual(deletes, ['beta-ext']);
+  assert.equal(backing.has('beta-ext'), false);
+  assert.equal(betaScoped.hasSecret('API_KEY'), false);
+  assert.deepEqual(store.adminView.getUnitSecretMeta('beta-ext').keys, []);
+});
+
+test('Phase 3A: legacy plaintext plugin secrets auto-migrate safely and preserve legacy file if keyring fails', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const { PLUGIN_SECRET_BINDER } = await import('@loomward/shared');
+  const { createPluginSecretsStore } = await import('../src/plugin-secrets.mjs');
+
+  const pluginDir = path.join(stateDir, 'plugin-secrets');
+  await fs.mkdir(pluginDir, { mode: 0o700 });
+  const legacyFile = path.join(pluginDir, 'legacy-unit.secrets.json');
+  const secretCanary = 'LEGACY_CANARY_KEY_MUST_NOT_LEAK_777';
+  await fs.writeFile(legacyFile, JSON.stringify({
+    version: 1,
+    unitId: 'legacy-unit',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    secrets: { LEGACY_TOKEN: secretCanary },
+  }), { mode: 0o600 });
+
+  // 1. Simulated keyring write failure MUST preserve legacy file intact and omit secret from error.
+  const failingStore = createPluginSecretsStore({
+    stateDir,
+    workspaceRoots: [workspace],
+    backendAdapter: {
+      name: 'failing-keyring',
+      read: () => null,
+      write: (_id, rec) => { throw new Error(`Keyring locked while storing ${rec.secrets.LEGACY_TOKEN}`); },
+      delete: () => {},
+    },
+  });
+  assert.throws(() => failingStore.adminView.getUnitSecretMeta('legacy-unit'), err => {
+    assert.match(err.message, /migrate legacy plugin secrets/i);
+    assert.equal(err.message.includes(secretCanary), false);
+    return true;
+  });
+  assert.equal(await fs.access(legacyFile).then(() => true, () => false), true, 'Legacy file must remain intact on migration failure');
+
+  // 2. Working keyring migrates legacy file, updates index.json, and deletes plaintext legacy JSON.
+  const backing = new Map();
+  const workingStore = createPluginSecretsStore({
+    stateDir,
+    workspaceRoots: [workspace],
+    backendAdapter: {
+      name: 'working-keyring',
+      read: id => backing.get(id) ?? null,
+      write: (id, rec) => { backing.set(id, structuredClone(rec)); },
+      delete: id => { backing.delete(id); },
+    },
+  });
+  const metas = workingStore.adminView.listUnitsMeta();
+  assert.equal(metas.length, 1);
+  assert.equal(metas[0].unitId, 'legacy-unit');
+  assert.deepEqual(metas[0].keys, ['LEGACY_TOKEN']);
+  await assert.rejects(fs.access(legacyFile), { code: 'ENOENT' });
+  assert.equal(workingStore.binderService[PLUGIN_SECRET_BINDER]('legacy-unit').getSecret('LEGACY_TOKEN'), secretCanary);
+});
+
+test('Phase 4: killing mandatory antileak worker with SIGKILL latches MANDATORY_INSPECTOR_UNAVAILABLE fail-closed', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const events = [];
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: false,
+    enableAntileak: true,
+    mandatoryInspectors: ['antileak'],
+    record: (event, fields) => events.push({ event, fields }),
+  });
+  t.after(() => daemon.stop());
+
+  const antileakUnit = daemon.control.units().find(u => u.id === 'antileak');
+  assert.ok(antileakUnit, 'antileak unit should be mounted');
+  assert.equal(antileakUnit.mode, 'out-of-process');
+  assert.ok(Number.isInteger(antileakUnit.pid) && antileakUnit.pid > 0 && antileakUnit.pid !== process.pid);
+
+  process.kill(antileakUnit.pid, 'SIGKILL');
+
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline) {
+    if (daemon.getKernelSummary()?.unavailableMandatoryInspectors?.includes('antileak')) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+
+  assert.equal(
+    daemon.getKernelSummary().unavailableMandatoryInspectors.includes('antileak'),
+    true,
+    'Mandatory antileak inspector must latch fail-closed on unexpected worker SIGKILL',
+  );
+  const health = daemon.getComponentHealth().find(c => c.id === 'antileak');
+  assert.equal(health?.status, 'unavailable-fail-closed');
+  assert.equal(
+    events.some(e => e.event === 'extension_worker_exited' && e.fields?.componentId === 'antileak' && e.fields?.mandatory === true),
+    true,
+  );
+
+  const blocked = await daemon.localIngress.dispatchRpc(
+    { jsonrpc: '2.0', id: 'sigkill-1', method: 'tools/call', params: { name: 'read_file', arguments: { path: 'readme.md' } } },
+    { requestId: 'req_sigkill_latch' },
+  );
+  assert.equal(blocked.error?.data?.code, 'MANDATORY_INSPECTOR_UNAVAILABLE');
+});
+
+test('Phase 4: daemon.stop() cleanly terminates all out-of-process extension worker processes', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const daemon = await startLoomWardDaemon({
+    rootDir: REPO_ROOT,
+    stateDir,
+    workspaceRoots: [workspace],
+    sandboxRuntime: createFakeSandboxRuntime(),
+    enableMcpHub: true,
+    enableAntileak: true,
+  });
+  t.after(() => daemon.stop());
+
+  const workerUnits = daemon.control.units().filter(u => u.mode === 'out-of-process');
+  const pids = workerUnits.map(u => u.pid);
+  assert.ok(workerUnits.some(u => u.id === 'mcp-hub'));
+  assert.ok(workerUnits.some(u => u.id === 'antileak'));
+  assert.ok(pids.length >= 2);
+  for (const pid of pids) {
+    assert.ok(Number.isInteger(pid) && pid > 0 && pid !== process.pid);
+    assert.doesNotThrow(() => process.kill(pid, 0));
+  }
+
+  await daemon.stop();
+
+  for (const pid of pids) {
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  }
 });

@@ -81,6 +81,7 @@ function canUseMacosKeychain() {
   if (process.platform !== 'darwin' || !fs.existsSync(keychainExecutable())) return false;
   try {
     execFileSync(keychainExecutable(), ['default-keychain'], { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
+    execFileSync(keychainExecutable(), ['show-keychain-info'], { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
     return true;
   } catch {
     return false;

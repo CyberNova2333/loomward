@@ -4,11 +4,27 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requiresApproval, approvalSubject, digest } from './request-policy.mjs';
-import { REQUEST_FILE, MAX_RECORD_BYTES, MAX_APPROVED_RECORD_BYTES, readJson, validRequest, atomicJson, removeRequest } from './approval-store.mjs';
+import { REQUEST_FILE, MAX_RECORD_BYTES, MAX_APPROVED_RECORD_BYTES, MAX_CLOCK_SKEW_MS, readJson, validRequest, atomicJson, removeRequest } from './approval-store.mjs';
 
 const TTL = 5 * 60 * 1000;
 const MAX_PENDING = 64;
 const MAX_PER_CLIENT = 8;
+
+// Hold the durable ledger slot only while checking approval and recording intent.
+export function authorizeAndClaim({ channel, authorized, message, options, durableReceipts, transientReceipts }) {
+  const authorize = async claimDurable => {
+    const approval = await channel.authorize(authorized.body, authorized.authorization, options);
+    if (approval?.approved !== true) return { approval };
+    options.signal?.throwIfAborted();
+    let claim = transientReceipts?.claim(message);
+    if (claimDurable && (!claim || claim.acquired)) claim = await claimDurable(message);
+    return { approval, claim };
+  };
+  if (!durableReceipts) return authorize();
+  if (typeof durableReceipts.withCapacity === 'function') return durableReceipts.withCapacity(authorize);
+  // Injected ledgers from earlier host releases implement inspect/claim only.
+  return authorize(message => durableReceipts.claim(message));
+}
 
 export class LocalApprovals {
   constructor(stateDir, origin, { now = Date.now } = {}) {
@@ -78,7 +94,7 @@ export class LocalApprovals {
             clientId: pending.request.authorization?.clientId,
           };
           this.cache.set(id, summary);
-        } else if (summary.expiresAt <= now || summary.createdAt > now || summary.expiresAt - summary.createdAt !== TTL) {
+        } else if (summary.expiresAt <= now || summary.createdAt > now + MAX_CLOCK_SKEW_MS || summary.expiresAt - summary.createdAt !== TTL) {
           this.cache.delete(id);
           await removeRequest(this.directory, id);
           continue;

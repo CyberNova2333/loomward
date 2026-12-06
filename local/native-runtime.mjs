@@ -21,10 +21,35 @@ export async function createNativeRuntime(config) {
   if (!Array.isArray(config.roots) || !config.roots.length || config.roots.length > 32) {
     throw new Error('Native operation requires between 1 and 32 approved directories.');
   }
+  const sensitiveDirs = (process.platform === 'win32'
+    ? [
+        process.env.SystemRoot || 'C:\\Windows',
+        'C:\\Program Files',
+        path.join(os.homedir(), '.ssh'),
+        path.join(os.homedir(), '.gnupg'),
+        path.join(os.homedir(), '.aws'),
+      ]
+    : [
+        '/etc',
+        '/proc',
+        '/sys',
+        '/dev',
+        '/boot',
+        path.join(os.homedir(), '.ssh'),
+        path.join(os.homedir(), '.gnupg'),
+        path.join(os.homedir(), '.aws'),
+      ]);
+  const resolvedSensitive = await Promise.all(sensitiveDirs.map(dir => fs.realpath(dir).catch(() => path.resolve(dir))));
   const roots = await Promise.all(config.roots.map(async root => {
-    if (typeof root !== 'string' || !path.isAbsolute(root) || path.normalize(root) !== await fs.realpath(root) ||
-        beneath(os.homedir(), root) || root === path.parse(root).root) throw new Error('Invalid native workspace root.');
-    return root;
+    if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('Invalid native workspace root.');
+    const resolved = await fs.realpath(root);
+    if (path.resolve(root) !== resolved || beneath(os.homedir(), resolved) || resolved === path.parse(resolved).root) {
+      throw new Error('Invalid native workspace root.');
+    }
+    if (resolvedSensitive.some(dir => beneath(resolved, dir) || beneath(dir, resolved))) {
+      throw new Error('Sensitive system or credential directories cannot be mounted as native roots.');
+    }
+    return resolved;
   }));
   const services = normalizeNativeServices(config.nativeServices ?? []);
   const definitions = buildNativeTools(services);
@@ -37,14 +62,14 @@ export async function createNativeRuntime(config) {
   const files = await createToolRuntime({
     ...config, roots, allowExec: false, executionMode: 'native',
     protectedPaths: [path.resolve(import.meta.dirname, '..'), ...(config.nodeRoot ? [config.nodeRoot] : [])],
-    async beforeReplace(file) {
-      for (const [root, guard] of guards) {
-        if (beneath(file, root)) await guard('/workspace/' + path.relative(root, file).split(path.sep).join('/'));
-      }
+    async beforeReplace(file, root) {
+      const guard = guards.get(root);
+      if (guard) await guard('/workspace/' + path.relative(root, file).split(path.sep).join('/'));
     },
   });
   const defaultCwd = await fs.realpath(config.defaultCwd || roots[0]);
-  const approvalContext = Object.freeze({ mode: 'native', defaultCwd, policyDigest: digest({ roots, services, defaultCwd }) });
+  const approvalContext = Object.freeze({ mode: 'native', defaultCwd,
+    policyDigest: digest({ roots, rootIdentities: files.rootIdentities, services, defaultCwd }) });
   let closed = false;
   const shutdown = new AbortController();
   return {

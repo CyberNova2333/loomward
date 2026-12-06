@@ -13,17 +13,17 @@ export function beneath(candidate, root) {
   return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
 }
 const identity = info => `${info.dev}:${info.ino}`;
-const version = info => `${identity(info)}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+const version = info => `${identity(info)}:${info.size}:${info.mtimeNs ?? info.mtimeMs}:${info.ctimeNs ?? info.ctimeMs}`;
 function regular(info) {
   if (!info.isFile()) deny('Expected a regular file.');
-  if (info.nlink !== 1) deny('Files with multiple hard links are not exposed.');
+  if (info.nlink !== 1n && info.nlink !== 1) deny('Files with multiple hard links are not exposed.');
 }
 
 // This is defense in depth inside the container's mount boundary, not an OS
 // sandbox. A hostile process with namespace write access can race string APIs.
 export async function createFilePolicy(config, checkpoint) {
   const roots = [...new Set(await Promise.all(config.roots.map(p => fs.realpath(p))))];
-  for (const root of roots) if (!(await fs.stat(root)).isDirectory()) throw new Error('Approved roots must be directories.');
+  for (const root of roots) if (!(await fs.stat(root, { bigint: true })).isDirectory()) throw new Error('Approved roots must be directories.');
   // A mounted Linux workspace has its own mount boundary. In native mode also
   // pin the chosen directory and compare its canonical spelling (including case).
   const nativeRoots = config.executionMode === 'native'
@@ -35,9 +35,13 @@ export async function createFilePolicy(config, checkpoint) {
     if (protectedPaths.some(protectedPath => beneath(root, protectedPath) || beneath(protectedPath, root))) throw new Error('Approved work roots must be separate from private state and trusted runtime directories.');
   }
   const defaultCwd = await fs.realpath(config.defaultCwd || roots[0]);
+  const orderedRoots = [...roots].sort((a, b) => b.length - a.length);
+  function owningRoot(file) {
+    return orderedRoots.find(root => nativeRoots ? inNativeRoot(file, root) : beneath(file, root));
+  }
   function permitted(file) {
     if (protectedPaths.some(protectedPath => beneath(file, protectedPath))) deny('The private connector state and trusted runtime paths are not exposed.');
-    if (!roots.some(root => nativeRoots ? inNativeRoot(file, root) : beneath(file, root))) deny('Path is outside approved file roots.');
+    if (!owningRoot(file)) deny('Path is outside approved file roots.');
   }
   permitted(defaultCwd);
 
@@ -46,8 +50,7 @@ export async function createFilePolicy(config, checkpoint) {
     if (input !== undefined && (typeof input !== 'string' || !input.isWellFormed())) deny('Invalid Unicode file path.');
     const requested = path.resolve(defaultCwd, input ?? '.');
     permitted(requested);
-    const root = roots.filter(value => nativeRoots ? inNativeRoot(requested, value) : beneath(requested, value))
-      .sort((a, b) => b.length - a.length)[0];
+    const root = owningRoot(requested);
     if (nativeRoots && (await fs.realpath(root) !== root || identity(await fs.lstat(root, { bigint: true })) !== nativeRoots.get(root))) {
       deny('Approved directory changed. Restart the connector after reviewing the directory.');
     }
@@ -57,11 +60,11 @@ export async function createFilePolicy(config, checkpoint) {
       checkpoint();
       cursor = path.join(cursor, components[index]);
       let info;
-      try { info = await fs.lstat(cursor); }
+      try { info = await fs.lstat(cursor, { bigint: true }); }
       catch (error) { if (create && index === components.length - 1 && error.code === 'ENOENT') break; throw error; }
       if (info.isSymbolicLink()) deny('Symbolic links and junctions are not exposed; target may be outside approved roots.');
       if (index !== components.length - 1 && !info.isDirectory()) deny('Expected a directory.');
-      if (info.isFile() && info.nlink !== 1) deny('Files with multiple hard links are not exposed.');
+      if (info.isFile() && info.nlink !== 1n) deny('Files with multiple hard links are not exposed.');
     }
     const actual = await fs.realpath(requested).catch(async error => {
       if (!create || error.code !== 'ENOENT') throw error;
@@ -69,21 +72,21 @@ export async function createFilePolicy(config, checkpoint) {
     });
     permitted(actual);
     if (normalized(actual) !== normalized(requested)) deny('Path changed or uses a filesystem alias.');
-    if (directory && !(await fs.lstat(actual)).isDirectory()) deny('Expected a directory.');
+    if (directory && !(await fs.lstat(actual, { bigint: true })).isDirectory()) deny('Expected a directory.');
     checkpoint();
     return actual;
   }
 
   async function openRead(file) {
     file = await resolve(file);
-    const before = await fs.lstat(file);
+    const before = await fs.lstat(file, { bigint: true });
     regular(before);
     const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
     try {
-      const info = await handle.stat();
+      const info = await handle.stat({ bigint: true });
       regular(info);
       await resolve(file);
-      const current = await fs.lstat(file);
+      const current = await fs.lstat(file, { bigint: true });
       regular(current);
       if (identity(info) !== identity(before) || identity(info) !== identity(current)) deny('File identity changed while opening. Retry after the local writer finishes.');
       checkpoint();
@@ -94,8 +97,8 @@ export async function createFilePolicy(config, checkpoint) {
   async function readSmall(file, maximum = 1024 * 1024, onRead = () => {}) {
     const { handle, info } = await openRead(file);
     try {
-      if (info.size > maximum) deny('File exceeds the edit/search byte limit.');
-      const content = Buffer.alloc(info.size);
+      if (info.size > BigInt(maximum)) deny('File exceeds the edit/search byte limit.');
+      const content = Buffer.alloc(Number(info.size));
       let bytes = 0;
       while (bytes < content.length) {
         checkpoint();
@@ -113,10 +116,10 @@ export async function createFilePolicy(config, checkpoint) {
 
   async function assertReadStable(file, handle, prior) {
     checkpoint();
-    const opened = await handle.stat();
+    const opened = await handle.stat({ bigint: true });
     regular(opened);
     await resolve(file);
-    const current = await fs.lstat(file);
+    const current = await fs.lstat(file, { bigint: true });
     regular(current);
     if (version(opened) !== version(prior) || version(current) !== version(prior)) deny('File changed during read. Retry after the local writer finishes.');
     checkpoint();
@@ -124,9 +127,20 @@ export async function createFilePolicy(config, checkpoint) {
 
   async function assertVersion(file, prior) {
     const resolved = await resolve(file, { create: prior === null });
-    const current = await fs.lstat(resolved).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+    const current = await fs.lstat(resolved, { bigint: true }).catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
     if (current) regular(current);
     if (prior === null ? current !== null : current === null || version(prior) !== version(current)) deny('File changed before commit. Read it again.');
+  }
+
+  async function assertCanDelete(file, handle, prior) {
+    if (nativeRoots && process.platform !== 'win32') {
+      const { canDeleteNativeFile } = await import('./posix-replacement.mjs');
+      if (!await canDeleteNativeFile(handle, prior)) deny('Native deletion cannot verify or preserve this file’s ownership, permissions or extended attributes.');
+    }
+  }
+
+  async function beforeDelete(file) {
+    await config.beforeReplace?.(file, owningRoot(file));
   }
 
   async function atomicWrite(file, content, { overwrite = false, prior = null } = {}) {
@@ -136,7 +150,15 @@ export async function createFilePolicy(config, checkpoint) {
     let handle;
     try {
       handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o600);
-      const created = await handle.stat();
+      const created = await handle.stat({ bigint: true });
+      if (prior && nativeRoots && process.platform !== 'win32') {
+        const { handle: original, info } = await openRead(file);
+        try {
+          if (version(info) !== version(prior)) deny('File changed before commit. Read it again.');
+          const { canReplaceNativeFile } = await import('./posix-replacement.mjs');
+          if (!await canReplaceNativeFile(original, handle, prior)) deny('Native atomic replacement cannot verify or preserve this file’s ownership, permissions or extended attributes.');
+        } finally { await original.close(); }
+      }
       const bytes = Buffer.from(content, 'utf8');
       for (let offset = 0; offset < bytes.length;) {
         checkpoint();
@@ -146,12 +168,12 @@ export async function createFilePolicy(config, checkpoint) {
       }
       // Keep ordinary permission bits on replacement, but never carry setuid,
       // setgid or sticky bits from a project file into a new inode.
-      if (prior !== null && process.platform !== 'win32') await handle.chmod(prior.mode & 0o777);
+      if (prior !== null && process.platform !== 'win32') await handle.chmod(Number(prior.mode & 0o777n));
       await handle.sync();
       await handle.close(); handle = null;
       await resolve(temporary);
-      if (identity(await fs.lstat(temporary)) !== identity(created)) deny('Temporary file identity changed.');
-      if (overwrite && prior !== null) await config.beforeReplace?.(file);
+      if (identity(await fs.lstat(temporary, { bigint: true })) !== identity(created)) deny('Temporary file identity changed.');
+      if (overwrite && prior !== null) await config.beforeReplace?.(file, owningRoot(file));
       if (overwrite) await assertVersion(file, prior);
       else await resolve(file, { create: true });
       checkpoint();
@@ -167,5 +189,6 @@ export async function createFilePolicy(config, checkpoint) {
       await fs.unlink(temporary).catch(() => {});
     }
   }
-  return { roots, defaultCwd, protectedPaths, permitted, resolve, openRead, readSmall, assertReadStable, assertVersion, atomicWrite };
+  const rootIdentities = nativeRoots ? Object.freeze([...nativeRoots.values()]) : undefined;
+  return { roots, rootIdentities, defaultCwd, protectedPaths, permitted, resolve, openRead, readSmall, assertReadStable, assertVersion, assertCanDelete, beforeDelete, atomicWrite };
 }

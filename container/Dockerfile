@@ -12,8 +12,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     python3 python3-pip python3-venv pipx \
     golang-go rustc cargo openjdk-21-jdk-headless maven \
     && rm -rf /var/lib/apt/lists/*
-RUN npm install --global --ignore-scripts pnpm@12.15.0 typescript@7.0.2 \
-    && npm install --global wrangler@4.154.0 \
+RUN npm install --global --ignore-scripts pnpm@12.6.0 typescript@7.0.2 \
+    && npm install --global --ignore-scripts wrangler@4.154.0 \
     && npm cache clean --force
 RUN mkdir -p /opt/bridge/local /opt/bridge/container /home/developer /workspace /opt/private \
     && chown 1000:1000 /home/developer \

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
-import { PLUGIN_SECRETS_ADMIN_SERVICE, PLUGIN_SECRETS_SLOT, VAULT_SLOT } from '@loomward/shared';
+import { APPROVAL_EXEMPT_TOOLS, PLUGIN_SECRETS_ADMIN_SERVICE, PLUGIN_SECRETS_SLOT, VAULT_SLOT } from '@loomward/shared';
+
+const EXEMPT_TOOL_SET = new Set(APPROVAL_EXEMPT_TOOLS);
 import { LocalApprovals } from '../../../local/approvals.mjs';
 import { RequestReceipts, TransientReceipts, StopReceipts } from '../../../local/receipts.mjs';
 import { createHostVaultBackend } from './vault.mjs';
@@ -11,7 +13,7 @@ import { createLocalMcpIngress } from './ingress-local.mjs';
 
 export { contract } from './contract.mjs';
 export { createHostVaultBackend } from './vault.mjs';
-export { createPluginSecretsStore } from './plugin-secrets.mjs';
+export { createPluginSecretsStore, resolvePluginSecretBackend } from './plugin-secrets.mjs';
 export { ToolBlockedError, createCapabilityPolicyRule, createToolDispatchPipeline } from './pipeline.mjs';
 export { createCloudflareRelayIngress } from './ingress-relay.mjs';
 export { createLocalMcpIngress } from './ingress-local.mjs';
@@ -50,6 +52,21 @@ export function apply(ctx, config = {}) {
     policySlot.register('host-capabilities', createCapabilityPolicyRule());
   }
 
+  if (invokeSlot && typeof config.mandatoryInspectorCheck === 'function') {
+    invokeSlot.hook('before', input => {
+      if (EXEMPT_TOOL_SET.has(input.toolName)) return input;
+      const outcome = config.mandatoryInspectorCheck(input);
+      if (!outcome || outcome.blocked !== true) return input;
+      return {
+        ...input,
+        blocked: true,
+        code: outcome.code || 'MANDATORY_INSPECTOR_UNAVAILABLE',
+        rule: outcome.rule || 'mandatory-inspector',
+        reason: outcome.reason || 'Mandatory content inspector is unavailable (fail-closed).',
+      };
+    }, { order: 0 });
+  }
+
   const approvals = config.approvals ?? (stateDir ? new LocalApprovals(stateDir, origin) : null);
   approvals?.ready?.catch(() => {});
   if (approvalSlot && approvals) {
@@ -65,6 +82,7 @@ export function apply(ctx, config = {}) {
     stateDir,
     workspaceRoots: Array.isArray(config.workspaceRoots) ? config.workspaceRoots : [],
     requirePrivateState: config.requirePrivateState !== false,
+    ...(config.pluginSecretsBackend ? { backend: config.pluginSecretsBackend } : {}),
     onSecretsChanged: config.onPluginSecretsChanged,
   });
 

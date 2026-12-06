@@ -148,8 +148,9 @@ export async function createToolRuntime(config) {
       const length = bounded(args.max_bytes, 65536, 1, MAX_TEXT, 'max_bytes');
       const { handle, info } = await policy.openRead(file);
       try {
+        const fileSize = Number(info.size);
         // Up to three look-ahead bytes let us avoid splitting a four-byte code point.
-        const buffer = Buffer.alloc(Math.min(length + 3, Math.max(0, info.size - offset)));
+        const buffer = Buffer.alloc(Math.min(length + 3, Math.max(0, fileSize - offset)));
         let available = 0;
         while (available < buffer.length) {
           checkpoint();
@@ -168,7 +169,7 @@ export async function createToolRuntime(config) {
         try { decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content); }
         catch { fail('File content is not valid UTF-8. Convert its encoding before using text tools.'); }
         await policy.assertReadStable(file, handle, info);
-        return { path: file, content: decoded, offset, bytes_read: count, size: info.size, truncated: offset + count < info.size, next_offset: offset + count < info.size ? offset + count : null, sha256: offset === 0 && count === info.size ? digest(content) : null };
+        return { path: file, content: decoded, offset, bytes_read: count, size: fileSize, truncated: offset + count < fileSize, next_offset: offset + count < fileSize ? offset + count : null, sha256: offset === 0 && count === fileSize ? digest(content) : null };
       } finally { await handle.close(); }
     },
     async write_file(args) {
@@ -209,8 +210,31 @@ export async function createToolRuntime(config) {
       return mutate(file, async () => {
         if (!(await fs.lstat(file)).isFile()) fail('Only regular files can be deleted.');
         const { handle, info } = await policy.openRead(file);
-        await handle.close();
-        if (args.expected_sha256 !== undefined) expected((await loadSmallFile(file)).content, args.expected_sha256);
+        try {
+          if (args.expected_sha256 !== undefined) {
+            if (!/^[a-f\d]{64}$/i.test(args.expected_sha256)) fail('File changed: expected_sha256 does not match. Read the file again.');
+            const hasher = crypto.createHash('sha256');
+            const chunk = Buffer.allocUnsafe(65536);
+            let offset = 0;
+            const totalSize = Number(info.size);
+            while (offset < totalSize) {
+              checkpoint();
+              const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, totalSize - offset), offset);
+              if (!bytesRead) break;
+              hasher.update(chunk.subarray(0, bytesRead));
+              offset += bytesRead;
+            }
+            if (offset !== totalSize) fail('File changed during read. Retry after the local writer finishes.');
+            await policy.assertReadStable(file, handle, info);
+            if (hasher.digest('hex') !== args.expected_sha256.toLowerCase()) {
+              fail('File changed: expected_sha256 does not match. Read the file again.');
+            }
+          }
+          await policy.assertCanDelete(file, handle, info);
+        } finally {
+          await handle.close().catch(() => {});
+        }
+        await policy.beforeDelete(file);
         await policy.assertVersion(file, info);
         checkpoint();
         await fs.unlink(file);
@@ -293,7 +317,11 @@ export async function createToolRuntime(config) {
   const errorResult = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
   async function handleRpc(message, options = {}) {
     if (closed) return errorResult(message?.id, -32603, 'Connector is stopping.');
-    if (!message || Array.isArray(message) || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || (Object.hasOwn(message, 'id') && !['string', 'number'].includes(typeof message.id))) return errorResult(null, -32600, 'Invalid JSON-RPC request.');
+    const hasValidId = !Object.hasOwn(message ?? {}, 'id')
+      || message.id === null
+      || typeof message.id === 'string'
+      || (typeof message.id === 'number' && Number.isFinite(message.id));
+    if (!message || Array.isArray(message) || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !hasValidId) return errorResult(null, -32600, 'Invalid JSON-RPC request.');
     if (!Object.hasOwn(message, 'id')) {
       if (!message.method.startsWith('notifications/')) return null;
       return null;
@@ -335,5 +363,5 @@ export async function createToolRuntime(config) {
     closed = true;
     shutdown.abort();
   }
-  return { handleRpc, close, audit };
+  return { handleRpc, close, audit, rootIdentities: policy.rootIdentities };
 }

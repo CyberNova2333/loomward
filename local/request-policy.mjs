@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
-import { createHash } from 'node:crypto';
+export { canonical, digest } from './canonical.mjs';
+import { BUILTIN_TOOL_SCOPES } from '../packages/shared/src/tool-protocol.mjs';
 
-const toolScopes = new Map([
-  ...['computer_context', 'list_directory', 'read_file', 'search_files', 'list_processes', 'service_status'].map(name => [name, ['computer:read']]),
-  ...['write_file', 'edit_file', 'delete_file'].map(name => [name, ['computer:read', 'computer:write']]),
-  ...['exec_command', 'command_status', 'stop_command', 'start_service', 'stop_service'].map(name => [name, ['computer:read', 'computer:execute']]),
-]);
+const toolScopes = new Map(Object.entries(BUILTIN_TOOL_SCOPES));
 export const getToolScopes = name => [...(toolScopes.get(name) || [])];
 export const EXTERNAL_SERVER_ID_PATTERN = '^[a-z0-9](?:(?:_(?!_)|[a-z0-9-]){0,30}[a-z0-9-])?$';
 export const EXTERNAL_TOOL_NAME = /^mcp__([a-z0-9](?:(?:_(?!_)|[a-z0-9-]){0,30}[a-z0-9-])?)__([A-Za-z0-9_.-]{1,64})$/;
@@ -25,20 +22,6 @@ function boundedJson(value) {
     if (item.value && typeof item.value === 'object') for (const child of Object.values(item.value)) pending.push({ value: child, depth: item.depth + 1 });
   }
 }
-
-export function canonical(value) {
-  if (Array.isArray(value)) {
-    return `[${value.map(item => (item === undefined || typeof item === 'function' || typeof item === 'symbol' ? 'null' : canonical(item))).join(',')}]`;
-  }
-  if (value && typeof value === 'object') {
-    const keys = Object.keys(value)
-      .filter(key => value[key] !== undefined && typeof value[key] !== 'function' && typeof value[key] !== 'symbol')
-      .sort();
-    return `{${keys.map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-export const digest = value => createHash('sha256').update(typeof value === 'string' ? value : canonical(value)).digest('hex');
 
 export function validateRequestEnvelope(message, now = Date.now(), { externalToolScopes } = {}) {
   if (!message || message.type !== 'request' || typeof message.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(message.id)) throw new Error('Invalid request envelope.');

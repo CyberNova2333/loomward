@@ -9,6 +9,8 @@ const KEEP_MS = 24 * 60 * 60 * 1000;
 const MAX_RECEIPTS = 10000;
 const MAX_RECEIPT_BYTES = 512;
 
+const IGNORED_RECEIPT_OS_FILES = new Set(['.DS_Store', 'desktop.ini', 'Thumbs.db']);
+
 async function readReceiptFile(file) {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
   const handle = await fs.open(file, flags);
@@ -40,6 +42,7 @@ export class RequestReceipts {
     this.records = new Map();
     this.queue = Promise.resolve();
     this.count = 0;
+    this.reserved = 0;
     this.ready = this.initialize();
   }
   async initialize() {
@@ -50,25 +53,71 @@ export class RequestReceipts {
   async cleanup() {
     const directory = await fs.opendir(this.directory);
     const now = this.now();
-    this.records.clear();
-    let count = 0;
+    const records = new Map();
+    let nextExpiry = Infinity;
     for await (const entry of directory) {
+      if (entry.isFile() && IGNORED_RECEIPT_OS_FILES.has(entry.name)) continue;
       if (!entry.isFile() || !/^[a-f0-9]{64}\.json$/.test(entry.name)) throw new Error('Unexpected receipt entry.');
       const file = path.join(this.directory, entry.name);
       const { stat, raw } = await readReceiptFile(file);
       let receipt;
       try { receipt = JSON.parse(raw); } catch { /* Partial receipt without valid JSON; kept until KEEP_MS elapses. */ }
-      if (Number.isSafeInteger(receipt?.expiresAt) && receipt.expiresAt < now) await fs.unlink(file);
-      else if (!receipt && stat.mtimeMs < now - KEEP_MS) await fs.unlink(file);
-      else if (++count > this.maximum) throw new Error('Receipt storage limit reached.');
-      else this.records.set(entry.name.slice(0, 64), Number.isSafeInteger(receipt?.expiresAt) ? receipt.expiresAt : stat.mtimeMs + KEEP_MS);
+      const expiry = Number.isSafeInteger(receipt?.expiresAt) ? receipt.expiresAt : stat.mtimeMs + KEEP_MS;
+      if (expiry < now) await fs.unlink(file);
+      else {
+        if (records.size >= this.maximum) throw new Error('Receipt storage limit reached.');
+        records.set(entry.name.slice(0, 64), expiry);
+        nextExpiry = Math.min(nextExpiry, expiry);
+      }
     }
-    this.count = count;
+    this.records = records;
+    this.count = records.size;
+    this.nextExpiry = nextExpiry;
     this.nextCleanup = now + 3600000;
+  }
+  exclusive(operation) {
+    const action = this.queue.then(async () => { await this.ready; return operation(); });
+    this.queue = action.catch(() => {});
+    return action;
+  }
+  async refresh(now) {
+    if (now > this.nextCleanup) return this.cleanup();
+    if (now <= this.nextExpiry) return;
+    let nextExpiry = Infinity;
+    for (const [hash, expiry] of this.records) {
+      if (expiry < now) {
+        await fs.unlink(path.join(this.directory, `${hash}.json`)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+        this.records.delete(hash);
+        this.count = this.records.size;
+      } else nextExpiry = Math.min(nextExpiry, expiry);
+    }
+    this.nextExpiry = nextExpiry;
+  }
+  async withCapacity(authorizeAndClaim) {
+    const slot = { active: false };
+    await this.exclusive(async () => {
+      await this.refresh(this.now());
+      if (this.count + this.reserved >= this.maximum) throw new Error('Receipt storage capacity reached.');
+      this.reserved++;
+      slot.active = true;
+    });
+    try {
+      return await authorizeAndClaim(message => this.#claim(message, slot));
+    } finally {
+      this.#release(slot);
+    }
+  }
+  #release(slot) {
+    if (slot?.active) {
+      this.reserved--;
+      slot.active = false;
+    }
   }
   async inspect(message) {
     await this.ready;
-    const file = path.join(this.directory, `${digest(message.id)}.json`);
+    const idHash = digest(message.id);
+    if (this.records.get(idHash) < this.now()) await this.exclusive(() => this.refresh(this.now()));
+    const file = path.join(this.directory, `${idHash}.json`);
     try {
       const { raw } = await readReceiptFile(file);
       const existing = JSON.parse(raw);
@@ -78,20 +127,13 @@ export class RequestReceipts {
     }
   }
   claim(message) {
-    const action = this.queue.then(async () => {
-      await this.ready;
+    return this.#claim(message);
+  }
+  #claim(message, slot) {
+    return this.exclusive(async () => {
+      if (slot && !slot.active) throw new Error('Receipt reservation is no longer active.');
       const now = this.now();
-      if (now > this.nextCleanup) await this.cleanup();
-      else if (this.count >= this.maximum) {
-        for (const [hash, expiresAt] of this.records) {
-          if (expiresAt < now) {
-            await fs.unlink(path.join(this.directory, `${hash}.json`)).catch(error => { if (error.code !== 'ENOENT') throw error; });
-            this.records.delete(hash);
-            this.count = Math.max(0, this.count - 1);
-          }
-        }
-        if (this.count >= this.maximum) await this.cleanup();
-      }
+      await this.refresh(now);
       const idHash = digest(message.id);
       const file = path.join(this.directory, `${idHash}.json`);
       const bodyHash = digest(message);
@@ -101,18 +143,18 @@ export class RequestReceipts {
         existing = JSON.parse(raw);
       } catch (error) { if (error.code !== 'ENOENT') return { acquired: false, reason: 'duplicate_or_incomplete' }; }
       if (existing) return { acquired: false, reason: existing.digest === bodyHash ? 'already_attempted' : 'request_id_conflict' };
-      if (this.count >= this.maximum) throw new Error('Receipt storage capacity reached.');
+      if (!slot && this.count + this.reserved >= this.maximum) throw new Error('Receipt storage capacity reached.');
       const handle = await fs.open(file, 'wx', 0o600).catch(error => { if (error.code === 'EEXIST') return null; throw error; });
       if (!handle) return { acquired: false, reason: 'already_attempted' };
+      this.#release(slot);
       this.count++;
       const expiresAt = now + KEEP_MS;
       this.records.set(idHash, expiresAt);
+      this.nextExpiry = Math.min(this.nextExpiry, expiresAt);
       try { await handle.writeFile(JSON.stringify({ digest: bodyHash, expiresAt })); await handle.sync(); }
       finally { await handle.close(); }
       return { acquired: true };
     });
-    this.queue = action.catch(() => {});
-    return action;
   }
 }
 

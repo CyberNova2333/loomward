@@ -61,8 +61,12 @@ function processSummary(raw, filter, after) {
     const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
     if (!match) continue;
     const pid = Number(match[1]);
-    // Some ps implementations return a path for the executable name.
-    const name = match[2].split(/[\\/]/).pop().replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 128);
+    // Some ps implementations return a full executable path, whereas Linux kernel threads use slash-delimited names like kworker/u16:2.
+    const rawName = match[2];
+    const baseName = process.platform === 'win32' || rawName.startsWith('/') || /^[A-Za-z]:\\/.test(rawName)
+      ? rawName.split(/[\\/]/).pop()
+      : rawName;
+    const name = baseName.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, 128);
     if (!Number.isSafeInteger(pid) || pid <= after || !name || !name.toLowerCase().includes(filter)) continue;
     processes.push({ pid, name });
   }

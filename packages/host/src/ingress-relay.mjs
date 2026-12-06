@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import WebSocket from 'ws';
+import { OUTBOUND_TLS_OPTIONS } from '@loomward/shared';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { proxyCandidates } from '../../../local/connector.mjs';
 
@@ -65,9 +66,10 @@ export function createCloudflareRelayIngress({
       candidate = routes[retries % routes.length] || null;
       let agent;
       if (candidate) {
-        try { agent = new HttpsProxyAgent(candidate); } catch { agent = undefined; candidate = null; }
+        try { agent = new HttpsProxyAgent(candidate, OUTBOUND_TLS_OPTIONS); } catch { agent = undefined; candidate = null; }
       }
       const socket = socketFactory(wsUrl, {
+        ...OUTBOUND_TLS_OPTIONS,
         headers: { authorization: `Bearer ${bridgeToken}` },
         agent,
         handshakeTimeout: 15000,
@@ -139,10 +141,18 @@ export function createCloudflareRelayIngress({
         };
         socketRequests.add(entry);
         try {
+          const safeErrId = raw => (
+            raw === null
+            || (typeof raw === 'number' && Number.isFinite(raw))
+            || (typeof raw === 'string' && raw.length <= 256)
+              ? raw
+              : null
+          );
           if (message.stream === true && typeof pipeline.handleStreamRequest === 'function') {
             let sentChunks = 0;
             let sentBytes = 0;
             let streamAborted = false;
+            let streamAbortMessage = null;
             const body = await pipeline.handleStreamRequest(message, {
               signal: reqController.signal,
               onChunk: async ({ seq, body: chunkBody }) => {
@@ -152,6 +162,7 @@ export function createCloudflareRelayIngress({
                   frameStr = JSON.stringify({ type: 'stream_chunk', id: message.id, seq, body: chunkBody });
                 } catch {
                   streamAborted = true;
+                  streamAbortMessage = 'Tool stream chunk could not be serialized.';
                   reqController.abort();
                   return;
                 }
@@ -162,6 +173,7 @@ export function createCloudflareRelayIngress({
                   || sentBytes + bytes > MAX_STREAM_TOTAL_BYTES
                 ) {
                   streamAborted = true;
+                  streamAbortMessage = 'Tool stream exceeded protocol chunk or byte limits.';
                   reqController.abort();
                   return;
                 }
@@ -171,22 +183,30 @@ export function createCloudflareRelayIngress({
                   socket.send(frameStr);
                 } catch {
                   streamAborted = true;
+                  streamAbortMessage = 'Failed to transmit tool stream chunk over relay.';
                   reqController.abort();
                   return;
                 }
               },
             });
             if (socket.readyState !== WebSocket.OPEN) return;
+            const terminalBody = streamAborted && streamAbortMessage
+              ? {
+                  jsonrpc: '2.0',
+                  id: safeErrId(message.body?.id),
+                  error: { code: -32603, message: streamAbortMessage },
+                }
+              : body;
             let encodedEnd;
             try {
-              encodedEnd = JSON.stringify({ type: 'stream_end', id: message.id, body });
+              encodedEnd = JSON.stringify({ type: 'stream_end', id: message.id, body: terminalBody });
             } catch {
               encodedEnd = JSON.stringify({
                 type: 'stream_end',
                 id: message.id,
                 body: {
                   jsonrpc: '2.0',
-                  id: message.body?.id ?? null,
+                  id: safeErrId(message.body?.id),
                   error: { code: -32603, message: 'Failed to serialize stream terminal response.' },
                 },
               });
@@ -197,7 +217,7 @@ export function createCloudflareRelayIngress({
                 id: message.id,
                 body: {
                   jsonrpc: '2.0',
-                  id: message.body?.id ?? null,
+                  id: safeErrId(message.body?.id),
                   error: { code: -32603, message: 'Tool stream result exceeds the bridge limit; request a smaller range' },
                 },
               });
@@ -220,7 +240,7 @@ export function createCloudflareRelayIngress({
               id: message.id,
               body: {
                 jsonrpc: '2.0',
-                id: message.body?.id ?? null,
+                id: safeErrId(message.body?.id),
                 error: { code: -32603, message: 'Failed to serialize tool response.' },
               },
             });
@@ -231,7 +251,7 @@ export function createCloudflareRelayIngress({
               id: message.id,
               body: {
                 jsonrpc: '2.0',
-                id: message.body?.id ?? null,
+                id: safeErrId(message.body?.id),
                 error: { code: -32603, message: 'Tool result exceeds the bridge limit; request a smaller range' },
               },
             });
@@ -317,6 +337,7 @@ export function createCloudflareRelayIngress({
         running,
         connected: activeSocket?.readyState === WebSocket.OPEN,
         origin: url.origin,
+        retries,
       };
     },
   });

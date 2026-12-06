@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import { OUTBOUND_TLS_OPTIONS } from '../packages/shared/src/network-policy.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -10,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { execFile, spawn } from 'node:child_process';
+import { digest } from './request-policy.mjs';
 import {
   MAX_CACHED_TOOLS_PER_SERVER,
   RESERVED_FIRST_PARTY_SERVERS,
@@ -31,6 +33,19 @@ const MCP_PROTOCOL_VERSION = '2025-11-25';
 const PROTOCOL_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SESSION_ID_RE = /^[\x21-\x7e]{1,256}$/;
 const MAX_MCP_MESSAGE_BYTES = 2 * 1024 * 1024;
+
+function annotateTlsError(err) {
+  const code = String(err?.code || err?.cause?.code || '');
+  if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
+    try {
+      err.hint = 'Upstream HTTPS endpoint requires TLS 1.3 with X25519MLKEM768 key exchange and a valid certificate.';
+      if (typeof err.message === 'string' && !err.message.includes('X25519MLKEM768')) {
+        err.message = `${err.message} (TLS 1.3 / X25519MLKEM768 required)`;
+      }
+    } catch {}
+  }
+  return err;
+}
 const MAX_AGGREGATE_TOOLS_BYTES = 1024 * 1024;
 const MAX_STDERR_BYTES = 2048;
 const IDLE_SESSION_TTL_MS = 5 * 60 * 1000;
@@ -718,12 +733,13 @@ function createHttpMcpSession(serverConfig, { blockedOrigins = [] } = {}) {
           headers: reqHeaders,
           agent: useAgent ? sessionAgent : false,
           lookup: createSafeDnsLookup({ allowLoopback127, requireLoopbackOnly: !isHttps }),
+          ...(isHttps ? OUTBOUND_TLS_OPTIONS : {}),
           ...(isHttps && net.isIP(bareHost) === 0 ? { servername: bareHost } : {}),
         },
         res => {
           activeRes = res;
           res.on('error', err => {
-            if (!settled) done(err);
+            if (!settled) done(annotateTlsError(err));
           });
 
           const status = res.statusCode || 0;
@@ -900,7 +916,7 @@ function createHttpMcpSession(serverConfig, { blockedOrigins = [] } = {}) {
       timer.unref?.();
 
       req.on('error', err => {
-        if (!settled) done(err);
+        if (!settled) done(annotateTlsError(err));
       });
 
       if (bodyBuf) req.write(bodyBuf);
@@ -1126,18 +1142,19 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
           const fp = serverConfigFingerprint(srv);
           validFpById.set(srv.id, fp);
           const diskProbeAt = srv.lastProbeAt || null;
-          if (lastProbeAtByServer.has(srv.id) && lastProbeAtByServer.get(srv.id) !== diskProbeAt) {
+          const probeChanged = lastProbeAtByServer.has(srv.id) && lastProbeAtByServer.get(srv.id) !== diskProbeAt;
+          if (probeChanged) {
             liveToolsByServer.delete(srv.id);
           }
           lastProbeAtByServer.set(srv.id, diskProbeAt);
           const pooled = sessions.get(srv.id);
-          if (pooled && pooled.fingerprint !== fp) {
+          if (pooled && (pooled.fingerprint !== fp || (probeChanged && digest(pooled.tools) !== digest(srv.cachedTools || [])))) {
             sessions.delete(srv.id);
             liveToolsByServer.delete(srv.id);
             void pooled.session.close().catch(() => {});
           }
           const inflight = connecting.get(srv.id);
-          if (inflight && inflight.fingerprint !== fp) {
+          if (inflight && (inflight.fingerprint !== fp || probeChanged)) {
             inflight.controller.abort(new Error('External MCP server configuration changed.'));
             connecting.delete(srv.id);
           }
@@ -1337,10 +1354,22 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
       return { enabled: false, capability: `mcp:${fullToolName}`, reason: `External MCP tool "${fullToolName}" is individually disabled in local LoomWard settings.` };
     }
     const tools = getServerTools(server);
-    if (!tools.some(t => t.name === parsed.toolName)) {
+    const tool = tools.find(t => t.name === parsed.toolName);
+    if (!tool) {
       return { enabled: false, capability: `mcp:${fullToolName}`, reason: `Tool "${parsed.toolName}" is not registered on external MCP server "${server.name}".` };
     }
-    return { enabled: true, server, rawToolName: parsed.toolName };
+    return { enabled: true, server, rawToolName: parsed.toolName, tool };
+  }
+
+  function toolApprovalContext(server, tool) {
+    return { mode: 'mcp', serverId: server.id, toolName: tool.name,
+      policyDigest: digest({ serverId: server.id, connection: serverConfigFingerprint(server), contract: tool }) };
+  }
+
+  function getApprovalContext(fullToolName) {
+    const check = checkToolEnabled(fullToolName);
+    if (!check.enabled) throw new Error('External MCP tool is unavailable for approval.');
+    return toolApprovalContext(check.server, check.tool);
   }
 
   async function listTools() {
@@ -1375,7 +1404,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     return results;
   }
 
-  async function callTool(fullToolName, args = {}, { signal } = {}) {
+  async function callTool(fullToolName, args = {}, { signal, execution } = {}) {
     const startedAt = Date.now();
     if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) {
       return { content: [{ type: 'text', text: 'External MCP tool arguments must be a JSON object.' }], isError: true };
@@ -1392,6 +1421,9 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
       return { content: [{ type: 'text', text: check.reason }], isError: true };
     }
     const { server, rawToolName } = check;
+    const initial = toolApprovalContext(server, check.tool);
+    const changed = () => ({ isError: true, content: [{ type: 'text', text: 'External MCP target or tool contract changed. Review a new local approval.' }] });
+    if (execution && (execution.mode !== 'mcp' || execution.policyDigest !== initial.policyDigest)) return changed();
     let entry;
     try {
       entry = await ensureSession(server, { signal });
@@ -1428,6 +1460,10 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
       return { content: [{ type: 'text', text: postCheck.reason }], isError: true };
     }
 
+    const sessionTool = entry.tools.find(tool => tool.name === rawToolName);
+    if (entry.fingerprint !== serverConfigFingerprint(postCheck.server) || !sessionTool ||
+        toolApprovalContext(postCheck.server, postCheck.tool).policyDigest !== initial.policyDigest ||
+        toolApprovalContext(server, sessionTool).policyDigest !== initial.policyDigest) return changed();
     try {
       // Never auto-retry tools/call after transmission because remote/local side effects may have occurred.
       const rawOut = await entry.session.request(
@@ -1503,6 +1539,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
   return {
     ownsTool,
     getConfiguredToolScopes,
+    getApprovalContext,
     checkToolEnabled,
     listTools,
     callTool,
