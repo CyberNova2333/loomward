@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 param(
-  [ValidateSet('Start','Stop','Status','Run','Password')][string]$Action='Status',
-  [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.agentdock-bridge'))
+  [ValidateSet('Start','Stop','Status','Run','Password','WebUI','WebUIAuth')][string]$Action='Status',
+  [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.agentdock-bridge')),
+  [Parameter(ValueFromRemainingArguments=$true)][string[]]$ExtraArgs=@()
 )
 $ErrorActionPreference='Stop'
 . ([IO.Path]::Combine($PSScriptRoot, 'State-Safety.ps1'))
@@ -51,52 +52,125 @@ function OwnedProcess($file,$marker){
   } catch {}
   return $null
 }
-function ProbePublicHealth([string]$Origin){
-  if(-not $Origin -or -not $Origin.StartsWith('https://',[StringComparison]::OrdinalIgnoreCase)){
-    return [pscustomobject]@{error='Invalid gateway origin scheme.'}
-  }
-  [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-  $uri=$Origin.TrimEnd('/')+'/healthz'
-  $req=[System.Net.HttpWebRequest]::Create($uri)
-  $req.Method='GET'
-  $req.Timeout=15000
-  $req.AllowAutoRedirect=$false
-  $readBounded={
-    param($stream)
-    $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
-    try {
-      $buf=New-Object char[] 65537
-      $total=0
-      while($total -lt $buf.Length){
-        $n=$reader.Read($buf,$total,$buf.Length-$total)
-        if($n -le 0){break}
-        $total+=$n
-      }
-      if($total -gt 65536){throw 'Health response exceeded limit.'}
-      return [string]::new($buf,0,$total)
-    } finally { $reader.Dispose() }
-  }
+function ProbePublicHealth($Config) {
   try {
-    $resp=$req.GetResponse()
-    try {
-      $text=& $readBounded $resp.GetResponseStream()
-      return [pscustomobject]@{status=[int]$resp.StatusCode;body=($text|ConvertFrom-Json)}
-    } finally { $resp.Close() }
-  } catch [System.Net.WebException] {
-    $resp=$_.Exception.Response
-    if($resp -is [System.Net.HttpWebResponse]){
-      try {
-        $text=& $readBounded $resp.GetResponseStream()
-        try { return [pscustomobject]@{status=[int]$resp.StatusCode;body=($text|ConvertFrom-Json)} }
-        catch { return [pscustomobject]@{status=[int]$resp.StatusCode;error='Invalid health response.'} }
-      } finally { $resp.Close() }
-    }
-    return [pscustomobject]@{error='Public health request failed.'}
+    $node=Assert-PinnedNode $Config $statePath
+    $runtime=Assert-PrivateState $Config.sourceRoot
+    if($runtime -ieq $statePath -or -not (Test-PathContains $statePath $runtime)){throw 'Unexpected runtime directory.'}
+    $entry=Assert-PlainLocalPath (Join-Path $runtime 'local\public-health.mjs')
+    Assert-WriteProtectedPath $entry
+    Clear-NodeOverrides
+    $uri=[Uri]$Config.origin
+    $proxy=[Net.WebRequest]::DefaultWebProxy
+    $route=@()
+    if($proxy -and -not $proxy.IsBypassed($uri)){$route=@($proxy.GetProxy($uri).AbsoluteUri)}
+    $result=& $node $entry $uri.AbsoluteUri @route
+    if($LASTEXITCODE -ne 0){throw 'Health probe did not complete.'}
+    return ($result | ConvertFrom-Json)
   } catch {
-    return [pscustomobject]@{error='Public health request failed.'}
+    return [pscustomobject]@{error='Public health requires the protected Node runtime and a gateway supporting TLS 1.3 / X25519MLKEM768.'}
   }
 }
-if($Action -eq 'Password') {& (Join-Path $PSScriptRoot 'Secrets.ps1') -Action ShowPassword -StateDir $statePath;exit}
+function Assert-LoopbackHostArg([string]$Value) {
+  if($Value -notin @('127.0.0.1','localhost','::1')){throw 'WebUI host must be a loopback address.'}
+  return $Value
+}
+function Assert-ValidPortArg([string]$Value) {
+  if($Value -notmatch '^\d{1,5}$'){throw 'WebUI port must be an integer between 1024 and 65535.'}
+  $p=[int]$Value
+  if($p -lt 1024 -or $p -gt 65535){throw 'WebUI port must be an integer between 1024 and 65535.'}
+  return [string]$p
+}
+if($Action -eq 'Password') {
+  Assert-InstalledReleaseIntegrity $root $statePath
+  & (Join-Path $PSScriptRoot 'Secrets.ps1') -Action ShowPassword -StateDir $statePath
+  exit
+}
+if($Action -eq 'WebUI') {
+  $cfgFile=Assert-PrivateAccess (Join-Path $statePath 'config.json')
+  $config=Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json
+  if(-not (Get-ProtectedExecutionMode $config)){throw 'Install the hardened runtime and local approval policy first.'}
+  if($config.sourceRoot -ine $root){throw 'Start using the protected WebUI.cmd in the private LoomWard state directory.'}
+  $node=Assert-PinnedNode $config $statePath
+  Assert-InstalledReleaseIntegrity $root $statePath
+  Clear-NodeOverrides
+  $cliArgs=@('webui','--state-dir',$statePath)
+  for($i=0; $i -lt $ExtraArgs.Count; $i++) {
+    $arg=[string]$ExtraArgs[$i]
+    if($arg -ceq '--host') {
+      if($i+1 -ge $ExtraArgs.Count){throw 'Missing value for --host.'}
+      $cliArgs+=@('--host',(Assert-LoopbackHostArg ([string]$ExtraArgs[++$i])))
+    } elseif($arg -like '--host=*') {
+      $cliArgs+=@('--host',(Assert-LoopbackHostArg $arg.Substring(7)))
+    } elseif($arg -ceq '--port') {
+      if($i+1 -ge $ExtraArgs.Count){throw 'Missing value for --port.'}
+      $cliArgs+=@('--port',(Assert-ValidPortArg ([string]$ExtraArgs[++$i])))
+    } elseif($arg -like '--port=*') {
+      $cliArgs+=@('--port',(Assert-ValidPortArg $arg.Substring(7)))
+    } else {
+      throw ('Unsupported WebUI option: '+$arg)
+    }
+  }
+  $cli=Assert-PlainLocalPath (Join-Path $root 'scripts\host-cli.mjs')
+  Assert-WriteProtectedPath $cli
+  Push-Location $root
+  try {
+    & $node $cli @cliArgs
+    exit $LASTEXITCODE
+  } finally { Pop-Location }
+}
+if($Action -eq 'WebUIAuth') {
+  $cfgFile=Assert-PrivateAccess (Join-Path $statePath 'config.json')
+  $config=Get-Content -LiteralPath $cfgFile -Raw | ConvertFrom-Json
+  if(-not (Get-ProtectedExecutionMode $config)){throw 'Install the hardened runtime and local approval policy first.'}
+  if($config.sourceRoot -ine $root){throw 'Run using the protected WebUIAuth.cmd in the private LoomWard state directory.'}
+  $node=Assert-PinnedNode $config $statePath
+  Assert-InstalledReleaseIntegrity $root $statePath
+  Clear-NodeOverrides
+  $allowedSubs=@('status','init','set-password','delete-passkey','reset')
+  $sub=$null
+  $credId=$null
+  $portVal=$null
+  for($i=0; $i -lt $ExtraArgs.Count; $i++) {
+    $arg=[string]$ExtraArgs[$i]
+    if($arg -ceq '--port') {
+      if($i+1 -ge $ExtraArgs.Count){throw 'Missing value for --port.'}
+      $portVal=Assert-ValidPortArg ([string]$ExtraArgs[++$i])
+    } elseif($arg -like '--port=*') {
+      $portVal=Assert-ValidPortArg $arg.Substring(7)
+    } elseif($arg -ceq '--id') {
+      if($i+1 -ge $ExtraArgs.Count){throw 'Missing value for --id.'}
+      $val=[string]$ExtraArgs[++$i]
+      if($val -cnotmatch '^[A-Za-z0-9_-]{1,256}\z'){throw 'Invalid credential ID.'}
+      $credId=$val
+    } elseif($arg -like '--id=*') {
+      $val=$arg.Substring(5)
+      if($val -cnotmatch '^[A-Za-z0-9_-]{1,256}\z'){throw 'Invalid credential ID.'}
+      $credId=$val
+    } elseif(-not $arg.StartsWith('-')) {
+      if($null -eq $sub -and $arg -in $allowedSubs) {
+        $sub=$arg
+      } elseif($sub -eq 'delete-passkey' -and $null -eq $credId -and $arg -cmatch '^[A-Za-z0-9_-]{1,256}\z') {
+        $credId=$arg
+      } else {
+        throw ('Unsupported WebUIAuth argument: '+$arg)
+      }
+    } else {
+      throw ('Unsupported WebUIAuth option: '+$arg)
+    }
+  }
+  if($null -eq $sub){$sub='status'}
+  $cliArgs=@('webui-auth',$sub,'--state-dir',$statePath)
+  if($null -ne $portVal){$cliArgs+=@('--port',$portVal)}
+  if($null -ne $credId){$cliArgs+=@('--id',$credId)}
+  $cli=Assert-PlainLocalPath (Join-Path $root 'scripts\host-cli.mjs')
+  Assert-WriteProtectedPath $cli
+  Push-Location $root
+  try {
+    & $node $cli @cliArgs
+    exit $LASTEXITCODE
+  } finally { Pop-Location }
+}
 if($Action -eq 'Status') {
   $runtimePaths=Resolve-RuntimePaths
   $supervisor=OwnedProcess $processFile $runtimePaths.SupervisorSource
@@ -111,8 +185,8 @@ if($Action -eq 'Status') {
   $publicHealth=$null
   if(Test-Path -LiteralPath $configFile){
     try {
-      $origin=(Get-Content -LiteralPath $configFile -Raw|ConvertFrom-Json).origin
-      $publicHealth=ProbePublicHealth $origin
+      $config=Get-Content -LiteralPath $configFile -Raw|ConvertFrom-Json
+      $publicHealth=ProbePublicHealth $config
     } catch { $publicHealth=[pscustomobject]@{error='Invalid configuration.'} }
   }
   [pscustomobject]@{
@@ -143,6 +217,7 @@ if($Action -eq 'Start') {
   if(-not (Get-ProtectedExecutionMode $config)){throw 'Install the hardened runtime and local approval policy first.'}
   if($config.sourceRoot -ine $root){throw 'Start using the protected Start.cmd in the private LoomWard state directory.'}
   $null=Assert-PinnedNode $config $statePath
+  Assert-InstalledReleaseIntegrity $root $statePath
   Clear-NodeOverrides
   if(OwnedProcess $processFile $self){'Already running.';exit}
   if(Test-Path -LiteralPath $stopFile){Remove-Item -LiteralPath $stopFile}
@@ -165,6 +240,7 @@ try {
   $node=$config.nodePath
   if(-not [IO.Path]::IsPathRooted($node) -or -not(Test-Path -LiteralPath $node -PathType Leaf)){throw 'Pinned Node executable is missing.'}
   $null=Assert-PinnedNode $config $statePath
+  Assert-InstalledReleaseIntegrity $root $statePath
   Clear-NodeOverrides
   $quickFailures=0
   $lastSpawnAt=[DateTime]::MinValue
@@ -190,6 +266,7 @@ try {
         continue
       }
       $null=Assert-PinnedNode $config $statePath
+      Assert-InstalledReleaseIntegrity $root $statePath
       $arguments='"'+$connector+'" "'+$statePath+'"'
       $lastSpawnAt=[DateTime]::UtcNow
       $spawnExitAccounted=$false

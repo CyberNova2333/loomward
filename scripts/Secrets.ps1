@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 param(
-  [ValidateSet('Create','Export','ShowPassword','Upload')][string]$Action,
-  [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'),'.agentdock-bridge'))
+  [ValidateSet('Create','Export','ShowPassword','Upload','PluginSet','PluginGet','PluginDelete')][string]$Action,
+  [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'),'.agentdock-bridge')),
+  [string]$UnitId=''
 )
 $ErrorActionPreference='Stop'
 # Bind core cmdlets before invoking any automatically discovered module. This is
@@ -11,12 +12,66 @@ $ErrorActionPreference='Stop'
 . ([IO.Path]::Combine($PSScriptRoot,'State-Safety.ps1'))
 Add-Type -AssemblyName System.Security
 $entropy=[Text.Encoding]::UTF8.GetBytes('cbnv.agentdock-bridge.secrets.v1')
+$pluginEntropy=[Text.Encoding]::UTF8.GetBytes('cbnv.loomward.plugin-secrets.v1')
 function WriteDpapiAtomic([string]$targetPath,[byte[]]$cipher){
   $tmp=Join-Path ([IO.Path]::GetDirectoryName($targetPath)) ('.secret-'+[Guid]::NewGuid().ToString('N')+'.tmp')
   try {
     [IO.File]::WriteAllText($tmp,[Convert]::ToBase64String($cipher),[Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $tmp -Destination $targetPath -Force
   } finally { if(Test-Path -LiteralPath $tmp){Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue} }
+}
+if($Action -in @('PluginSet','PluginGet','PluginDelete')) {
+  if([string]::IsNullOrWhiteSpace($UnitId) -or $UnitId -cnotmatch '^[a-z0-9][a-z0-9._-]{0,63}\z'){throw 'Invalid plugin secret namespace.'}
+  $statePath=Assert-PrivateState $StateDir
+  $pluginDir=Join-Path $statePath 'plugin-secrets'
+  $targetFile=Join-Path $pluginDir ($UnitId+'.secrets.dpapi')
+  if($Action -eq 'PluginSet') {
+    $rawPayload=[Console]::In.ReadToEnd()
+    if([string]::IsNullOrEmpty($rawPayload)){throw 'Plugin secret payload cannot be empty.'}
+    $plain=[Text.Encoding]::UTF8.GetBytes($rawPayload)
+    $rawPayload=$null
+    if($plain.Length -gt 262144){
+      [Array]::Clear($plain,0,$plain.Length)
+      throw 'Plugin secret payload exceeds maximum allowed size.'
+    }
+    if(-not(Test-Path -LiteralPath $pluginDir)){
+      New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
+    }
+    $null=Assert-PrivateState $pluginDir
+    if(Test-Path -LiteralPath $targetFile){$null=Assert-PlainLocalPath $targetFile}
+    try {
+      $cipher=[Security.Cryptography.ProtectedData]::Protect($plain,$pluginEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      WriteDpapiAtomic $targetFile $cipher
+    } finally {
+      [Array]::Clear($plain,0,$plain.Length)
+    }
+    exit 0
+  }
+  if($Action -eq 'PluginGet') {
+    if(-not(Test-Path -LiteralPath $pluginDir)){exit 0}
+    $null=Assert-PrivateState $pluginDir
+    if(-not(Test-Path -LiteralPath $targetFile)){exit 0}
+    $null=Assert-PlainLocalPath $targetFile
+    $cipher=[Convert]::FromBase64String(([IO.File]::ReadAllText($targetFile)).Trim())
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$pluginEntropy,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    try {
+      $text=[Text.Encoding]::UTF8.GetString($plain)
+      [Console]::Out.Write($text)
+      $text=$null
+    } finally {
+      [Array]::Clear($plain,0,$plain.Length)
+    }
+    exit 0
+  }
+  if($Action -eq 'PluginDelete') {
+    if(-not(Test-Path -LiteralPath $pluginDir)){exit 0}
+    $null=Assert-PrivateState $pluginDir
+    if(Test-Path -LiteralPath $targetFile){
+      $null=Assert-PlainLocalPath $targetFile
+      Remove-Item -LiteralPath $targetFile -Force
+    }
+    exit 0
+  }
 }
 if($Action -eq 'Create') {
   if([string]::IsNullOrWhiteSpace($StateDir) -or $StateDir -notmatch '^[A-Za-z]:[\\/]' -or $StateDir.StartsWith('\\')){throw 'A local absolute path is required.'}
@@ -37,7 +92,7 @@ if($Action -eq 'Create') {
   & ([IO.Path]::Combine([Environment]::SystemDirectory,'icacls.exe')) $normalizedState /inheritance:r /grant:r "*$($sid):(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' | Out-Null
   if($LASTEXITCODE -ne 0){throw 'Cannot protect the credential directory.'}
   $unexpected=@((Get-Acl -LiteralPath $normalizedState).Access | Where-Object {$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @($sid,'S-1-5-18')})
-  if($unexpected.Count -gt 0){throw 'Credential directory has other explicit access rules; no secrets were saved.'}
+  if($unexpected.Count){throw 'Credential directory has other explicit access rules; no secrets were saved.'}
   $statePath=Assert-PrivateState $normalizedState
   $file=Join-Path $statePath 'secrets.dpapi'
   function RandomBytes([int]$count) {

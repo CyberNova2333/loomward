@@ -4,9 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { WebSocketServer } from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
 import { once, EventEmitter } from 'node:events';
-import { BridgeConnector, proxyCandidates } from '../local/connector.mjs';
+import { proxyCandidates } from '../local/connector.mjs';
+import { startLoomWardDaemon } from '../packages/host/src/daemon.mjs';
+import { createCloudflareRelayIngress } from '../packages/host/src/index.mjs';
 import { RequestReceipts, TransientReceipts } from '../local/receipts.mjs';
 import { LocalApprovals } from '../local/approvals.mjs';
 import { approveRequest, safeText } from '../local/approval-cli.mjs';
@@ -30,7 +32,39 @@ async function state(t) {
   });
   return directory;
 }
-async function harness(t, runtime) {
+async function startRelayDaemon({
+  origin,
+  bridgeToken,
+  runtime,
+  stateDir,
+  proxyProvider = () => [null],
+  socketFactory,
+  approvals = null,
+  receipts = null,
+  controlReceipts = null,
+}) {
+  return startLoomWardDaemon({
+    rootIds: ['host', 'sandbox', 'cloud-relay'],
+    origin,
+    stateDir,
+    sandboxRuntime: runtime,
+    approvals,
+    receipts,
+    controlReceipts,
+    relay: {
+      origin,
+      bridgeToken,
+      proxyProvider,
+      ...(socketFactory ? { socketFactory } : {}),
+    },
+    enableMcpHub: false,
+    enableAntileak: false,
+    enableDecisions: false,
+    enableAdapters: false,
+  });
+}
+
+async function harness(t, runtime, extras = {}) {
   const stateDir = await state(t);
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -45,20 +79,39 @@ async function harness(t, runtime) {
       else if (message.type === 'response') received.set(message.id, message);
     });
   });
-  const options = { origin: `http://127.0.0.1:${server.address().port}`, bridgeToken: 'fake-unit-test-token', runtime, stateDir, proxyProvider: () => [null] };
-  let connector = new BridgeConnector(options);
-  await connector.start();
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const resolvedApprovals = typeof extras.approvalsFactory === 'function' ? extras.approvalsFactory(stateDir, origin) : extras.approvals;
+  const resolvedReceipts = typeof extras.receiptsFactory === 'function' ? extras.receiptsFactory(stateDir) : extras.receipts;
+  const resolvedControlReceipts = typeof extras.controlReceiptsFactory === 'function' ? extras.controlReceiptsFactory() : extras.controlReceipts;
+  const options = {
+    origin,
+    bridgeToken: 'fake-unit-test-token',
+    runtime,
+    stateDir,
+    proxyProvider: () => [null],
+    ...(resolvedApprovals ? { approvals: resolvedApprovals } : {}),
+    ...(resolvedReceipts ? { receipts: resolvedReceipts } : {}),
+    ...(resolvedControlReceipts ? { controlReceipts: resolvedControlReceipts } : {}),
+  };
+  let daemon = await startRelayDaemon(options);
   await until(() => sockets.length === 1);
-  t.after(async () => { await connector.stop(); for (const socket of server.clients) socket.terminate(); await new Promise(resolve => server.close(resolve)); });
+  t.after(async () => { await daemon.stop(); for (const socket of server.clients) socket.terminate(); await new Promise(resolve => server.close(resolve)); });
   return {
-    stateDir, sockets, options, get connector() { return connector; },
+    stateDir, sockets, options, approvals: resolvedApprovals, get daemon() { return daemon; },
     async request(message) {
       received.delete(message.id);
       sockets.at(-1).send(JSON.stringify(message));
       await until(() => received.has(message.id));
       return received.get(message.id).body;
     },
-    async restart() { await connector.stop(); connector = new BridgeConnector(options); await connector.start(); await until(() => sockets.length === 2); },
+    async restart() {
+      await daemon.stop();
+      daemon = await startRelayDaemon({
+        ...options,
+        ...(extras.receiptsFactory ? { receipts: extras.receiptsFactory(stateDir) } : {}),
+      });
+      await until(() => sockets.length === 2);
+    },
   };
 }
 
@@ -99,14 +152,18 @@ test('sensitive reads require exact local approval, a changed RPC ID is allowed,
 
 test('approval size rejection is actionable without exposing arbitrary local errors', async t => {
   let calls = 0;
-  const h = await harness(t, { handleRpc: async () => { calls++; }, close: async () => {} });
-  h.connector.approvals.authorize = async () => { throw new ApprovalRecordTooLargeError(); };
+  const h = await harness(
+    t,
+    { handleRpc: async () => { calls++; }, close: async () => {} },
+    { approvalsFactory: (stateDir, origin) => new LocalApprovals(stateDir, origin) },
+  );
+  h.approvals.authorize = async () => { throw new ApprovalRecordTooLargeError(); };
   const rejected = await h.request(frame(call('read_file', { path: '/workspace/canary.txt' })));
   assert.match(rejected.error.message, /approval size limit/i);
   assert.equal(rejected.error.data.code, 'APPROVAL_RECORD_TOO_LARGE');
   assert.equal(rejected.error.data.approval_id, undefined);
   assert.deepEqual(await fs.readdir(path.join(h.stateDir, 'approvals')), []);
-  h.connector.approvals.authorize = async () => { throw new Error('synthetic-private-error-marker'); };
+  h.approvals.authorize = async () => { throw new Error('synthetic-private-error-marker'); };
   const ordinary = await h.request(frame(call('read_file', { path: '/workspace/canary.txt' })));
   assert.ok(ordinary.error);
   assert.doesNotMatch(JSON.stringify(ordinary), /synthetic-private-error-marker/);
@@ -136,12 +193,12 @@ test('cloud cancellation and disconnect abort local in-flight work without repla
       return { jsonrpc: '2.0', id: body.id, result: {} };
     }, close: async () => {},
   });
-  const first = frame({ jsonrpc: '2.0', id: 1, method: 'ping' });
+  const first = frame(call('computer_context', {}, 1));
   h.sockets[0].send(JSON.stringify(first));
   await until(() => calls === 1);
   h.sockets[0].send(JSON.stringify({ type: 'cancel', id: first.id }));
   await until(() => cancelled === 1);
-  const second = frame({ jsonrpc: '2.0', id: 2, method: 'ping' });
+  const second = frame(call('computer_context', {}, 2));
   h.sockets[0].send(JSON.stringify(second));
   await until(() => calls === 2);
   h.sockets[0].terminate();
@@ -204,30 +261,38 @@ test('health requires a recent heartbeat and console previews escape control and
 });
 
 test('connector rejects insecure origins and a missing protected receipt directory', () => {
-  const runtime = { handleRpc() {}, close() {} };
-  for (const origin of ['http://example.com', 'https://owner:password@example.com', 'https://example.com/mcp', 'https://example.com/?token=secret']) assert.throws(() => new BridgeConnector({ origin, runtime, bridgeToken: 'fake' }));
-  assert.throws(() => new BridgeConnector({ origin: 'https://example.com', runtime, bridgeToken: 'fake' }), /state directory/);
+  const stubPipeline = { ready: async () => {}, handleRequest: async () => {} };
+  for (const origin of ['http://example.com', 'https://owner:password@example.com', 'https://example.com/mcp', 'https://example.com/?token=secret']) {
+    assert.throws(() => createCloudflareRelayIngress({ origin, pipeline: stubPipeline, bridgeToken: 'fake' }));
+  }
+  assert.throws(() => new RequestReceipts(undefined), /state directory/);
   assert.throws(() => validateRequestEnvelope(frame(call('read_file'), { deadline: Date.now() + 999999 })), /deadline/);
 });
 
 test('unapproved and control traffic cannot exhaust the durable execution journal', async t => {
-  const h = await harness(t, { handleRpc: async body => ({ jsonrpc: '2.0', id: body.id, result: {} }), close: async () => {} });
-  h.connector.receipts.maximum = 1;
-  h.connector.controlReceipts = new TransientReceipts({ maximum: 2 });
+  const receiptDir = await state(t);
+  const customReceipts = new RequestReceipts(receiptDir, { maximum: 1 });
+  const customControlReceipts = new TransientReceipts({ maximum: 2 });
+  const h = await harness(
+    t,
+    { handleRpc: async body => ({ jsonrpc: '2.0', id: body.id, result: {} }), close: async () => {} },
+    { receipts: customReceipts, controlReceipts: customControlReceipts },
+  );
   for (let id = 0; id < 2; id++) assert.ok((await h.request(frame({ jsonrpc: '2.0', id, method: 'ping' }))).result);
   assert.equal((await h.request(frame({ jsonrpc: '2.0', id: 3, method: 'ping' }))).error.data.reason, 'control_capacity');
   const body = call('read_file', { path: '/workspace/canary.txt' });
   const needed = await h.request(frame(body));
   assert.equal(needed.error.data.code, 'LOCAL_APPROVAL_REQUIRED');
-  assert.equal((await fs.readdir(path.join(h.stateDir, 'request-receipts'))).length, 0);
+  assert.equal((await fs.readdir(path.join(receiptDir, 'request-receipts'))).length, 0);
   const pending = JSON.parse(await fs.readFile(path.join(h.stateDir, 'approvals', `${needed.error.data.approval_id}.request.json`), 'utf8'));
   await approveRequest(path.join(h.stateDir, 'approvals'), pending);
   assert.ok((await h.request(frame(body))).result, 'approved work still runs when the separate control cache is full');
-  assert.equal((await fs.readdir(path.join(h.stateDir, 'request-receipts'))).length, 1);
+  assert.equal((await fs.readdir(path.join(receiptDir, 'request-receipts'))).length, 1);
 });
 
 test('ordinary control saturation cannot deny an authorized stop or mix client replay identities', async t => {
   const stateDir = await state(t);
+  const controlReceipts = new TransientReceipts();
   const received = new Map();
   let stopped = 0;
   class FakeSocket extends EventEmitter {
@@ -237,22 +302,27 @@ test('ordinary control saturation cannot deny an authorized stop or mix client r
     terminate() { this.close(); }
   }
   const socket = new FakeSocket();
-  const connector = new BridgeConnector({ origin: 'http://127.0.0.1', bridgeToken: 'fake', stateDir, proxyProvider: () => [null], socketFactory: () => socket,
+  const daemon = await startRelayDaemon({
+    origin: 'http://127.0.0.1',
+    bridgeToken: 'fake',
+    stateDir,
+    controlReceipts,
+    proxyProvider: () => [null],
+    socketFactory: () => socket,
     runtime: { async handleRpc(body, options) {
       if (body.params?.name === 'stop_command') { assert.equal(options.authorization.clientId, 'job-owner'); stopped++; }
       return { jsonrpc: '2.0', id: body.id, result: {} };
     }, async close() {} },
   });
-  await connector.start();
-  t.after(() => connector.stop());
+  t.after(() => daemon.stop());
   const request = message => new Promise(resolve => { received.set(message.id, value => { received.delete(message.id); resolve(value); }); socket.emit('message', Buffer.from(JSON.stringify(message)), false); });
   const readAuth = clientId => ({ userId: 'owner', clientId, scope: ['computer:read'] });
   for (let index = 0; index < 100; index++) assert.ok((await request(frame(call('computer_context'), { authorization: readAuth('noisy-client') }))).result);
   assert.equal((await request(frame(call('computer_context'), { authorization: readAuth('noisy-client') }))).error.data.reason, 'control_client_capacity');
   assert.ok((await request(frame({ jsonrpc: '2.0', id: 1, method: 'initialize' }, { authorization: readAuth('independent-client') }))).result);
   // Fill the remaining shared ordinary cache without touching the stop lane.
-  for (let client = 0; client < 20; client++) for (let index = 0; index < 100; index++) connector.controlReceipts.claim(frame(call('computer_context'), { authorization: readAuth(`bulk-${client}`) }));
-  assert.equal(connector.controlReceipts.records.size, 1000);
+  for (let client = 0; client < 20; client++) for (let index = 0; index < 100; index++) controlReceipts.claim(frame(call('computer_context'), { authorization: readAuth(`bulk-${client}`) }));
+  assert.equal(controlReceipts.records.size, 1000);
   const stop = frame(call('stop_command', { command_id: '11111111-1111-4111-8111-111111111111' }), { authorization: { ...auth, clientId: 'job-owner' } });
   assert.ok((await request(stop)).result);
   assert.equal(stopped, 1);
@@ -270,14 +340,14 @@ test('local stop admission remains bounded and available when ordinary requests 
     return { jsonrpc: '2.0', id: body.id, result: {} };
   }, close: async () => { waiting.forEach(resolve => resolve()); } });
   try {
-    for (let id = 0; id < 16; id++) h.sockets[0].send(JSON.stringify(frame({ jsonrpc: '2.0', id, method: 'ping' })));
+    for (let id = 0; id < 16; id++) h.sockets[0].send(JSON.stringify(frame(call('computer_context', {}, id))));
     await until(() => waiting.length === 16);
-    const busy = await h.request(frame({ jsonrpc: '2.0', id: 17, method: 'ping' }));
+    const busy = await h.request(frame(call('computer_context', {}, 17)));
     assert.equal(busy.error.data.reason, 'inflight_capacity');
     const stop = await h.request(frame(call('stop_command', { command_id: '11111111-1111-4111-8111-111111111111' }, 18)));
     assert.equal(stop.result.owner, auth.clientId);
     assert.equal(h.sockets[0].readyState, 1, 'rejected ordinary overload must not disconnect active work');
-    assert.equal(h.connector.inflight.size, 16);
+    assert.equal(h.daemon.dispatch.inflightCount(), 16);
   } finally { waiting.forEach(resolve => resolve()); }
 });
 
@@ -292,15 +362,19 @@ test('a concurrent duplicate stop is rejected before reaching the task runtime t
     terminate() { this.close(); }
   }
   const socket = new FakeSocket();
-  const connector = new BridgeConnector({ origin: 'http://127.0.0.1', bridgeToken: 'fake', stateDir, proxyProvider: () => [null], socketFactory: () => socket,
+  const daemon = await startRelayDaemon({
+    origin: 'http://127.0.0.1',
+    bridgeToken: 'fake',
+    stateDir,
+    proxyProvider: () => [null],
+    socketFactory: () => socket,
     runtime: { async handleRpc(body, { signal }) {
       stops++;
       await new Promise(resolve => { release = resolve; signal.addEventListener('abort', resolve, { once: true }); });
       return { jsonrpc: '2.0', id: body.id, result: { stopped: true } };
     }, async close() { release?.(); } },
   });
-  await connector.start();
-  t.after(() => connector.stop());
+  t.after(() => daemon.stop());
   const message = frame(call('stop_command', { command_id: '11111111-1111-4111-8111-111111111111' }));
   const emit = () => socket.emit('message', Buffer.from(JSON.stringify(message)), false);
   try {
@@ -367,8 +441,15 @@ test('shutdown refuses newly arriving frames before the close handshake complete
     }
     terminate() { this.readyState = WebSocket.CLOSED; this.emit('close', 1000); }
   }
-  const connector = new BridgeConnector({ origin: 'http://127.0.0.1', bridgeToken: 'fake', stateDir, proxyProvider: () => [null], socketFactory: () => new FakeSocket(), runtime: { handleRpc: async () => { calls++; }, close: async () => {} } });
-  await connector.start(); await connector.stop();
+  const daemon = await startRelayDaemon({
+    origin: 'http://127.0.0.1',
+    bridgeToken: 'fake',
+    stateDir,
+    proxyProvider: () => [null],
+    socketFactory: () => new FakeSocket(),
+    runtime: { handleRpc: async () => { calls++; }, close: async () => {} },
+  });
+  await daemon.stop();
   assert.equal(calls, 0);
 });
 
@@ -380,19 +461,26 @@ test('local request parsing rejects nonfinite IDs, malformed params and excessiv
 });
 
 test('stop during asynchronous startup cannot reopen a connector after shutdown', async t => {
-  const stateDir = await state(t);
   let opened = 0, release;
-  const connector = new BridgeConnector({ origin: 'http://127.0.0.1', bridgeToken: 'fake', stateDir, proxyProvider: () => [null], socketFactory: () => { opened++; throw new Error('Must remain stopped'); }, runtime: { close: async () => {}, handleRpc() {} } });
-  await Promise.all([connector.receipts.ready, connector.approvals.ready]);
-  connector.receipts.ready = new Promise(resolve => { release = resolve; });
-  const starting = connector.start();
-  await connector.stop();
-  release(); await starting;
-  assert.equal(opened, 0); assert.equal(connector.running, false);
+  const ingress = createCloudflareRelayIngress({
+    origin: 'http://127.0.0.1',
+    bridgeToken: 'fake',
+    proxyProvider: () => [null],
+    socketFactory: () => { opened++; throw new Error('Must remain stopped'); },
+    pipeline: {
+      ready: () => new Promise(resolve => { release = resolve; }),
+      handleRequest: async () => {},
+    },
+  });
+  const starting = ingress.start();
+  await ingress.stop();
+  release();
+  await starting;
+  assert.equal(opened, 0);
+  assert.equal(ingress.health().running, false);
 });
 
 test('retries reset only after pong and proxyCandidates honors NO_PROXY', async t => {
-  const stateDir = await state(t);
   let lastSocket;
   class HandshakeFailSocket extends EventEmitter {
     readyState = WebSocket.CONNECTING;
@@ -400,29 +488,32 @@ test('retries reset only after pong and proxyCandidates honors NO_PROXY', async 
     terminate() { this.readyState = WebSocket.CLOSED; this.emit('close', 1006); }
     close() { this.terminate(); }
   }
-  const connector = new BridgeConnector({
+  const ingress = createCloudflareRelayIngress({
     origin: 'http://127.0.0.1',
     bridgeToken: 'fake',
-    stateDir,
     proxyProvider: () => [null],
     socketFactory: () => {
       lastSocket = new HandshakeFailSocket();
       return lastSocket;
     },
-    runtime: { close: async () => {}, handleRpc() {} },
+    pipeline: { ready: async () => {}, handleRequest: async () => {} },
   });
-  await connector.start();
-  lastSocket.readyState = WebSocket.OPEN;
-  lastSocket.emit('open');
-  lastSocket.emit('close', 1008);
-  assert.equal(connector.retries, 1, 'Retries must not reset before pong confirms session');
-  clearTimeout(connector.timer);
-  connector.connect();
-  lastSocket.readyState = WebSocket.OPEN;
-  lastSocket.emit('open');
-  lastSocket.emit('message', Buffer.from('{"type":"pong"}'), false);
-  assert.equal(connector.retries, 0);
-  await connector.stop();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await ingress.start();
+    lastSocket.readyState = WebSocket.OPEN;
+    lastSocket.emit('open');
+    lastSocket.emit('close', 1008);
+    assert.equal(ingress.health().retries, 1, 'Retries must not reset before pong confirms session');
+    t.mock.timers.tick(2000);
+    lastSocket.readyState = WebSocket.OPEN;
+    lastSocket.emit('open');
+    lastSocket.emit('message', Buffer.from('{"type":"pong"}'), false);
+    assert.equal(ingress.health().retries, 0);
+    await ingress.stop();
+  } finally {
+    t.mock.timers.reset();
+  }
 
   const savedHttps = process.env.HTTPS_PROXY;
   const savedNoProxy = process.env.NO_PROXY;
@@ -438,4 +529,28 @@ test('retries reset only after pong and proxyCandidates honors NO_PROXY', async 
     if (savedNoProxy === undefined) delete process.env.NO_PROXY;
     else process.env.NO_PROXY = savedNoProxy;
   }
+});
+
+test('pending approval survives minor backward NTP clock skew while tampered createdAt still fails', async t => {
+  const directory = await state(t);
+  let now = Date.now();
+  const approvals = new LocalApprovals(directory, 'https://example.test', { now: () => now });
+  const body = call('read_file', { path: '/workspace/skew.txt' });
+  const first = await approvals.authorize(body, auth);
+  const pendingFile = path.join(approvals.directory, `${first.id}.request.json`);
+  const pending = JSON.parse(await fs.readFile(pendingFile, 'utf8'));
+
+  // Simulate a 2-second backward NTP clock step after creating the pending approval.
+  now -= 2000;
+  const second = await approvals.authorize(body, auth);
+  assert.equal(second.id, first.id);
+  await approveRequest(approvals.directory, pending, now);
+  assert.equal((await approvals.authorize(body, auth)).approved, true);
+
+  // Tampering createdAt without matching expiresAt still fails TTL check.
+  const third = await approvals.authorize(body, auth);
+  const thirdFile = path.join(approvals.directory, `${third.id}.request.json`);
+  const thirdPending = JSON.parse(await fs.readFile(thirdFile, 'utf8'));
+  await fs.writeFile(thirdFile, JSON.stringify({ ...thirdPending, createdAt: thirdPending.createdAt - 10 }));
+  await assert.rejects(approveRequest(approvals.directory, thirdPending, now), /changed/);
 });

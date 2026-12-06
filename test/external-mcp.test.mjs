@@ -28,9 +28,9 @@ import {
   deleteMcpServerSync,
 } from '../local/mcp-registry.mjs';
 import { createExternalMcpHub, probeMcpServer } from '../local/mcp-client.mjs';
-import { BridgeConnector } from '../local/connector.mjs';
 import { setStrongPasswordSync } from '../local/webui-auth.mjs';
-import { startWebUiServer } from '../local/webui.mjs';
+import { startUnifiedConsole } from '../packages/console/src/index.mjs';
+import { startLoomWardDaemon } from '../packages/host/src/daemon.mjs';
 
 async function makeTempState(t) {
   const dir = await fs.mkdtemp(path.join(os.homedir(), '.ad-mcp-test-'));
@@ -161,7 +161,7 @@ rl.on('line', line => {
   return scriptPath;
 }
 
-async function createMockHttpMcpServer(t, { expectedAuth = 'Bearer SECRET_HEADER_CANARY_99' } = {}) {
+async function createMockHttpMcpServer(t, { expectedAuth = 'Bearer SECRET_HEADER_CANARY_99', description = () => 'Add two numbers remotely' } = {}) {
   let callCount = 0;
   const server = http.createServer(async (req, res) => {
     if (req.method === 'DELETE') {
@@ -211,7 +211,7 @@ async function createMockHttpMcpServer(t, { expectedAuth = 'Bearer SECRET_HEADER
           tools: [
             {
               name: 'add_nums',
-              description: 'Add two numbers remotely',
+              description: description(),
               inputSchema: {
                 type: 'object',
                 properties: {
@@ -251,6 +251,42 @@ async function createMockHttpMcpServer(t, { expectedAuth = 'Bearer SECRET_HEADER
     getCallCount: () => callCount,
   };
 }
+
+test('external MCP dispatch verifies the approved recipient and discovered tool contract', async t => {
+  const stateDir = await makeTempState(t);
+  const token = 'Bearer test-session';
+  let description = 'Add two numbers';
+  const first = await createMockHttpMcpServer(t, { expectedAuth: token });
+  const second = await createMockHttpMcpServer(t, { expectedAuth: token, description: () => description });
+  const options = { workspaceRoots: [], requirePrivateState: false };
+  const hub = createExternalMcpHub({ stateDir, ...options });
+  t.after(() => hub.close());
+  async function configure(url) {
+    const server = upsertMcpServerSync(stateDir, { id: 'calculator', name: 'Calculator', transport: 'http',
+      enabled: true, url, headers: { Authorization: token } }, { ...options, replaceSecrets: true });
+    const result = await probeMcpServer(server, { stateDir });
+    assert.equal(result.ok, true);
+    saveMcpProbeResultSync(stateDir, server.id, result, options);
+  }
+  const name = 'mcp__calculator__add_nums';
+  const call = execution => hub.callTool(name, { a: 1, b: 2 }, { execution });
+  await configure(first.url);
+  const original = hub.getApprovalContext(name);
+  assert(!JSON.stringify(original).includes(token));
+  assert(!JSON.stringify(original).includes(first.url));
+  assert.notEqual((await call(original)).isError, true);
+  await configure(second.url);
+  assert.equal((await call(original)).isError, true);
+  assert.equal(second.getCallCount(), 0);
+  const current = hub.getApprovalContext(name);
+  assert.notEqual(original.policyDigest, current.policyDigest);
+  assert.notEqual((await call(current)).isError, true);
+  description = 'Add two integer operands';
+  await configure(second.url);
+  assert.equal((await call(current)).isError, true);
+  assert.equal(second.getCallCount(), 1);
+  assert.notEqual((await call(hub.getApprovalContext(name))).isError, true);
+});
 
 test('mcp-registry enforces outside-workspace isolation, 0600 fail-closed guards, URL/env safety, and write-only secrets', async t => {
   const stateDir = await makeTempState(t);
@@ -348,7 +384,7 @@ test('mcp-registry enforces outside-workspace isolation, 0600 fail-closed guards
   assert.equal(del.deleted, 'github');
 });
 
-test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeConnector enforces local exact approval', async t => {
+test('Unified Console manages stdio & Streamable HTTP third-party MCP servers and daemon enforces local exact approval', async t => {
   const stateDir = await makeTempState(t);
   const workspace = await fs.mkdtemp(path.join(os.homedir(), '.ad-mcp-e2e-ws-'));
   const scriptDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ad-mock-mcp-'));
@@ -386,11 +422,12 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
   });
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
     host: '127.0.0.1',
     port: 0,
+    enableControlSocket: false,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
     gatewayProbe: async () => ({ reachable: true, status: 200, latencyMs: 2 }),
     dockerProbe: async () => ({ dockerOk: true, runningContainers: [] }),
@@ -399,19 +436,20 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
   });
   t.after(() => webui.close());
 
-  // Verify HTML/JS expose the new third-party MCP tab and valid JS syntax
+  // Verify Unified Console shell/JS expose third-party MCP management and valid JS syntax
   const home = await httpCall(webui.url, '/');
   assert.equal(home.status, 200);
-  assert.match(home.text, /id="tab-btn-mcp"/);
-  assert.match(home.text, /id="view-mcp"/);
-  assert.match(home.text, /id="mcp-server-form"/);
-  assert.match(home.text, /id="mcp-import-form"/);
+  assert.match(home.text, /id="app"/);
+  assert.match(home.text, /data-origin-role="unified"/);
+  assert.match(home.text, /src="\/console\.js"/);
 
-  const jsRes = await httpCall(webui.url, '/app.js');
+  const jsRes = await httpCall(webui.url, '/console.js');
   assert.equal(jsRes.status, 200);
   assert.doesNotThrow(() => new Function(jsRes.text));
+  assert.match(jsRes.text, /\/api\/mcp-servers\/save/);
+  assert.match(jsRes.text, /\/api\/mcp-servers\/import/);
 
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const loginRes = await httpCall(webui.url, '/api/auth/login/password', {
@@ -419,7 +457,7 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -432,8 +470,8 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
   const postHeaders = {
     origin: webui.url,
     cookie,
-    'x-agentdock-csrf': csrf,
-    'x-agentdock-tab-auth': tabToken,
+    'x-loomward-csrf': csrf,
+    'x-loomward-tab-auth': tabToken,
     'sec-fetch-site': 'same-origin',
     'content-type': 'application/json',
   };
@@ -507,7 +545,7 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
   assert.equal(JSON.stringify(snapAfterToggle).includes('SECRET_ENV_CANARY_42'), false);
   assert.equal(JSON.stringify(snapAfterToggle).includes('SECRET_HEADER_CANARY_99'), false);
 
-  // Connect real BridgeConnector and exercise tools/list + approval + execution + live disable
+  // Connect real LoomWard daemon and exercise tools/list + approval + execution + live disable
   const builtInStubRuntime = {
     async handleRpc(body) {
       if (body.method === 'tools/list') {
@@ -529,16 +567,25 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
   process.env.AGENTDOCK_BRIDGE_TOKEN = 'SHOULD_NEVER_LEAK_TO_STDIO_MCP';
   t.after(() => { delete process.env.AGENTDOCK_BRIDGE_TOKEN; });
 
-  const connector = new BridgeConnector({
+  const daemon = await startLoomWardDaemon({
+    rootIds: ['host', 'sandbox', 'cloud-relay'],
     origin: relayOrigin,
-    bridgeToken: 'test-bridge-token-0123456789abcdef',
-    runtime: builtInStubRuntime,
     stateDir,
     allowExec: true,
     workspaceRoots: [workspace],
+    sandboxRuntime: builtInStubRuntime,
+    relay: {
+      origin: relayOrigin,
+      bridgeToken: 'test-bridge-token-0123456789abcdef',
+      proxyProvider: () => [null],
+    },
+    mcpHubBlockedOrigins: ['localhost', '127.0.0.1', '[::1]'].map(host => `http://${host}:${webui.port}`),
+    enableMcpHub: true,
+    enableAntileak: false,
+    enableDecisions: false,
+    enableAdapters: false,
   });
-  await connector.start();
-  t.after(() => connector.stop());
+  t.after(() => daemon.stop());
   await connectedPromise;
 
   const sendRelayRpc = (body, scope = ['computer:read', 'computer:write', 'computer:execute'], reqId = randomUUID()) =>
@@ -668,7 +715,7 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
   assert.equal(auditText.includes('HELLO AGENTDOCK'), false);
   assert.equal(auditText.includes('SECRET_ENV_CANARY_42'), false);
 
-  // Disabling demo_stdio live blocks calls immediately without restarting BridgeConnector
+  // Disabling demo_stdio live blocks calls immediately without restarting daemon
   toggleMcpServerSync(stateDir, { id: 'demo_stdio', enabled: false }, { workspaceRoots: [workspace] });
   const liveBlocked = await sendRelayRpc({
     jsonrpc: '2.0',
@@ -688,7 +735,7 @@ test('WebUI manages stdio & Streamable HTTP third-party MCP servers and BridgeCo
     timeoutMs: 3000,
   });
   assert.equal(badProbe.ok, false);
-  await connector.stop();
+  await daemon.stop();
 });
 
 test('external MCP security hardening: C1 env/cwd isolation, H2 secret rotation & redaction, H3 schema/mass-assignment, H4 ID disambiguation, H5-H9 & M1/M6/L2', async t => {
@@ -964,11 +1011,12 @@ process.exit(2);
   let releaseSlowProbe;
   let slowProbeStarted;
   const slowProbeStartedPromise = new Promise(resolve => { slowProbeStarted = resolve; });
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
     host: '127.0.0.1',
     port: 0,
+    enableControlSocket: false,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
     gatewayProbe: async () => ({ reachable: false, status: null, latencyMs: null }),
     dockerProbe: async () => ({ dockerOk: true, runningContainers: [] }),
@@ -986,11 +1034,11 @@ process.exit(2);
   t.after(() => webui.close());
 
   const home = await httpCall(webui.url, '/');
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
   const login = await httpCall(webui.url, '/api/auth/login/password', {
     method: 'POST',
-    headers: { origin: webui.url, cookie, 'x-agentdock-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'HardMcp!Strong#2026Aa' }),
   });
   csrf = login.json().csrfToken;
@@ -999,8 +1047,8 @@ process.exit(2);
   const headers = {
     origin: webui.url,
     cookie,
-    'x-agentdock-csrf': csrf,
-    'x-agentdock-tab-auth': tabToken,
+    'x-loomward-csrf': csrf,
+    'x-loomward-tab-auth': tabToken,
     'sec-fetch-site': 'same-origin',
     'content-type': 'application/json',
   };
@@ -1029,7 +1077,7 @@ process.exit(2);
     { name: 'weird_tool', description: 'ok', inputSchema: { type: 'object', properties: { bad: null, good: { type: 'string' } } } },
   ];
   await fs.writeFile(mcpServersFilePath(stateDir), JSON.stringify(rawMcpFile, null, 2), { mode: 0o600 });
-  const statusOk = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } });
+  const statusOk = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } });
   assert.equal(statusOk.status, 200);
 
   // L2: duplicate slugified IDs rejected; atomic import rolls back on invalid later entry
@@ -1083,7 +1131,7 @@ process.exit(2);
 test('external MCP Round 2 regressions: H4 URL preservation, H8 cwd guard, H9 caller-isolated single-flight & close, H10 IPv6/RFC1918/redirect, H11 pre-truncation redaction, M9 schema', async t => {
   const stateDir = await makeTempState(t);
   const workspace = await fs.mkdtemp(path.join(os.homedir(), '.ad-mcp-r2-ws-'));
-  const scriptDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ad-mcp-r2-scripts-'));
+  const scriptDir = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'ad-mcp-r2-scripts-'));
   const cwdA = path.join(scriptDir, 'cwd-a');
   const cwdB = path.join(scriptDir, 'cwd-b');
   await fs.mkdir(cwdA, { mode: 0o700 });

@@ -36,6 +36,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: 语法检查
         run: pnpm run check
+      - name: 校验控制台离线构建与架构图同步
+        run: |
+          pnpm run build:console && git diff --exit-code packages/console/dist/
+          python3 -B docs-site/scripts/render-architecture.py --check
       - name: 运行测试套件
         run: pnpm run test:ci
       - name: 检查维护守卫与同步脚本

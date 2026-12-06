@@ -5,6 +5,22 @@ import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Agent, EnvHttpProxyAgent } from 'undici';
+import { OUTBOUND_TLS_OPTIONS } from '../packages/shared/src/network-policy.mjs';
+
+function createApiDispatcher() {
+  const hasProxy = Boolean(
+    process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy,
+  );
+  if (hasProxy) {
+    return new EnvHttpProxyAgent({
+      connect: OUTBOUND_TLS_OPTIONS,
+      requestTls: OUTBOUND_TLS_OPTIONS,
+      proxyTls: OUTBOUND_TLS_OPTIONS,
+    });
+  }
+  return new Agent({ connect: OUTBOUND_TLS_OPTIONS });
+}
 
 const MAX_WRANGLER_CONFIG_BYTES = 256 * 1024;
 
@@ -64,15 +80,35 @@ export async function cloudflare(pathname, options = {}) {
   const mergedHeaders = new Headers(options.headers || {});
   if (!mergedHeaders.has('content-type')) mergedHeaders.set('content-type', 'application/json');
   mergedHeaders.set('authorization', `Bearer ${token}`);
-  const response = await fetch(targetUrl, {
-    ...options,
-    headers: mergedHeaders,
-    redirect: 'error',
-    signal: options.signal ?? AbortSignal.timeout(30000),
-  });
-  const data = await response.json();
-  if (!response.ok || !data.success) throw new Error(`Cloudflare ${response.status}: ${JSON.stringify(data.errors)}`);
-  return data.result;
+  const dispatcher = createApiDispatcher();
+  let response;
+  try {
+    try {
+      response = await fetch(targetUrl, {
+        ...options,
+        headers: mergedHeaders,
+        dispatcher,
+        redirect: 'error',
+        signal: options.signal ?? AbortSignal.timeout(30000),
+      });
+    } catch (error) {
+      const code = String(error?.code || error?.cause?.code || '');
+      if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
+        throw new Error(`Cloudflare API TLS handshake failed (${code}; TLS 1.3 and X25519MLKEM768 required).`, { cause: error });
+      }
+      throw error;
+    }
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error(`Cloudflare ${response.status}: non-JSON response`);
+    }
+    if (!response.ok || !data?.success) throw new Error(`Cloudflare ${response.status}: ${JSON.stringify(data?.errors)}`);
+    return data.result;
+  } finally {
+    await dispatcher.close().catch(() => {});
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {

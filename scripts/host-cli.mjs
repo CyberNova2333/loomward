@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import { fetchHealth } from '../local/public-health.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import https from 'node:https';
 import crypto from 'node:crypto';
 import readline from 'node:readline/promises';
 import { execFileSync, spawn } from 'node:child_process';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import { beneath } from '../local/file-safety.mjs';
 import { normalizeNativeServices } from '../local/native-services.mjs';
 import { defaultDockerContext } from '../local/sandbox.mjs';
@@ -23,6 +22,7 @@ import {
 } from '../local/capabilities.mjs';
 import { mcpServersFilePath } from '../local/mcp-registry.mjs';
 import {
+  deletePasskeySync,
   issueSetupTicketSync,
   publicWebUiAuthSummary,
   readWebUiAuthSync,
@@ -31,7 +31,7 @@ import {
   validateStrongPassword,
   webuiAuthFilePath,
 } from '../local/webui-auth.mjs';
-import { isLoopbackHost, defaultServiceController } from '../local/webui.mjs';
+import { isLoopbackHost, defaultServiceController } from '../local/host-status.mjs';
 import {
   assertPlainLocalPath,
   assertPrivateFile,
@@ -39,6 +39,7 @@ import {
   assertPinnedNode,
   protectedExecutionMode,
   assertTrustedBinary,
+  assertWriteProtectedPath,
   assertConnectorStopped,
   clearNodeOverrides,
   findOwnedProcess,
@@ -64,8 +65,8 @@ function parseCliArgs(argv) {
   const flags = {};
   const positionals = [];
   const repeatable = new Set(['workspace', 'extra-workspace', 'service-name']);
-  const needsValue = new Set(['state-dir', 'roots', 'origin', 'secret-backend', 'mode', 'image', 'context', 'docker',
-    'proxy', 'wrangler', 'wrangler-config', 'allow-outbound', 'host', 'port', ...repeatable]);
+  const needsValue = new Set(['state-dir', 'roots', 'origin', 'secret-backend', 'mode', 'profile', 'source-dir',
+    'image', 'context', 'docker', 'proxy', 'wrangler', 'wrangler-config', 'allow-outbound', 'host', 'port', 'id', ...repeatable]);
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i];
     if (!token.startsWith('--')) {
@@ -213,19 +214,62 @@ function copyTreeFilteredSync(sourceDir, targetDir, { skipDirs = new Set() } = {
   }
 }
 
-async function generateWorkspaceRpmForRelease(sourceRoot, destination) {
+function copyBundledNodeModulesSync(sourceDir, targetDir) {
+  const rootStat = fs.lstatSync(sourceDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Refusing symbolic link or non-directory bundled node_modules root: ${sourceDir}`);
+  }
+  fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
+  for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+    if (entry.name === '__pycache__' || entry.name === '.bin') continue;
+    const src = path.join(sourceDir, entry.name);
+    const dst = path.join(targetDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link in bundled dependencies: ${src}`);
+    }
+    if (entry.isDirectory()) {
+      copyBundledNodeModulesSync(src, dst);
+    } else if (entry.isFile()) {
+      if (entry.name.toLowerCase().endsWith('.pyc')) continue;
+      fs.copyFileSync(src, dst);
+      fs.chmodSync(dst, 0o600);
+    }
+  }
+}
+
+async function resolveProfileCopyDirs(sourceRoot, profile) {
+  const { pathToFileURL } = await import('node:url');
+  const sharedPath = path.join(sourceRoot, 'packages', 'shared', 'src', 'index.mjs');
+  const manifestPath = path.join(sourceRoot, 'components.manifest.json');
+  const { OFFICIAL_PROFILES, resolveProfileClosure, validateComponentsManifest } = await import(pathToFileURL(sharedPath).href);
+  if (!OFFICIAL_PROFILES.includes(profile)) {
+    throw new Error(`Unknown component profile "${profile}". Expected one of: ${OFFICIAL_PROFILES.join(', ')}`);
+  }
+  const st = fs.lstatSync(manifestPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Invalid components manifest file: ${manifestPath}`);
+  }
+  const manifest = validateComponentsManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
+  const closure = resolveProfileClosure(manifest, { profile });
+  return new Set(closure.components.map(c => c.packageDir));
+}
+
+async function generateWorkspaceRpmForRelease(sourceRoot, destination, { profile = null } = {}) {
   const { buildReleaseRpm } = await import('./generate-rpm.mjs');
-  return buildReleaseRpm({ sourceRoot, destinationRoot: destination });
+  return buildReleaseRpm({ sourceRoot, destinationRoot: destination, ...(profile ? { profile } : {}) });
 }
 
 function collectReleaseHashes(releaseDir) {
   const hashes = {};
   const walk = dir => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules') continue;
+      if (entry.name === 'node_modules' || entry.name === '__pycache__') continue;
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link inside release directory: ${entry.name}`);
+      }
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) {
+      else if (entry.isFile() && !entry.name.toLowerCase().endsWith('.pyc')) {
         const rel = path.relative(releaseDir, full).split(path.sep).join('/');
         hashes[rel] = sha256FileSync(full);
       }
@@ -286,6 +330,8 @@ export function setupHost({
 
 export async function installHardened({
   stateDir = defaultStateDirectory(),
+  sourceDir = null,
+  profile = undefined,
   workspace,
   mode,
   extraWorkspaces = [],
@@ -297,10 +343,42 @@ export async function installHardened({
   allowOutbound,
   nodeRuntimeProvider = ensurePinnedNodeRuntime,
   dockerInspector = inspectDockerInstallation,
+  unitDir = path.join(os.homedir(), '.config', 'systemd', 'user'),
+  runSystemctl = (args, options) => execFileSync('systemctl', args, options),
   skipDependencyInstall = false,
 } = {}) {
   if (process.platform === 'win32') throw new Error('Use Install-Hardened.ps1 on Windows hosts.');
-  const sourceRoot = path.resolve(import.meta.dirname, '..');
+  const sourceRoot = sourceDir ? path.resolve(sourceDir) : path.resolve(import.meta.dirname, '..');
+  const srcRootStat = fs.lstatSync(sourceRoot);
+  if (srcRootStat.isSymbolicLink() || !srcRootStat.isDirectory()) {
+    throw new Error(`Install source root must be an ordinary non-linked directory: ${sourceRoot}`);
+  }
+  const bundleManifestFile = path.join(sourceRoot, 'bundle.manifest.json');
+  let bundleMeta = null;
+  const bundleMetaStat = fs.lstatSync(bundleManifestFile, { throwIfNoEntry: false });
+  if (bundleMetaStat?.isSymbolicLink()) {
+    throw new Error(`Refusing symbolic link at bundle.manifest.json: ${bundleManifestFile}`);
+  }
+  if (bundleMetaStat?.isFile()) {
+    bundleMeta = JSON.parse(fs.readFileSync(bundleManifestFile, 'utf8'));
+  }
+  const requestedProfile = profile === undefined || profile === null || profile === '' ? null : String(profile).trim();
+  if (requestedProfile && bundleMeta?.profile && bundleMeta.profile !== requestedProfile) {
+    throw new Error(`Requested profile "${requestedProfile}" does not match bundle profile "${bundleMeta.profile}".`);
+  }
+  const effectiveProfile = requestedProfile ?? (bundleMeta?.profile ?? null);
+  const bundledNmDir = path.join(sourceRoot, 'node_modules');
+  const bundledNmStat = fs.lstatSync(bundledNmDir, { throwIfNoEntry: false });
+  if (bundledNmStat?.isSymbolicLink() && bundleMeta?.includesNodeModules === true) {
+    throw new Error(`Refusing symbolic link at bundled node_modules: ${bundledNmDir}`);
+  }
+  const bundledDeps = Boolean(bundleMeta?.includesNodeModules === true && bundledNmStat?.isDirectory());
+  let selectedPackageDirs = null;
+  if (effectiveProfile && fs.existsSync(path.join(sourceRoot, 'components.manifest.json'))) {
+    selectedPackageDirs = await resolveProfileCopyDirs(sourceRoot, effectiveProfile);
+  } else if (effectiveProfile) {
+    throw new Error(`Profile "${effectiveProfile}" requested, but components.manifest.json is missing under ${sourceRoot}.`);
+  }
   const statePath = assertPrivateState(stateDir);
   const configFile = assertPrivateFile(path.join(statePath, 'config.json'));
   const previous = JSON.parse(fs.readFileSync(configFile, 'utf8'));
@@ -349,7 +427,7 @@ export async function installHardened({
     throw new Error('A workspace must exclude the private Node runtime directory.');
   }
   const pnpmCli = path.join(sourceRoot, 'node_modules', 'pnpm', 'bin', 'pnpm.mjs');
-  if (!skipDependencyInstall && !fs.existsSync(pnpmCli)) {
+  if (!skipDependencyInstall && !bundledDeps && !fs.existsSync(pnpmCli)) {
     throw new Error('Run pnpm install in the reviewed checkout before installing the runtime.');
   }
 
@@ -362,11 +440,28 @@ export async function installHardened({
   }
   for (const folder of ['packages', 'plugins']) {
     const srcFolder = path.join(sourceRoot, folder);
-    if (fs.existsSync(srcFolder)) {
+    if (!fs.existsSync(srcFolder)) continue;
+    if (!selectedPackageDirs) {
       copyTreeFilteredSync(srcFolder, path.join(destination, folder), { skipDirs: new Set(['test']) });
+      continue;
+    }
+    const dirStat = fs.lstatSync(srcFolder);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(`Refusing symbolic link or non-directory runtime root: ${srcFolder}`);
+    }
+    const dstFolder = path.join(destination, folder);
+    fs.mkdirSync(dstFolder, { recursive: true, mode: 0o700 });
+    for (const entry of fs.readdirSync(srcFolder, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link under ${folder}/: ${entry.name}`);
+      }
+      if (!entry.isDirectory()) continue;
+      const relPkgDir = `${folder}/${entry.name}`;
+      if (!selectedPackageDirs.has(relPkgDir)) continue;
+      copyTreeFilteredSync(path.join(srcFolder, entry.name), path.join(dstFolder, entry.name), { skipDirs: new Set(['test']) });
     }
   }
-  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'components.manifest.json']) {
     const src = path.join(sourceRoot, file);
     if (!fs.existsSync(src)) continue;
     if (fs.lstatSync(src).isSymbolicLink()) {
@@ -378,19 +473,23 @@ export async function installHardened({
   }
 
   if (!skipDependencyInstall) {
-    const installEnv = sanitizedToolEnv();
-    installEnv.PATH = `${path.dirname(nodeRuntime.nodePath)}${path.delimiter}${installEnv.PATH || ''}`;
-    execFileSync(nodeRuntime.nodePath, [pnpmCli, 'install', '--frozen-lockfile', '--prod', '--ignore-scripts'], {
-      cwd: destination,
-      env: installEnv,
-      timeout: 180000,
-      stdio: 'inherit',
-    });
+    if (bundledDeps) {
+      copyBundledNodeModulesSync(bundledNmDir, path.join(destination, 'node_modules'));
+    } else {
+      const installEnv = sanitizedToolEnv();
+      installEnv.PATH = `${path.dirname(nodeRuntime.nodePath)}${path.delimiter}${installEnv.PATH || ''}`;
+      execFileSync(nodeRuntime.nodePath, [pnpmCli, 'install', '--frozen-lockfile', '--prod', '--ignore-scripts'], {
+        cwd: destination,
+        env: installEnv,
+        timeout: 180000,
+        stdio: 'inherit',
+      });
+    }
   }
 
   let rpmManifestHash = null;
   if (fs.existsSync(path.join(destination, 'packages', 'shared', 'src', 'index.mjs'))) {
-    const frozenRpm = await generateWorkspaceRpmForRelease(sourceRoot, destination);
+    const frozenRpm = await generateWorkspaceRpmForRelease(sourceRoot, destination, { profile: effectiveProfile });
     if (!/^sha256:[a-f0-9]{64}$/.test(frozenRpm?.manifestHash || '')) {
       throw new Error('Protected runtime RPM manifest generation failed.');
     }
@@ -419,6 +518,7 @@ export async function installHardened({
     nodePath: nodeRuntime.nodePath,
     nodeRoot: nodeRuntime.nodeRoot,
     nodeSha256: nodeRuntime.nodeSha256,
+    ...(effectiveProfile ? { profile: effectiveProfile } : {}),
     requireLocalApproval: true,
     sandbox: executionMode === 'native' ? { enabled: false } : {
       enabled: true,
@@ -468,6 +568,7 @@ export async function installHardened({
     workspace: workspacePath,
     roots: workspaceRoots,
     image: imageId,
+    ...(effectiveProfile ? { profile: effectiveProfile } : {}),
     ...(rpmManifestHash ? { rpmManifestHash } : {}),
     sha256: collectReleaseHashes(destination),
   };
@@ -483,9 +584,40 @@ export async function installHardened({
     }
   }
   writePrivateJsonSync(destination + '.installation.json', manifest);
-  writePrivateJsonSync(manifestPath, manifest);
   assertConnectorStopped(statePath);
-  writePrivateJsonSync(configFile, nextConfig);
+  const unitChanges = process.platform === 'linux'
+    ? installedServiceModeChanges(statePath, unitDir, executionMode)
+    : [];
+  const reload = () => runSystemctl(['--user', 'daemon-reload'], { stdio: 'inherit', timeout: 15000, env: sanitizedToolEnv() });
+  const previousManifestText = fs.lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()
+    ? fs.readFileSync(manifestPath, 'utf8')
+    : null;
+  const written = [];
+  let wroteManifest = false;
+  try {
+    for (const unit of unitChanges) {
+      writePrivateTextFileSync(unit.file, unit.next, unit.permissions);
+      written.push(unit);
+    }
+    if (written.length) reload();
+    writePrivateJsonSync(manifestPath, manifest);
+    wroteManifest = true;
+    writePrivateJsonSync(configFile, nextConfig);
+  } catch (error) {
+    if (wroteManifest) {
+      try {
+        if (previousManifestText !== null) writePrivateTextFileSync(manifestPath, previousManifestText, 0o600);
+        else fs.rmSync(manifestPath, { force: true });
+      } catch {}
+    }
+    for (const unit of written) {
+      try { writePrivateTextFileSync(unit.file, unit.before, unit.permissions); } catch {}
+    }
+    if (written.length) {
+      try { reload(); } catch {}
+    }
+    throw error;
+  }
   return {
     runtime: destination,
     executionMode,
@@ -494,6 +626,7 @@ export async function installHardened({
     image: imageId,
     context: chosenContext,
     allowOutbound: Boolean(outgoing),
+    ...(effectiveProfile ? { profile: effectiveProfile } : {}),
     ...(rpmManifestHash ? { rpmManifestHash } : {}),
     started: false,
   };
@@ -809,56 +942,6 @@ export async function stopConnector({ stateDir = defaultStateDirectory() } = {})
   return { stopped: true, message: 'Stopped this connector and its supervisor.' };
 }
 
-function probeHealthOnce(url, proxy) {
-  return new Promise(resolve => {
-    let agent;
-    if (proxy) {
-      try { agent = new HttpsProxyAgent(proxy); } catch { return resolve({ error: 'Invalid proxy configuration.' }); }
-    }
-    let settled = false;
-    const done = outcome => {
-      if (settled) return;
-      settled = true;
-      resolve(outcome);
-    };
-    const req = https.get(url, { agent, minVersion: 'TLSv1.2', timeout: 15000 }, res => {
-      const chunks = [];
-      let bytes = 0;
-      res.on('data', chunk => {
-        bytes += chunk.length;
-        if (bytes > 65536) {
-          req.destroy(new Error('Health response exceeded limit.'));
-          return;
-        }
-        chunks.push(chunk);
-      });
-      res.on('end', () => {
-        try {
-          done({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
-        } catch {
-          done({ status: res.statusCode, error: 'Invalid health response.' });
-        }
-      });
-      res.on('close', () => done({ error: 'Public health request failed.' }));
-      res.on('error', () => done({ error: 'Public health request failed.' }));
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', () => done({ error: 'Public health request failed.' }));
-  });
-}
-
-async function fetchHealth(origin) {
-  const url = `${origin.replace(/\/+$/, '')}/healthz`;
-  const candidates = proxyCandidates(origin);
-  let lastResult = { error: 'Public health request failed.' };
-  for (const proxy of candidates) {
-    const outcome = await probeHealthOnce(url, proxy);
-    if (typeof outcome.status === 'number') return outcome;
-    lastResult = outcome;
-  }
-  return lastResult;
-}
-
 export async function statusConnector({ stateDir = defaultStateDirectory(), probeHealth = true } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const selfPath = path.resolve(import.meta.filename);
@@ -876,7 +959,7 @@ export async function statusConnector({ stateDir = defaultStateDirectory(), prob
   if (probeHealth && fs.existsSync(configFile)) {
     try {
       const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      if (config.origin?.startsWith('https://')) publicHealth = await fetchHealth(config.origin);
+      if (config.origin?.startsWith('https://')) publicHealth = await fetchHealth(config.origin, proxyCandidates(config.origin));
     } catch { publicHealth = { error: 'Invalid configuration.' }; }
   }
   return { supervisorAlive, connectorAlive, stateDirectory: realState, connectorStatus, publicHealth };
@@ -932,6 +1015,31 @@ function escapeSystemdExecArg(value) {
     .replaceAll('"', '\\"')
     .replaceAll('%', '%%')
     .replaceAll('$', () => '$$')}"`;
+}
+
+// Change only the installer-generated ExecStart for this installation. Unit overrides,
+// enablement, the configured bind address and the port survive a backend switch.
+function installedServiceModeChanges(stateDir, unitDir, targetMode) {
+  const changes = [];
+  for (const [unitName, field] of [['agentdock-bridge.service', 'bridgeUnit'], ['agentdock-webui.service', 'webuiUnit']]) {
+    const file = path.join(unitDir, unitName);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.size > 128 * 1024) continue;
+    const before = fs.readFileSync(file, 'utf8');
+    const line = before.match(/^ExecStart=.*$/m)?.[0];
+    if (!line) continue;
+    const port = Number(line.match(/--port (\d+)/)?.[1] || 18797);
+    if (port < 1024 || port > 65535) continue;
+    const previousMode = targetMode === 'native' ? 'docker' : 'native';
+    for (const host of ['127.0.0.1', 'localhost', '::1']) {
+      const command = executionMode => renderSystemdUnits({ stateDir, host, port, executionMode })[field].match(/^ExecStart=.*$/m)[0];
+      if (command(previousMode) !== line) continue;
+      assertWriteProtectedPath(file);
+      changes.push({ file, before, next: before.replace(line, () => command(targetMode)), permissions: stat.mode & 0o777 });
+      break;
+    }
+  }
+  return changes;
 }
 
 export function renderSystemdUnits({ stateDir = defaultStateDirectory(), host = '127.0.0.1', port = 18797, executionMode = 'docker' } = {}) {
@@ -1060,6 +1168,7 @@ export async function manageWebUiAuth({
   action = 'status',
   stateDir = defaultStateDirectory(),
   port = undefined,
+  credentialId = undefined,
 } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
@@ -1096,7 +1205,7 @@ export async function manageWebUiAuth({
 
   if (action === 'set-password') {
     const auth = readWebUiAuthSync(realState, { workspaceRoots: roots });
-    if (auth.hostPasskeySupported || auth.requirePasskey || auth.passkeys.length > 0) {
+    if (auth.hostPasskeySupported || auth.hardwarePasskeyEnforced || auth.requirePasskey || auth.passkeys.length > 0) {
       throw new Error('This machine enforces PassKey authentication; run webui-auth init to enroll a PassKey instead.');
     }
     const first = await promptHiddenInput('New strong WebUI password (>=14 chars, upper+lower+digit+symbol): ');
@@ -1111,6 +1220,25 @@ export async function manageWebUiAuth({
       requirePrivateState: true,
     });
     return { configured: true, ...publicWebUiAuthSummary(updated) };
+  }
+
+  if (action === 'delete-passkey') {
+    const id = typeof credentialId === 'string' ? credentialId.trim() : '';
+    if (!id) throw new Error('Usage: webui-auth delete-passkey <credentialId>');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    let answer = '';
+    try {
+      answer = (await rl.question(`Type DELETE to remove PassKey ${id}: `)).trim();
+    } finally {
+      rl.close();
+    }
+    if (answer !== 'DELETE') throw new Error('PassKey removal cancelled.');
+    const updated = deletePasskeySync(realState, {
+      credentialId: id,
+      workspaceRoots: roots,
+      requirePrivateState: true,
+    });
+    return { deleted: true, ...publicWebUiAuthSummary(updated) };
   }
 
   if (action === 'reset') {
@@ -1131,7 +1259,7 @@ export async function manageWebUiAuth({
     return { reset: true, hostPasskeySupported: result.hostPasskeySupported, expiresAt: result.expiresAt };
   }
 
-  throw new Error('Usage: webui-auth <status|init|set-password|reset>');
+  throw new Error('Usage: webui-auth <status|init|set-password|delete-passkey|reset>');
 }
 
 export async function runWebUi({
@@ -1245,10 +1373,10 @@ export function manageSystemdUserServices({
 }
 
 async function main() {
-  if (process.platform === 'win32') {
+  const { command, flags, positionals } = parseCliArgs(process.argv.slice(2));
+  if (process.platform === 'win32' && command !== 'webui' && command !== 'webui-auth') {
     throw new Error('Use the PowerShell scripts in scripts/*.ps1 on Windows hosts.');
   }
-  const { command, flags, positionals } = parseCliArgs(process.argv.slice(2));
   const stateDir = path.resolve(flags['state-dir'] || defaultStateDirectory());
   switch (command) {
     case 'setup': {
@@ -1266,6 +1394,8 @@ async function main() {
       if (flags['clear-services'] && flags['service-name']) throw new Error('Choose --clear-services or --service-name.');
       const result = await installHardened({
         stateDir,
+        sourceDir: flags['source-dir'],
+        profile: flags.profile,
         workspace: flags.workspace,
         mode: flags.mode,
         extraWorkspaces: flags['extra-workspace'],
@@ -1309,8 +1439,9 @@ async function main() {
         action,
         stateDir,
         port: flags.port !== undefined ? Number(flags.port) : undefined,
+        credentialId: flags.id || positionals[1],
       });
-      if (action === 'status' || action === 'set-password') {
+      if (action === 'status' || action === 'set-password' || action === 'delete-passkey') {
         console.log(JSON.stringify(outcome, null, 2));
       }
       break;

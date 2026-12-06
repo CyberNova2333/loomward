@@ -17,7 +17,7 @@ import {
   isToolEnabled,
   filterToolsByCapabilities,
 } from '../local/capabilities.mjs';
-import { BridgeConnector } from '../local/connector.mjs';
+import { startLoomWardDaemon } from '../packages/host/src/daemon.mjs';
 import { mcpServersFilePath, readMcpServersSync } from '../local/mcp-registry.mjs';
 import { digest as policyDigest } from '../local/request-policy.mjs';
 import { resolveTestSandbox } from './docker-fixture.mjs';
@@ -26,6 +26,8 @@ import { TOOL_DEFINITIONS } from '../local/tools.mjs';
 import { toBase64Url } from '../local/webauthn.mjs';
 import {
   deletePasskeySync,
+  detectHostPasskeySupport,
+  enrollPasskeySync,
   issueSetupTicketSync,
   readWebUiAuthSync,
   setStrongPasswordSync,
@@ -33,7 +35,7 @@ import {
   validateStrongPassword,
   webuiAuthFilePath,
 } from '../local/webui-auth.mjs';
-import { startWebUiServer } from '../local/webui.mjs';
+import { startUnifiedConsole } from '../packages/console/src/index.mjs';
 import { renderSystemdUnits } from '../scripts/host-cli.mjs';
 
 async function makeTempState(t) {
@@ -122,8 +124,8 @@ function encodeCbor(value) {
   throw new Error('Unsupported test CBOR type.');
 }
 
-function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+function createVirtualMlDsaPasskey({ origin, rpId = 'localhost' }) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-dsa-65');
   const jwk = publicKey.export({ format: 'jwk' });
   const credId = crypto.randomBytes(32);
   let signCount = 0;
@@ -133,11 +135,7 @@ function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
     register(challenge) {
       signCount += 1;
       const coseMap = new Map([
-        [1, 2],
-        [3, -7],
-        [-1, 1],
-        [-2, Buffer.from(jwk.x, 'base64url')],
-        [-3, Buffer.from(jwk.y, 'base64url')],
+        [1, 7], [3, -49], [-1, Buffer.from(jwk.pub, 'base64url')],
       ]);
       const coseBytes = encodeCbor(coseMap);
       const rpHash = crypto.createHash('sha256').update(rpId).digest();
@@ -182,7 +180,7 @@ function createVirtualEs256Passkey({ origin, rpId = 'localhost' }) {
         origin,
       }), 'utf8');
       const clientHash = crypto.createHash('sha256').update(clientData).digest();
-      const sig = crypto.sign('sha256', Buffer.concat([authData, clientHash]), privateKey);
+      const sig = crypto.sign(null, Buffer.concat([authData, clientHash]), privateKey);
       if (tamperSig) sig[sig.length - 1] ^= 0xff;
       return {
         id: toBase64Url(credId),
@@ -291,15 +289,16 @@ test('security and capability configs strictly reject storage inside or symlinke
     allowExec: true,
     requireLocalApproval: true,
   }), { mode: 0o600 });
-  await assert.rejects(() => startWebUiServer({
+  await assert.rejects(() => startUnifiedConsole({
     stateDir: outsideState,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
   }), /symbolic links|outside/i);
 });
 
-test('BridgeConnector enforces live capability changes before creating approval requests', async t => {
+test('LoomWard daemon enforces live capability changes before creating approval requests', async t => {
   const stateDir = await makeTempState(t);
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(wss, 'listening');
@@ -316,20 +315,37 @@ test('BridgeConnector enforces live capability changes before creating approval 
   });
 
   let rpcCalls = 0;
-  const connector = new BridgeConnector({
-    origin: `http://127.0.0.1:${wss.address().port}`,
-    bridgeToken: 'test-bridge-token-value-with-32-chars',
+  let logQueue = Promise.resolve();
+  const origin = `http://127.0.0.1:${wss.address().port}`;
+  const daemon = await startLoomWardDaemon({
+    rootIds: ['host', 'sandbox', 'cloud-relay'],
+    origin,
     stateDir,
-    proxyProvider: () => [null],
-    runtime: {
+    sandboxRuntime: {
       handleRpc: async body => ({ jsonrpc: '2.0', id: body.id, result: { ok: ++rpcCalls } }),
       close: async () => {},
     },
+    relay: {
+      origin,
+      bridgeToken: 'test-bridge-token-value-with-32-chars',
+      proxyProvider: () => [null],
+    },
+    record: (event, fields = {}) => {
+      logQueue = logQueue.then(() => fs.appendFile(
+        path.join(stateDir, 'connector.log'),
+        JSON.stringify({ time: new Date().toISOString(), event, ...fields }) + '\n',
+        { mode: 0o600 },
+      )).catch(() => {});
+    },
+    enableMcpHub: false,
+    enableAntileak: false,
+    enableDecisions: false,
+    enableAdapters: false,
   });
-  await connector.start();
   while (!sockets.length) await new Promise(r => setTimeout(r, 10));
   t.after(async () => {
-    await connector.stop();
+    await daemon.stop();
+    await logQueue;
     for (const s of wss.clients) s.terminate();
     await new Promise(resolve => wss.close(resolve));
   });
@@ -360,7 +376,7 @@ test('BridgeConnector enforces live capability changes before creating approval 
   const execBlocked = await sendTool('exec_command', { cmd: 'echo synthetic-log-marker' });
   assert.equal(execBlocked.error?.data?.code, 'CAPABILITY_DISABLED');
   assert.equal(rpcCalls, 0);
-  await connector.logQueue;
+  await logQueue;
   const log = await fs.readFile(path.join(stateDir, 'connector.log'), 'utf8');
   assert.match(log, /capability_blocked/);
   assert.doesNotMatch(log, /synthetic-log-marker|workspace\/a\.txt/);
@@ -399,16 +415,18 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
   const strongPassword = 'Kx9!mP4#vR2@qL8$zW';
   assert.equal(validateStrongPassword(strongPassword).valid, true);
 
-  await assert.rejects(() => startWebUiServer({
+  await assert.rejects(() => startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '0.0.0.0',
     port: 0,
   }), /loopback/i);
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     pollIntervalMs: 100,
@@ -433,11 +451,11 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
 
   const home = await httpCall(webui.url, '/');
   assert.equal(home.status, 200);
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   assert.ok(csrf);
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
-  assert.ok(cookie.includes('agentdock_ui_pre='));
-  assert.equal(cookie.includes('agentdock_ui_sid='), false);
+  assert.ok(cookie.includes('loomward_console_pre='));
+  assert.equal(cookie.includes('loomward_console_sid='), false);
 
   // Remote Agent cannot initialize password over HTTP without CLI setup ticket.
   const noTicketSetup = await httpCall(webui.url, '/api/auth/setup/password', {
@@ -445,7 +463,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -459,7 +477,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -476,7 +494,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -489,7 +507,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -505,7 +523,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
 
   // Default per-tab persistence: Cookie alone without X-AgentDock-Tab-Auth must be rejected (401), without destroying the owning tab's session.
   assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie } })).status, 401);
-  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } })).status, 200);
+  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } })).status, 200);
 
   // Verify CSRF / Sec-Fetch-Site / Content-Type rejections even when authenticated.
   const crossSite = await httpCall(webui.url, '/api/capabilities', {
@@ -513,8 +531,8 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'cross-site',
       'content-type': 'application/json',
     },
@@ -527,8 +545,8 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'text/plain',
     },
@@ -542,7 +560,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     hostname: '127.0.0.1',
     port: webui.port,
     path: '/api/events',
-    headers: { cookie, 'x-agentdock-tab-auth': tabToken },
+    headers: { cookie, 'x-loomward-tab-auth': tabToken },
   }, res => {
     assert.equal(res.statusCode, 200);
     res.on('data', chunk => sseChunks.push(chunk.toString('utf8')));
@@ -555,8 +573,8 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -569,7 +587,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
   assert.equal(updatedJson.snapshot.approvals.pendingCount, 1);
   assert.equal(updatedJson.snapshot.approvals.items[0].tool, 'unknown');
 
-  const statusRes = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } });
+  const statusRes = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } });
   assert.equal(statusRes.status, 200);
   assert.equal(statusRes.text.includes('CANARY-NEVER-EXPOSE'), false);
   assert.equal(statusRes.text.includes('SECRET_BODY_CANARY'), false);
@@ -585,8 +603,8 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -601,7 +619,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -612,10 +630,10 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
   assert.ok(rotatedTabToken && rotatedTabToken !== tabToken);
   tabToken = rotatedTabToken;
   assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie } })).status, 401);
-  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } })).status, 200);
+  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } })).status, 200);
 
   // Logout must invalidate session immediately, return fresh pre-auth CSRF, and 5 failed logins must trigger 429 lockout.
-  const stream = http.get(webui.url + '/api/events', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } });
+  const stream = http.get(webui.url + '/api/events', { headers: { cookie, 'x-loomward-tab-auth': tabToken } });
   t.after(() => stream.destroy());
   const [response] = await once(stream, 'response');
   response.resume();
@@ -625,7 +643,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -643,7 +661,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
       headers: {
         origin: webui.url,
         cookie,
-        'x-agentdock-csrf': csrf,
+        'x-loomward-csrf': csrf,
         'sec-fetch-site': 'same-origin',
         'content-type': 'application/json',
       },
@@ -656,7 +674,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -686,9 +704,10 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
     passkeyDetector: () => ({ supported: true, reason: 'windows-hello' }),
   }), /PassKey authentication/i);
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: true, reason: 'linux-fido2-hid' }),
@@ -701,7 +720,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
 
   const localhostOrigin = `http://localhost:${webui.port}`;
   const home = await httpCall(localhostOrigin, '/', { headers: { host: `localhost:${webui.port}` } });
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const ticket = issueSetupTicketSync(stateDir, {
@@ -716,7 +735,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -724,14 +743,14 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
   });
   assert.equal(pwSetup.status, 403);
 
-  // Enroll simulated W3C WebAuthn ES256 PassKey.
+  // Enroll simulated W3C WebAuthn ML-DSA-65 PassKey.
   const regOptRes = await httpCall(localhostOrigin, '/api/auth/setup/passkey/options', {
     method: 'POST',
     headers: {
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -740,7 +759,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
   assert.equal(regOptRes.status, 200);
   const regOpt = regOptRes.json();
 
-  const authenticator = createVirtualEs256Passkey({ origin: localhostOrigin, rpId: 'localhost' });
+  const authenticator = createVirtualMlDsaPasskey({ origin: localhostOrigin, rpId: 'localhost' });
   const regCredential = authenticator.register(regOpt.publicKey.challenge);
 
   const regVerify = await httpCall(localhostOrigin, '/api/auth/setup/passkey/verify', {
@@ -749,7 +768,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -772,7 +791,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
     headers: { host: `localhost:${webui.port}`, cookie },
   })).status, 401);
   assert.equal((await httpCall(localhostOrigin, '/api/status', {
-    headers: { host: `localhost:${webui.port}`, cookie, 'x-agentdock-tab-auth': regTabToken },
+    headers: { host: `localhost:${webui.port}`, cookie, 'x-loomward-tab-auth': regTabToken },
   })).status, 200);
 
   const logoutPasskey = await httpCall(localhostOrigin, '/api/auth/logout', {
@@ -781,7 +800,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -798,7 +817,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -812,7 +831,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -827,7 +846,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -844,7 +863,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -866,7 +885,7 @@ test('WebUI mandates PassKey on PassKey-capable hosts, verifies WebAuthn ECDSA C
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1018,9 +1037,10 @@ test('WebUI serves docs-inspired inspector assets and shows execution metadata a
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
   });
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1034,29 +1054,20 @@ test('WebUI serves docs-inspired inspector assets and shows execution metadata a
   const home = await httpCall(webui.url, '/');
   assert.equal(home.status, 200);
   assert.ok(home.headers['content-security-policy']?.includes("style-src 'self'"));
-  assert.match(home.text, /id="tool-search"/);
-  assert.match(home.text, /id="btn-theme"/);
-  assert.match(home.text, /id="btn-tools-expand"/);
-  assert.match(home.text, /id="kpi-tools-ratio"/);
-  assert.match(home.text, /id="toggle-tab-auth"/);
-  assert.match(home.text, /id="tab-btn-overview"/);
-  assert.match(home.text, /id="tab-btn-audit"/);
-  assert.match(home.text, /id="tab-btn-tools"/);
-  assert.match(home.text, /id="view-overview"/);
-  assert.match(home.text, /id="view-audit"/);
-  assert.match(home.text, /id="view-tools"/);
-  assert.match(home.text, /id="tool-detail-pane"/);
+  assert.match(home.text, /id="app"/);
+  assert.match(home.text, /data-origin-role="unified"/);
+  assert.match(home.text, /href="\/console\.css"/);
+  assert.match(home.text, /src="\/console\.js"/);
 
-  const cssRes = await httpCall(webui.url, '/styles.css');
+  const cssRes = await httpCall(webui.url, '/console.css');
   assert.equal(cssRes.status, 200);
-  assert.match(cssRes.text, /:root\.dark/);
-  assert.match(cssRes.text, /\[hidden\]\s*\{\s*display:\s*none\s*!important;/);
+  assert.match(cssRes.text, /html\[data-theme=["']?dark["']?\]/);
 
-  const jsRes = await httpCall(webui.url, '/app.js');
+  const jsRes = await httpCall(webui.url, '/console.js');
   assert.equal(jsRes.status, 200);
   assert.doesNotThrow(() => new Function(jsRes.text));
 
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const loginRes = await httpCall(webui.url, '/api/auth/login/password', {
@@ -1064,7 +1075,7 @@ test('WebUI serves docs-inspired inspector assets and shows execution metadata a
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1076,7 +1087,7 @@ test('WebUI serves docs-inspired inspector assets and shows execution metadata a
   assert.ok(tabToken);
   cookie = mergeCookieHeader(cookie, loginRes.headers['set-cookie']);
 
-  const statusRes = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } });
+  const statusRes = await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } });
   assert.equal(statusRes.status, 200);
   const snap = statusRes.json();
 
@@ -1174,9 +1185,10 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
   });
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1188,7 +1200,7 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
   t.after(() => webui.close());
 
   const home = await httpCall(webui.url, '/');
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const loginRes = await httpCall(webui.url, '/api/auth/login/password', {
@@ -1196,7 +1208,7 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1213,8 +1225,8 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1227,8 +1239,8 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1246,8 +1258,8 @@ test('per-tool capability overrides fail closed on invalid entries and toggle in
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1276,9 +1288,10 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
   });
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1291,7 +1304,7 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
 
   const localhostOrigin = `http://localhost:${webui.port}`;
   const home = await httpCall(localhostOrigin, '/', { headers: { host: `localhost:${webui.port}` } });
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const enrollKey = async (auth, { setupToken, label, tabToken }) => {
@@ -1301,8 +1314,8 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
         host: `localhost:${webui.port}`,
         origin: localhostOrigin,
         cookie,
-        'x-agentdock-csrf': csrf,
-        ...(tabToken ? { 'x-agentdock-tab-auth': tabToken } : {}),
+        'x-loomward-csrf': csrf,
+        ...(tabToken ? { 'x-loomward-tab-auth': tabToken } : {}),
         'sec-fetch-site': 'same-origin',
         'content-type': 'application/json',
       },
@@ -1316,8 +1329,8 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
         host: `localhost:${webui.port}`,
         origin: localhostOrigin,
         cookie,
-        'x-agentdock-csrf': csrf,
-        ...(tabToken ? { 'x-agentdock-tab-auth': tabToken } : {}),
+        'x-loomward-csrf': csrf,
+        ...(tabToken ? { 'x-loomward-tab-auth': tabToken } : {}),
         'sec-fetch-site': 'same-origin',
         'content-type': 'application/json',
       },
@@ -1335,15 +1348,15 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
     return json.tabToken;
   };
 
-  const key1 = createVirtualEs256Passkey({ origin: localhostOrigin, rpId: 'localhost' });
-  const key2 = createVirtualEs256Passkey({ origin: localhostOrigin, rpId: 'localhost' });
+  const key1 = createVirtualMlDsaPasskey({ origin: localhostOrigin, rpId: 'localhost' });
+  const key2 = createVirtualMlDsaPasskey({ origin: localhostOrigin, rpId: 'localhost' });
 
   let tabToken = await enrollKey(key1, { setupToken: ticket.setupToken, label: 'Primary Key' });
   // Enroll a second PassKey via active authenticated session (no setup ticket required)
   tabToken = await enrollKey(key2, { label: 'Backup YubiKey', tabToken });
 
   const statusTwo = await httpCall(localhostOrigin, '/api/status', {
-    headers: { host: `localhost:${webui.port}`, cookie, 'x-agentdock-tab-auth': tabToken },
+    headers: { host: `localhost:${webui.port}`, cookie, 'x-loomward-tab-auth': tabToken },
   });
   assert.equal(statusTwo.status, 200);
   const twoSec = statusTwo.json().security;
@@ -1358,8 +1371,8 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1376,8 +1389,8 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1414,8 +1427,8 @@ test('PassKey management supports multiple keys, blocks deleting final key, and 
       host: `localhost:${webui.port}`,
       origin: localhostOrigin,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1475,9 +1488,10 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
 
   let systemdEnabled = false;
   const serviceActions = [];
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1502,7 +1516,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
   t.after(() => webui.close());
 
   const home = await httpCall(webui.url, '/');
-  let csrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   let cookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   const login1 = await httpCall(webui.url, '/api/auth/login/password', {
@@ -1510,7 +1524,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1527,8 +1541,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1541,8 +1555,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1553,7 +1567,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
   csrf = okReset.json().csrfToken;
   tabToken = okReset.json().tabToken;
   assert.notEqual(tabToken, oldTabToken);
-  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': oldTabToken } })).status, 401);
+  assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': oldTabToken } })).status, 401);
   cookie = mergeCookieHeader(cookie, okReset.headers['set-cookie']);
 
   // Autostart toggle via /api/service
@@ -1562,8 +1576,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1577,8 +1591,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1589,7 +1603,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
   assert.deepEqual(serviceActions, ['enable-autostart', 'disable-autostart']);
 
   // The status stream carries queue metadata. Only an authenticated review returns the exact subject.
-  const snapBefore = (await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-agentdock-tab-auth': tabToken } })).json();
+  const snapBefore = (await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } })).json();
   assert.equal(snapBefore.approvals.pendingCount, 2);
   const itemA = snapBefore.approvals.items.find(i => i.id === reqApproveId);
   assert.equal(itemA.arguments, undefined);
@@ -1597,7 +1611,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
   assert.doesNotMatch(JSON.stringify(snapBefore), /REVIEW_TAIL/);
   const reviewOptions = {
     method: 'POST',
-    headers: { origin: webui.url, cookie, 'x-agentdock-csrf': csrf, 'x-agentdock-tab-auth': tabToken, 'content-type': 'application/json' },
+    headers: { origin: webui.url, cookie, 'x-loomward-csrf': csrf, 'x-loomward-tab-auth': tabToken, 'content-type': 'application/json' },
     body: JSON.stringify({ id: itemA.id }),
   };
   const unauthed = await httpCall(webui.url, '/api/approvals/review', { ...reviewOptions, headers: {} });
@@ -1619,8 +1633,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1637,8 +1651,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1656,7 +1670,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1669,7 +1683,7 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
+      'x-loomward-csrf': csrf,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1684,8 +1698,8 @@ test('WebUI supports password reset with currentPassword check, autostart toggle
     headers: {
       origin: webui.url,
       cookie,
-      'x-agentdock-csrf': csrf,
-      'x-agentdock-tab-auth': tabToken,
+      'x-loomward-csrf': csrf,
+      'x-loomward-tab-auth': tabToken,
       'sec-fetch-site': 'same-origin',
       'content-type': 'application/json',
     },
@@ -1716,13 +1730,11 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
 
   // M1: WebAuthn registration accepts trailing ED (0x80) extension CBOR map and rejects crossOrigin: true
   const { verifyRegistrationResponse } = await import('../local/webauthn.mjs');
-  const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { publicKey } = crypto.generateKeyPairSync('ml-dsa-65');
   const jwk = publicKey.export({ format: 'jwk' });
   const credId = crypto.randomBytes(32);
   const coseBytes = encodeCbor(new Map([
-    [1, 2], [3, -7], [-1, 1],
-    [-2, Buffer.from(jwk.x, 'base64url')],
-    [-3, Buffer.from(jwk.y, 'base64url')],
+    [1, 7], [3, -49], [-1, Buffer.from(jwk.pub, 'base64url')],
   ]));
   const extBytes = encodeCbor(new Map([['credProps', new Map([['rk', true]])]]));
   const rpHash = crypto.createHash('sha256').update('localhost').digest();
@@ -1811,9 +1823,10 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
   });
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1825,7 +1838,7 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
   t.after(() => webui.close());
 
   const home = await httpCall(webui.url, '/');
-  const preCsrf = home.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  const preCsrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   const preCookie = mergeCookieHeader('', home.headers['set-cookie']);
 
   // L4: unauthenticated /api/auth/state omits private metadata (passkeys, hasActiveSetupTicket)
@@ -1838,22 +1851,23 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
   for (let i = 0; i < 5; i++) {
     const badTicket = await httpCall(webui.url, '/api/auth/setup/password', {
       method: 'POST',
-      headers: { origin: webui.url, cookie: preCookie, 'x-agentdock-csrf': preCsrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+      headers: { origin: webui.url, cookie: preCookie, 'x-loomward-csrf': preCsrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
       body: JSON.stringify({ setupToken: 'AD-wrong-token', password: 'Review!Strong#2026Bb' }),
     });
     assert.equal(badTicket.status, 401);
   }
   const rateLimitedTicket = await httpCall(webui.url, '/api/auth/setup/password', {
     method: 'POST',
-    headers: { origin: webui.url, cookie: preCookie, 'x-agentdock-csrf': preCsrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui.url, cookie: preCookie, 'x-loomward-csrf': preCsrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ setupToken: 'AD-wrong-token', password: 'Review!Strong#2026Bb' }),
   });
   assert.equal(rateLimitedTicket.status, 429);
 
   // Spin a fresh server instance (clean rate-limit bucket) for authenticated H1/M2/M6 checks
-  const webui2 = await startWebUiServer({
+  const webui2 = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -1865,11 +1879,11 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
   t.after(() => webui2.close());
 
   const home2 = await httpCall(webui2.url, '/');
-  const preCsrf2 = home2.text.match(/<meta name="agentdock-csrf" content="([^"]+)"/)?.[1];
+  const preCsrf2 = home2.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
   const preCookie2 = mergeCookieHeader('', home2.headers['set-cookie']);
   const login2 = await httpCall(webui2.url, '/api/auth/login/password', {
     method: 'POST',
-    headers: { origin: webui2.url, cookie: preCookie2, 'x-agentdock-csrf': preCsrf2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui2.url, cookie: preCookie2, 'x-loomward-csrf': preCsrf2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'Review!Strong#2026Aa' }),
   });
   assert.equal(login2.status, 200);
@@ -1880,7 +1894,7 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
   // H1: password-authenticated user MUST NOT bypass currentPassword via /api/auth/passkey/switch-password
   const bypassAttempt = await httpCall(webui2.url, '/api/auth/passkey/switch-password', {
     method: 'POST',
-    headers: { origin: webui2.url, cookie: cookie2, 'x-agentdock-csrf': csrf2, 'x-agentdock-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui2.url, cookie: cookie2, 'x-loomward-csrf': csrf2, 'x-loomward-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'Hijacked!Strong#2026Zz' }),
   });
   assert.equal(bypassAttempt.status, 403);
@@ -1888,19 +1902,19 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
   // M2: pre-auth CSRF token must NOT be accepted for authenticated session on /api/auth/setup/password or /api/auth/logout
   const stalePreSetup = await httpCall(webui2.url, '/api/auth/setup/password', {
     method: 'POST',
-    headers: { origin: webui2.url, cookie: `${cookie2}; ${preCookie2}`, 'x-agentdock-csrf': preCsrf2, 'x-agentdock-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui2.url, cookie: `${cookie2}; ${preCookie2}`, 'x-loomward-csrf': preCsrf2, 'x-loomward-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ currentPassword: 'Review!Strong#2026Aa', password: 'New!Strong#2026Cc' }),
   });
   assert.equal(stalePreSetup.status, 403);
   const stalePreLogout = await httpCall(webui2.url, '/api/auth/logout', {
     method: 'POST',
-    headers: { origin: webui2.url, cookie: `${cookie2}; ${preCookie2}`, 'x-agentdock-csrf': preCsrf2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui2.url, cookie: `${cookie2}; ${preCookie2}`, 'x-loomward-csrf': preCsrf2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: '{}',
   });
   assert.equal(stalePreLogout.status, 403);
 
   // M6: clientId bidi characters escaped in /api/status; corrupted .request.json removable via /api/approvals/reject
-  const stRes = await httpCall(webui2.url, '/api/status', { headers: { cookie: cookie2, 'x-agentdock-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin' } });
+  const stRes = await httpCall(webui2.url, '/api/status', { headers: { cookie: cookie2, 'x-loomward-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin' } });
   assert.equal(stRes.status, 200);
   const bidiItem = stRes.json().approvals.items.find(i => i.id === bidiId);
   assert.ok(bidiItem.clientId.includes('\\u202e'));
@@ -1908,7 +1922,7 @@ test('WebUI auth & API review fixes: H1 switch-password guard, M1 WebAuthn ED/cr
 
   const rejectCorrupt = await httpCall(webui2.url, '/api/approvals/reject', {
     method: 'POST',
-    headers: { origin: webui2.url, cookie: cookie2, 'x-agentdock-csrf': csrf2, 'x-agentdock-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui2.url, cookie: cookie2, 'x-loomward-csrf': csrf2, 'x-loomward-tab-auth': tabToken2, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ id: corruptId }),
   });
   assert.equal(rejectCorrupt.status, 200);
@@ -2055,9 +2069,10 @@ test('WebUI Round 2 regressions: H1 CSRF re-mint, H2 concurrent burst lockout, H
   };
   let probeHooks = resetProbeHooks();
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -2084,10 +2099,10 @@ test('WebUI Round 2 regressions: H1 CSRF re-mint, H2 concurrent burst lockout, H
   t.after(() => webui.close());
 
   // L2: CORP header & Sec-Fetch-Site rejection on static assets
-  const cssOk = await httpCall(webui.url, '/styles.css', { headers: { 'sec-fetch-site': 'same-origin' } });
+  const cssOk = await httpCall(webui.url, '/console.css', { headers: { 'sec-fetch-site': 'same-origin' } });
   assert.equal(cssOk.status, 200);
   assert.equal(cssOk.headers['cross-origin-resource-policy'], 'same-origin');
-  const jsCross = await httpCall(webui.url, '/app.js', { headers: { 'sec-fetch-site': 'cross-site' } });
+  const jsCross = await httpCall(webui.url, '/console.js', { headers: { 'sec-fetch-site': 'cross-site' } });
   assert.equal(jsCross.status, 403);
 
   // H1: Without calling GET /, GET /api/auth/state mints PRE_AUTH_COOKIE + csrfToken for re-login!
@@ -2101,7 +2116,7 @@ test('WebUI Round 2 regressions: H1 CSRF re-mint, H2 concurrent burst lockout, H
 
   const loginOk = await httpCall(webui.url, '/api/auth/login/password', {
     method: 'POST',
-    headers: { origin: webui.url, cookie, 'x-agentdock-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'Round2!Strong#2026Aa' }),
   });
   assert.equal(loginOk.status, 200);
@@ -2111,8 +2126,8 @@ test('WebUI Round 2 regressions: H1 CSRF re-mint, H2 concurrent burst lockout, H
   const authedHeaders = {
     origin: webui.url,
     cookie,
-    'x-agentdock-csrf': csrf,
-    'x-agentdock-tab-auth': tabToken,
+    'x-loomward-csrf': csrf,
+    'x-loomward-tab-auth': tabToken,
     'sec-fetch-site': 'same-origin',
     'content-type': 'application/json',
   };
@@ -2211,7 +2226,7 @@ test('WebUI Round 2 regressions: H1 CSRF re-mint, H2 concurrent burst lockout, H
       headers: {
         origin: webui.url,
         cookie: preCookie,
-        'x-agentdock-csrf': preCsrf,
+        'x-loomward-csrf': preCsrf,
         'sec-fetch-site': 'same-origin',
         'content-type': 'application/json',
       },
@@ -2266,9 +2281,10 @@ test('WebUI /api/mcp-servers/save and /import redact thrown probe errors, persis
   let multiHoldRelease = new Promise(resolve => { multiHoldReleaseResolve = resolve; });
   let savedBackupForCorrupt = null;
 
-  const webui = await startWebUiServer({
+  const webui = await startUnifiedConsole({
     stateDir,
     runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
     host: '127.0.0.1',
     port: 0,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
@@ -2312,7 +2328,7 @@ test('WebUI /api/mcp-servers/save and /import redact thrown probe errors, persis
   let csrf = authState.json().csrfToken;
   const loginRes = await httpCall(webui.url, '/api/auth/login/password', {
     method: 'POST',
-    headers: { origin: webui.url, cookie, 'x-agentdock-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    headers: { origin: webui.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
     body: JSON.stringify({ password: 'WebUiProbe!Strong#2026Aa' }),
   });
   assert.equal(loginRes.status, 200);
@@ -2323,8 +2339,8 @@ test('WebUI /api/mcp-servers/save and /import redact thrown probe errors, persis
   const authedHeaders = {
     origin: webui.url,
     cookie,
-    'x-agentdock-csrf': csrf,
-    'x-agentdock-tab-auth': tabToken,
+    'x-loomward-csrf': csrf,
+    'x-loomward-tab-auth': tabToken,
     'sec-fetch-site': 'same-origin',
     'content-type': 'application/json',
   };
@@ -2502,4 +2518,103 @@ test('WebUI /api/mcp-servers/save and /import redact thrown probe errors, persis
   });
   assert.equal(importWriteErr.status, 500);
   await fs.writeFile(mcpServersFilePath(stateDir), savedBackupForCorrupt, { mode: 0o600 });
+});
+
+test('PassKey ML-DSA-65 lockout fix: unverified UVPA preserves strong password, loomward password denylist & malformed PEM guard work', async t => {
+  const stateDir = await makeTempState(t);
+  const workspace = await fs.mkdtemp(path.join(os.homedir(), '.ad-pk-lockout-'));
+  t.after(() => fs.rm(workspace, { recursive: true, force: true }));
+  await fs.writeFile(path.join(stateDir, 'config.json'), JSON.stringify({
+    origin: 'http://127.0.0.1:8797',
+    roots: [workspace],
+    defaultCwd: workspace,
+    allowExec: false,
+    requireLocalApproval: true,
+  }), { mode: 0o600 });
+
+  assert.equal(validateStrongPassword('LoomWard-SuperSecret!1').valid, false);
+  assert.throws(() => enrollPasskeySync(stateDir, {
+    credential: { credentialId: 'bad-cred', alg: -49, publicKeyPem: 'not-a-pem', signCount: 0 },
+    workspaceRoots: [workspace],
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  }), /New PassKeys require an ML-DSA-65 credential/);
+
+  const detectorProbe = detectHostPasskeySupport({
+    platform: 'linux',
+    linuxProbe: () => ({ supported: false, legacyHardwareDetected: true, reason: 'linux-fido2-hid-mldsa65-unverified' }),
+  });
+  assert.equal(detectorProbe.supported, false);
+  assert.match(detectorProbe.reason, /-mldsa65-unverified$/);
+
+  const ticket = issueSetupTicketSync(stateDir, {
+    workspaceRoots: [workspace],
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+  const password = 'Kx9!mP4#vR2@qL8$zW';
+  setStrongPasswordSync(stateDir, {
+    password,
+    setupToken: ticket.setupToken,
+    workspaceRoots: [workspace],
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+  });
+
+  const webui = await startUnifiedConsole({
+    stateDir,
+    runtimeRoot: path.resolve(import.meta.dirname, '..'),
+    enableControlSocket: false,
+    host: '127.0.0.1',
+    port: 0,
+    passkeyDetector: () => ({ supported: false, reason: 'none' }),
+    gatewayProbe: async () => ({ reachable: false, status: null, latencyMs: null }),
+    dockerProbe: async () => ({ dockerOk: true, runningContainers: [] }),
+    systemdProbe: async () => ({ supported: false, installed: false, enabled: false, active: false, linger: false }),
+    serviceController: async () => {},
+  });
+  t.after(() => webui.close());
+
+  const home = await httpCall(webui.url, '/');
+  let csrf = home.text.match(/<meta name="loomward-csrf" content="([^"]+)"/)?.[1];
+  let cookie = mergeCookieHeader('', home.headers['set-cookie']);
+  const login = await httpCall(webui.url, '/api/auth/login/password', {
+    method: 'POST',
+    headers: { origin: webui.url, cookie, 'x-loomward-csrf': csrf, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  assert.equal(login.status, 200);
+  csrf = login.json().csrfToken;
+  const tabToken = login.json().tabToken;
+  cookie = mergeCookieHeader(cookie, login.headers['set-cookie']);
+  const authHeaders = {
+    origin: webui.url,
+    cookie,
+    'x-loomward-csrf': csrf,
+    'x-loomward-tab-auth': tabToken,
+    'sec-fetch-site': 'same-origin',
+    'content-type': 'application/json',
+  };
+
+  // UVPA alone without mldsa65: true must NOT wipe passwordHash or lock out the user.
+  const unverified = await httpCall(webui.url, '/api/auth/passkey/report-support', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ uvpa: true }),
+  });
+  assert.equal(unverified.status, 200);
+  assert.equal(unverified.json().upgraded, false);
+  assert.equal(unverified.json().reason, 'mldsa65-unverified');
+  const midAuth = readWebUiAuthSync(stateDir, { workspaceRoots: [workspace], passkeyDetector: () => ({ supported: false, reason: 'none' }) });
+  assert.equal(midAuth.requirePasskey, false);
+  assert.ok(midAuth.passwordHash);
+
+  // Explicit { uvpa: true, mldsa65: true } latches hardwarePasskeyEnforced.
+  const verified = await httpCall(webui.url, '/api/auth/passkey/report-support', {
+    method: 'POST',
+    headers: authHeaders,
+    body: JSON.stringify({ uvpa: true, mldsa65: true }),
+  });
+  assert.equal(verified.status, 200);
+  const latched = readWebUiAuthSync(stateDir, { workspaceRoots: [workspace], passkeyDetector: () => ({ supported: false, reason: 'none' }) });
+  assert.equal(latched.hardwarePasskeyEnforced, true);
+  assert.equal(latched.requirePasskey, true);
+  assert.equal(latched.passwordHash, null);
 });

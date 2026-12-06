@@ -7,14 +7,33 @@ param(
   [string]$Context='desktop-linux',
   [switch]$AllowOutbound=$true,
   [string]$Proxy,
+  [string]$NodeArchive,
+  [string]$BootstrapCurl,
   [ValidateSet('docker','native')][string]$Mode,
   [string[]]$ExtraWorkspace=@(),
   [string[]]$ServiceName,
-  [switch]$ClearServices
+  [switch]$ClearServices,
+  [string]$Profile,
+  [switch]$UseBundledDependencies
 )
 $ErrorActionPreference='Stop'
 . ([IO.Path]::Combine($PSScriptRoot, 'State-Safety.ps1'))
 $source=Split-Path -Parent $PSScriptRoot
+if($PSBoundParameters.ContainsKey('Profile') -and -not [string]::IsNullOrWhiteSpace($Profile)){
+  $Profile=$Profile.Trim().ToLowerInvariant()
+  if($Profile -notin @('local-core','desktop','remote','full')){throw "Unknown component profile: $Profile"}
+}else{$Profile=$null}
+$bundleManifestPath=Join-Path $source 'bundle.manifest.json'
+$bundleMeta=$null
+if(Test-Path -LiteralPath $bundleManifestPath){
+  $bmItem=Get-Item -LiteralPath $bundleManifestPath -Force
+  if($bmItem.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Bundle manifest must not be a link.'}
+  $bundleMeta=[IO.File]::ReadAllText($bmItem.FullName)|ConvertFrom-Json
+  if($Profile -and $bundleMeta.profile -and $bundleMeta.profile -ine $Profile){
+    throw "Requested profile '$Profile' does not match bundle profile '$($bundleMeta.profile)'."
+  }
+}
+$effectiveProfile=if($Profile){$Profile}elseif($bundleMeta -and $bundleMeta.profile){([string]$bundleMeta.profile).Trim().ToLowerInvariant()}else{$null}
 $statePath=Assert-PrivateState $StateDir
 $configFile=Join-Path $statePath 'config.json'
 Assert-WriteProtectedPath $configFile
@@ -62,11 +81,17 @@ if(-not(Test-Path -LiteralPath (Join-Path $statePath 'secrets.dpapi'))){throw 'S
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $unexpected=@((Get-Acl -LiteralPath $statePath).Access | Where-Object {$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @($sid,'S-1-5-18')})
 if($unexpected.Count){throw 'Private state ACL contains other principals; installation stopped.'}
-$nodeRuntime=& (Join-Path $PSScriptRoot 'Install-NodeRuntime.ps1') -StateDir $statePath -Workspace $workspacePath -Proxy $Proxy
+$nodeRuntime=& (Join-Path $PSScriptRoot 'Install-NodeRuntime.ps1') -StateDir $statePath -Workspace $workspacePath -Proxy $Proxy -NodeArchive $NodeArchive -BootstrapCurl $BootstrapCurl
 $node=$nodeRuntime.nodePath
-$npm=$nodeRuntime.npmCli
 $pnpm=Join-Path $source 'node_modules\pnpm\bin\pnpm.mjs'
-if(-not(Test-Path -LiteralPath $pnpm)){throw 'Run pnpm install in the reviewed checkout before installing the runtime.'}
+$bundledNmDir=Join-Path $source 'node_modules'
+$hasBundledDeps=$false
+if($bundleMeta -and [object]::Equals($bundleMeta.includesNodeModules,$true) -and (Test-Path -LiteralPath $bundledNmDir)){
+  $nmItem=Get-Item -LiteralPath $bundledNmDir -Force
+  if($nmItem.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Bundled node_modules must not be a link.'}
+  if($UseBundledDependencies -or -not (Test-Path -LiteralPath $pnpm)){$hasBundledDeps=$true}
+}
+if(-not $hasBundledDeps -and -not(Test-Path -LiteralPath $pnpm)){throw 'Run pnpm install in the reviewed checkout before installing the runtime.'}
 Clear-NodeOverrides
 $imageId=$null
 if($Mode -eq 'docker'){
@@ -104,28 +129,62 @@ function Copy-FilteredTree([string]$src,[string]$dst,[string[]]$skipDirs=@()){
     else{Copy-Item -LiteralPath $item.FullName -Destination $target}
   }
 }
+function Copy-BundledNodeModules([string]$src,[string]$dst){
+  $srcRootItem=Get-Item -LiteralPath $src -Force
+  if(-not $srcRootItem.PSIsContainer -or ($srcRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Bundled node_modules root must be an ordinary non-reparse directory.'}
+  New-Item -ItemType Directory -Path $dst -Force | Out-Null
+  foreach($item in Get-ChildItem -LiteralPath $src -Force){
+    if($item.Name -eq '__pycache__' -or $item.Name -eq '.bin'){continue}
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Bundled dependencies must not contain symbolic links or junctions.'}
+    $target=Join-Path $dst $item.Name
+    if($item.PSIsContainer){Copy-BundledNodeModules $item.FullName $target}
+    elseif(-not $item.Name.EndsWith('.pyc',[StringComparison]::OrdinalIgnoreCase)){Copy-Item -LiteralPath $item.FullName -Destination $target}
+  }
+}
+$selectedPackageDirs=$null
+if($effectiveProfile -and (Test-Path -LiteralPath (Join-Path $source 'components.manifest.json'))){
+  $resolverScript="import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url'; const s=process.argv[1]; const p=process.argv[2]; const { resolveProfileClosure, validateComponentsManifest } = await import(pathToFileURL(path.join(s,'packages','shared','src','index.mjs')).href); const m=validateComponentsManifest(JSON.parse(fs.readFileSync(path.join(s,'components.manifest.json'),'utf8'))); console.log(JSON.stringify(resolveProfileClosure(m,{profile:p}).components.map(c=>c.packageDir)));"
+  $dirsJson=(& $node --input-type=module -e $resolverScript $source $effectiveProfile | Out-String).Trim()
+  if($LASTEXITCODE -ne 0 -or -not $dirsJson){throw 'Failed to resolve component profile closure.'}
+  $selectedPackageDirs=@($dirsJson | ConvertFrom-Json)
+}
 foreach($folder in @('local','scripts')){Copy-FilteredTree (Join-Path $source $folder) (Join-Path $destination $folder)}
 foreach($folder in @('packages','plugins')){
   $srcFolder=Join-Path $source $folder
-  if(Test-Path -LiteralPath $srcFolder){Copy-FilteredTree $srcFolder (Join-Path $destination $folder) @('test')}
+  if(-not(Test-Path -LiteralPath $srcFolder)){continue}
+  if($null -eq $selectedPackageDirs){Copy-FilteredTree $srcFolder (Join-Path $destination $folder) @('test');continue}
+  $dstFolder=Join-Path $destination $folder
+  New-Item -ItemType Directory -Path $dstFolder -Force | Out-Null
+  foreach($sub in Get-ChildItem -LiteralPath $srcFolder -Force){
+    if($sub.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Runtime source must not contain symbolic links or junctions.'}
+    if(-not $sub.PSIsContainer){continue}
+    $relDir=$folder+'/'+$sub.Name
+    if($selectedPackageDirs -contains $relDir){Copy-FilteredTree $sub.FullName (Join-Path $dstFolder $sub.Name) @('test')}
+  }
 }
-foreach($file in @('package.json','pnpm-lock.yaml','pnpm-workspace.yaml')){
+foreach($file in @('package.json','pnpm-lock.yaml','pnpm-workspace.yaml','components.manifest.json')){
   $srcFile=Join-Path $source $file
   if(-not(Test-Path -LiteralPath $srcFile)){continue}
   $item=Get-Item -LiteralPath $srcFile -Force
   if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Runtime manifest must not be a link.'}
   Copy-Item -LiteralPath $item.FullName -Destination $destination
 }
-Push-Location $destination
-try {
-  & $node $pnpm install --frozen-lockfile --prod --ignore-scripts
-  if($LASTEXITCODE -eq -1073741515){throw 'pnpm could not load a Windows DLL. Check the Microsoft Visual C++ x64 Redistributable.'}
-  if($LASTEXITCODE -ne 0){throw 'Protected runtime dependency installation failed.'}
-} finally {Pop-Location}
+if($hasBundledDeps){
+  Copy-BundledNodeModules $bundledNmDir (Join-Path $destination 'node_modules')
+}else{
+  Push-Location $destination
+  try {
+    & $node $pnpm install --frozen-lockfile --prod --ignore-scripts
+    if($LASTEXITCODE -eq -1073741515){throw 'pnpm could not load a Windows DLL. Check the Microsoft Visual C++ x64 Redistributable.'}
+    if($LASTEXITCODE -ne 0){throw 'Protected runtime dependency installation failed.'}
+  } finally {Pop-Location}
+}
 $rpmManifestHash=$null
 $rpmGenerator=Join-Path $source 'scripts\generate-rpm.mjs'
 if((Test-Path -LiteralPath $rpmGenerator) -and (Test-Path -LiteralPath (Join-Path $destination 'packages\shared\src\index.mjs'))){
-  $rpmOut=(& $node $rpmGenerator --source $source --dest $destination | Out-String).Trim()
+  $rpmArgs=@('--source',$source,'--dest',$destination)
+  if($effectiveProfile){$rpmArgs+=@('--profile',$effectiveProfile)}
+  $rpmOut=(& $node $rpmGenerator @rpmArgs | Out-String).Trim()
   if($LASTEXITCODE -ne 0 -or -not $rpmOut){throw 'Protected runtime RPM manifest generation failed.'}
   $rpmManifestHash=($rpmOut | ConvertFrom-Json).manifestHash
   if($rpmManifestHash -notmatch '^sha256:[a-f0-9]{64}$' -or -not(Test-Path -LiteralPath (Join-Path $destination 'rpm.json'))){throw 'Protected runtime RPM manifest verification failed.'}
@@ -146,6 +205,7 @@ $config=@{
   sourceRoot=$destination;nodePath=$node;nodeRoot=$nodeRuntime.nodeRoot;nodeSha256=$nodeRuntime.nodeSha256;requireLocalApproval=$true
   nativeServices=$nativeServices;sandbox=$sandbox
 }
+if($effectiveProfile){$config['profile']=$effectiveProfile}
 foreach($field in $old.PSObject.Properties){
   if(-not $config.ContainsKey($field.Name)){$config[$field.Name]=$field.Value}
 }
@@ -160,11 +220,13 @@ function Publish-Text([string]$target,[string]$text) {
 }
 $powershell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $launcher=(Join-Path $destination 'scripts\Invoke-ActiveRelease.ps1').Replace('%','%%')
-foreach($action in @('Start','Stop','Status','Password','Approve')) {
-  $content='@echo off'+"`r`n"+'setlocal DisableDelayedExpansion'+"`r`n"+'chcp 65001 >nul'+"`r`n"+'"'+$powershell+'" -NoProfile -ExecutionPolicy RemoteSigned -File "'+$launcher+'" -Action '+$action+' -StateDir "'+$statePath.Replace('%','%%')+'"'+"`r`n"
+foreach($action in @('Start','Stop','Status','Password','Approve','WebUI','WebUIAuth')) {
+  $suffix=if($action -in @('WebUI','WebUIAuth')){' %*'}else{''}
+  $content='@echo off'+"`r`n"+'setlocal DisableDelayedExpansion'+"`r`n"+'chcp 65001 >nul'+"`r`n"+'"'+$powershell+'" -NoProfile -ExecutionPolicy RemoteSigned -File "'+$launcher+'" -Action '+$action+' -StateDir "'+$statePath.Replace('%','%%')+'"'+$suffix+"`r`n"
   Publish-Text (Join-Path $statePath ($action+'.cmd')) $content
 }
 $manifest=@{installedAt=[DateTime]::UtcNow.ToString('o');runtime=$destination;executionMode=$Mode;workspace=$workspacePath;roots=$workspaceRoots;image=$imageId;rpmManifestHash=$rpmManifestHash;sha256=@{}}
+if($effectiveProfile){$manifest['profile']=$effectiveProfile}
 function Add-ReleaseHashes([string]$directory) {
   foreach($item in Get-ChildItem -LiteralPath $directory -Force) {
     if($item.PSIsContainer -and $item.Name -in @('node_modules','__pycache__')){continue}
@@ -188,8 +250,10 @@ if($old.sourceRoot -and [IO.Path]::GetDirectoryName($old.sourceRoot) -ieq $state
   }
 }
 $manifestText=$manifest|ConvertTo-Json -Depth 6
+Assert-ConnectorStopped $statePath
 Publish-Text ($destination+'.installation.json') $manifestText
 Publish-Text $manifestPath $manifestText
-Assert-ConnectorStopped $statePath
 Publish-Text $configFile ($config|ConvertTo-Json -Depth 100)
-[pscustomobject]@{runtime=$destination;executionMode=$Mode;workspace=$workspacePath;roots=$workspaceRoots;image=$imageId;context=$sandbox.context;allowOutbound=[bool]$sandbox.allowOutbound;rpmManifestHash=$rpmManifestHash;started=$false}|ConvertTo-Json
+$summary=[ordered]@{runtime=$destination;executionMode=$Mode;workspace=$workspacePath;roots=$workspaceRoots;image=$imageId;context=$sandbox.context;allowOutbound=[bool]$sandbox.allowOutbound;rpmManifestHash=$rpmManifestHash;started=$false}
+if($effectiveProfile){$summary['profile']=$effectiveProfile}
+[pscustomobject]$summary|ConvertTo-Json

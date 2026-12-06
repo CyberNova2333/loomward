@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWindowsReplacementGuard } from '../local/windows-acl.mjs';
 import { resolveTestSandbox } from './docker-fixture.mjs';
+import { createNativeRuntime } from '../local/native-runtime.mjs';
 import { createSandboxRuntime } from '../local/sandbox.mjs';
 
 const exec = promisify(execFile);
@@ -45,6 +46,26 @@ test('Windows replacement preflight rejects custom ACLs and aliases without chan
   await fs.symlink(outside, path.join(workspace, 'junction'), 'junction');
   await assert.rejects(guard('/workspace/junction/canary.txt'), /replacement was refused/);
   await fs.unlink(path.join(workspace, 'junction'));
+});
+
+test('native NTFS replacements honour the file ACL across overlapping registered roots', { skip: process.platform !== 'win32', timeout: 60000 }, async t => {
+  const { base, workspace, ordinary, protectedFile } = await fixture(t);
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-native-acl-state-'));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const roots = await Promise.all([base, workspace].map(root => fs.realpath(root)));
+  const runtime = await createNativeRuntime({ executionMode: 'native', sandbox: { enabled: false }, requireLocalApproval: true, roots, stateDir });
+  try {
+    const edit = file => runtime.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name: 'edit_file', arguments: { path: path.join(roots[1], path.basename(file)), old_text: 'original', new_text: 'edited' },
+    } });
+    const before = await descriptor(protectedFile);
+    assert.equal((await edit(protectedFile)).result.isError, true);
+    assert.equal(await descriptor(protectedFile), before);
+    assert.equal(await fs.readFile(protectedFile, 'utf8'), 'canary-original');
+    const edited = await edit(ordinary);
+    assert.notEqual(edited.result.isError, true, edited.result.content[0].text);
+    assert.equal(await fs.readFile(ordinary, 'utf8'), 'canary-edited');
+  } finally { await runtime.close(); }
 });
 
 test('Docker file editing preserves custom NTFS ACLs by refusing replacement, while inherited files stay editable', { skip: process.platform !== 'win32' || process.env.AGENTDOCK_DOCKER_TEST !== '1', timeout: 240000 }, async t => {

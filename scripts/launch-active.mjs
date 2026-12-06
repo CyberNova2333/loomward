@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { protectedExecutionMode, assertPinnedNode, assertPrivateFile, assertPrivateState } from '../local/host-safety.mjs';
+import { verifyInstalledReleaseSync } from '../local/release-integrity.mjs';
 
 // The wrapper may already have been updated when an upgrade is interrupted.
 // The only activation record is config.json, replaced after every entry is ready.
@@ -14,6 +15,9 @@ if (!protectedExecutionMode(config) || typeof release !== 'string' ||
   throw new Error('No protected release is active.');
 }
 assertPrivateState(release);
+if (action !== 'stop' && action !== 'status') {
+  verifyInstalledReleaseSync(release, { stateDir: state });
+}
 const cli = assertPrivateFile(path.join(release, 'scripts', 'host-cli.mjs'));
 const node = assertPinnedNode(config, state);
 process.execve(node, [node, cli, action, '--state-dir', state, ...args], process.env);

@@ -2,6 +2,7 @@
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -38,6 +39,7 @@ import { NODE_DISTRIBUTIONS, getDistribution } from '../local/node-toolchains.mj
 import { loadSecrets, proxyCandidates } from '../local/connector.mjs';
 import { defaultDockerContext, hostContainerIds, isCaseInsensitiveHost } from '../local/sandbox.mjs';
 import { parseChildId } from '../container/runner.mjs';
+import { verifyInstalledReleaseSync, signCanonicalPq, verifyCanonicalPq } from '../local/release-integrity.mjs';
 import { setupHost, installHardened, startConnector, stopConnector, statusConnector, renderSystemdUnits } from '../scripts/host-cli.mjs';
 
 const posix = process.platform !== 'win32';
@@ -352,8 +354,10 @@ test('native protected installs preserve roots and service grants across upgrade
   const nodeSha256 = sha256FileSync(nodePath);
   const configFile = path.join(stateDir, 'config.json');
   const getConfig = async () => JSON.parse(await fs.readFile(configFile, 'utf8'));
+  const unitDir = path.join(base, 'systemd-units');
+  const reloads = [];
   const options = {
-    stateDir, skipDependencyInstall: true,
+    unitDir, runSystemctl: args => reloads.push(args), stateDir, skipDependencyInstall: true,
     nodeRuntimeProvider: async () => ({ nodePath, nodeRoot, nodeSha256 }),
     dockerInspector: () => assert.fail('Native installation must not require Docker.'),
   };
@@ -415,7 +419,18 @@ test('native protected installs preserve roots and service grants across upgrade
       return { imageId: `sha256:${'d'.repeat(64)}` };
     },
   };
+  const unitFiles = ['agentdock-bridge.service', 'agentdock-webui.service'].map(name => path.join(unitDir, name));
+  const units = mode => Object.values(renderSystemdUnits({ stateDir, host: '::1', port: 19876, executionMode: mode })).map(text => text + '# site-specific settings\n');
+  if (process.platform === 'linux') {
+    await fs.mkdir(unitDir, { mode: 0o755 });
+    const original = units('native');
+    await Promise.all(unitFiles.map((file, i) => fs.writeFile(file, original[i], { mode: 0o644 })));
+  }
   await installHardened({ ...dockerOptions, mode: 'docker' });
+  if (process.platform === 'linux') {
+    assert.deepEqual(await Promise.all(unitFiles.map(file => fs.readFile(file, 'utf8'))), units('docker'));
+    assert.deepEqual(reloads, [['--user', 'daemon-reload']]);
+  }
   const legacy = await getConfig();
   assert.deepEqual(legacy.roots, [workspace]);
   assert.equal(legacy.executionMode, 'docker');
@@ -432,6 +447,18 @@ test('native protected installs preserve roots and service grants across upgrade
   assert.deepEqual(inspectedImages, ['loomward-dev:2026-10-28', legacy.sandbox.image]);
   await installHardened({ ...options, mode: 'native', serviceNames: ['game.service'] });
   assert.equal((await getConfig()).allowExec, true);
+  if (process.platform === 'linux') {
+    assert.deepEqual(await Promise.all(unitFiles.map(file => fs.readFile(file, 'utf8'))), units('native'));
+    assert.deepEqual(reloads, [['--user', 'daemon-reload'], ['--user', 'daemon-reload']]);
+    const previousConfig = await getConfig();
+    let attempts = 0;
+    await assert.rejects(installHardened({ ...dockerOptions, mode: 'docker', runSystemctl() {
+      if (++attempts === 1) throw new Error('test reload failure');
+    } }), /test reload failure/);
+    assert.equal(attempts, 2);
+    assert.deepEqual(await getConfig(), previousConfig);
+    assert.deepEqual(await Promise.all(unitFiles.map(file => fs.readFile(file, 'utf8'))), units('native'));
+  }
 
 });
 
@@ -806,4 +833,84 @@ test('host-cli POSIX wrappers unset NODE_USE_ENV_PROXY/ELECTRON_RUN_AS_NODE and 
     const webuiUnit = await fs.readFile(path.join(unitDir, 'agentdock-webui.service'), 'utf8');
     assert.match(webuiUnit, /--port 19876/);
   }
+});
+
+test('verifyInstalledReleaseSync checks full installation.json hashes and signCanonicalPq enforces PQ-only algorithms', { skip: !posix }, async t => {
+  const base = await homeFixture(t);
+  const workspace = path.join(base, 'workspace');
+  const stateDir = path.join(base, 'st');
+  const toolchain = path.join(base, 'tc');
+  await fs.mkdir(workspace, { mode: 0o700 });
+  await fs.mkdir(toolchain, { mode: 0o700 });
+
+  const fakeDocker = path.join(base, 'fake-docker');
+  await fs.writeFile(fakeDocker, '#!/bin/sh\necho ok\n', { mode: 0o755 });
+  const fakeNode = path.join(toolchain, 'node');
+  await fs.copyFile(process.execPath, fakeNode);
+  await fs.chmod(fakeNode, 0o755);
+
+  setupHost({ stateDir, roots: [workspace], origin: 'https://bridge.example.test', secretBackend: 'file' });
+  const installed = await installHardened({
+    stateDir,
+    workspace,
+    docker: fakeDocker,
+    context: 'default',
+    image: 'agentdock-dev:test',
+    skipDependencyInstall: true,
+    nodeRuntimeProvider: async () => ({
+      nodePath: fakeNode,
+      nodeRoot: toolchain,
+      nodeSha256: sha256FileSync(fakeNode),
+      version: '24.22.1',
+    }),
+    dockerInspector: () => ({ endpoint: 'unix:///var/run/docker.sock', imageId: `sha256:${'e'.repeat(64)}` }),
+  });
+
+  const manifestCopy = await fs.readFile(path.join(installed.runtime, 'components.manifest.json'), 'utf8');
+  assert.equal(JSON.parse(manifestCopy).schemaVersion, 1);
+
+  const verified = verifyInstalledReleaseSync(installed.runtime, { stateDir });
+  assert.ok(verified.fileCount > 10);
+
+  // Unexpected extra file is rejected.
+  const extraFile = path.join(installed.runtime, 'unexpected.js');
+  await fs.writeFile(extraFile, '// injected\n', { mode: 0o600 });
+  assert.throws(() => verifyInstalledReleaseSync(installed.runtime, { stateDir }), /file set mismatch/);
+  await fs.rm(extraFile);
+
+  // Tampering a non-RPM-entrypoint library file is caught by full installation.json hash check.
+  const canonicalFile = path.join(installed.runtime, 'local', 'canonical.mjs');
+  const origCanonical = await fs.readFile(canonicalFile, 'utf8');
+  await fs.writeFile(canonicalFile, origCanonical + '\n// tamper\n', { mode: 0o600 });
+  assert.throws(() => verifyInstalledReleaseSync(installed.runtime, { stateDir }), /integrity check failed/);
+  await fs.writeFile(canonicalFile, origCanonical, { mode: 0o600 });
+
+  // Symlink inside runtime is rejected.
+  await fs.symlink(fakeNode, path.join(installed.runtime, 'evil-link'));
+  assert.throws(() => verifyInstalledReleaseSync(installed.runtime, { stateDir }), /symbolic link/);
+  await fs.rm(path.join(installed.runtime, 'evil-link'));
+
+  // rpmManifestHash mismatch against installation.json is rejected.
+  const rpmFile = path.join(installed.runtime, 'rpm.json');
+  const origRpm = await fs.readFile(rpmFile, 'utf8');
+  const fakeManifestObj = JSON.parse(await fs.readFile(installed.runtime + '.installation.json', 'utf8'));
+  fakeManifestObj.sha256['rpm.json'] = sha256FileSync(rpmFile);
+  fakeManifestObj.rpmManifestHash = `sha256:${'f'.repeat(64)}`;
+  await fs.writeFile(installed.runtime + '.installation.json', JSON.stringify(fakeManifestObj), { mode: 0o600 });
+  assert.throws(() => verifyInstalledReleaseSync(installed.runtime, { stateDir }), /does not match installation\.json/);
+  await fs.writeFile(rpmFile, origRpm, { mode: 0o600 });
+
+  // Native PQ signing helpers (ML-DSA-65 + SLH-DSA-SHA2-128f), no RSA/ECC fallback.
+  for (const alg of ['ml-dsa-65', 'slh-dsa-sha2-128f']) {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync(alg);
+    const payload = { version: 1, components: ['host', 'sandbox'] };
+    const env = signCanonicalPq(payload, privateKey, { algorithm: alg });
+    assert.equal(env.algorithm, alg);
+    assert.equal(verifyCanonicalPq(payload, env, publicKey), true);
+    assert.equal(verifyCanonicalPq({ version: 2, components: ['host'] }, env, publicKey), false);
+  }
+  const rsaKeys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  assert.throws(() => signCanonicalPq({ a: 1 }, rsaKeys.privateKey, { algorithm: 'rsa' }), TypeError);
+  const edKeys = crypto.generateKeyPairSync('ed25519');
+  assert.throws(() => verifyCanonicalPq({ a: 1 }, { algorithm: 'ed25519', signature: 'AA==' }, edKeys.publicKey), TypeError);
 });

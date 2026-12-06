@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { canonical, digest } from '../local/canonical.mjs';
 import { createToolRuntime } from '../local/tools.mjs';
 
 async function fixture(t, options = {}) {
@@ -162,4 +164,35 @@ test('search_files flags byte budget exhaustion instead of silently skipping <= 
   const search = data(await call('search_files', { query: 'needle', limit: 200 }));
   assert.equal(search.budget_exhausted, 'bytes');
   assert.equal(search.truncated, true);
+});
+
+test('delete_file verifies raw binary SHA-256 and handleRpc validates JSON-RPC ids', async t => {
+  const { root, runtime, call } = await fixture(t);
+  const bytes = Buffer.from([0x00, 0xff, 0x80, 0xfe, 0x01, 0x02]);
+  const binPath = path.join(root, 'bin.dat');
+  await fs.writeFile(binPath, bytes);
+  rejects(await call('delete_file', { path: 'bin.dat', expected_sha256: '0'.repeat(64) }), /does not match/);
+  const sum = crypto.createHash('sha256').update(bytes).digest('hex');
+  data(await call('delete_file', { path: 'bin.dat', expected_sha256: sum }));
+  await assert.rejects(fs.access(binPath));
+
+  const pingNull = await runtime.handleRpc({ jsonrpc: '2.0', id: null, method: 'ping' });
+  assert.deepEqual(pingNull, { jsonrpc: '2.0', id: null, result: {} });
+  const badInf = await runtime.handleRpc({ jsonrpc: '2.0', id: Infinity, method: 'ping' });
+  assert.equal(badInf.error.code, -32600);
+});
+
+test('canonical and digest enforce depth limits, toJSON, sparse arrays, and reject undefined', () => {
+  let deep = { leaf: 1 };
+  for (let i = 0; i < 70; i++) deep = { nested: deep };
+  assert.throws(() => canonical(deep), { name: 'RangeError', message: /Canonical JSON nesting depth exceeded/ });
+
+  const custom = { toJSON() { return { b: 2, a: 1 }; } };
+  assert.equal(canonical(custom), '{"a":1,"b":2}');
+
+  const sparse = [];
+  sparse[1] = 'x';
+  assert.equal(canonical(sparse), '[null,"x"]');
+
+  assert.throws(() => digest(undefined), TypeError);
 });

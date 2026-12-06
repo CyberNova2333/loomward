@@ -21,6 +21,13 @@ import {
   validatePythonRegexList,
   writeAntileakConfigSync,
 } from '../local/antileak-config.mjs';
+import {
+  fetchTrustedJson,
+  normalizeCnbApiOrigin,
+  refreshPrivateCacheNode,
+  resolvePrivateReposNode,
+  validatePublicHostIps,
+} from '../local/antileak-network.mjs';
 import { computePathChainStatSig, createBoundedPathAclCache } from '../local/host-safety.mjs';
 
 async function makeTempState(t) {
@@ -494,5 +501,187 @@ test('Round 2 hardening: catches bounded-repeat/alternation ReDoS, honors [R1]-[
     const linkParent = path.join(stateDir, 'linked-nested');
     await fs.symlink(nestedDir, linkParent);
     assert.throws(() => computePathChainStatSig(path.join(linkParent, 'policy.json'), false), /symbolic link/i);
+  }
+});
+
+test('Node antileak refreshPrivateCacheNode and resolvePrivateReposNode enforce TLS/SSRF policy, pagination limits, and secret redaction', async t => {
+  const { stateDir, workspace } = await makeTempState(t);
+  const antileakDir = path.join(stateDir, 'antileak');
+  await fs.mkdir(antileakDir, { recursive: true, mode: 0o700 });
+  const cachePath = path.join(antileakDir, 'private-repos.json');
+  const seedPath = path.join(antileakDir, 'seed.json');
+  const tokenFile = path.join(antileakDir, 'cnb.token');
+  const negCachePath = path.join(antileakDir, 'neg-cache.json');
+  await fs.writeFile(seedPath, JSON.stringify({
+    owners: ['SeedOwner'],
+    private: ['SeedOwner/seed-secret'],
+    patterns: ['(?P<tok>seed_[0-9]+)'],
+  }), { mode: 0o600 });
+  await fs.writeFile(tokenFile, 'Token: cnb-secret-token-xyz\n', { mode: 0o600 });
+
+  writeAntileakConfigSync(stateDir, {
+    expectedOwners: ['CaseOrg', 'CnbTop'],
+    cnbTokenFile: tokenFile,
+  }, { workspaceRoots: [workspace], requirePrivateState: false });
+  const policyPath = path.join(antileakDir, 'policy.json');
+
+  // 1. Validate allowlist / SSRF / proxy scheme guards in fetchTrustedJson.
+  assert.equal(normalizeCnbApiOrigin(''), 'https://api.cnb.cool');
+  assert.throws(() => normalizeCnbApiOrigin('https://evil.example.com'), /allowlist/i);
+  for (const badIp of ['127.0.0.1', '100.64.0.1', '2001::1', '2001:2::1']) {
+    await assert.rejects(() => validatePublicHostIps('api.github.com', async () => [{ address: badIp, family: badIp.includes(':') ? 6 : 4 }]), /non-public/i);
+  }
+  await assert.rejects(() => fetchTrustedJson('https://evil.example.com/user'), /allowlist/i);
+  await assert.rejects(() => fetchTrustedJson('https://api.github.com/user', { env: { HTTPS_PROXY: 'socks5://127.0.0.1:1080' } }), /proxy/i);
+  await assert.rejects(() => fetchTrustedJson('https://api.github.com/user', { env: {}, lookupFn: async () => [{ address: '127.0.0.1', family: 4 }] }), /non-public/i);
+
+  // 2. Full refresh merging seed + GitHub token + CNB group/subgroup + case-folded expected_owners.
+  const ghSecret = 'ghp_node_secret_token_999';
+  const mockRequest = async url => {
+    if (url === 'https://api.github.com/user') return { statusCode: 200, headers: {}, data: { login: 'GhUser' } };
+    if (url.startsWith('https://api.github.com/user/repos')) {
+      return { statusCode: 200, headers: {}, data: [{ full_name: 'CaseOrg/gh-hidden-repo', private: true, fork: false }] };
+    }
+    if (url.includes('/orgs/')) return { statusCode: 200, headers: {}, data: [] };
+    if (url.startsWith('https://api.cnb.cool/user/groups?')) {
+      return { statusCode: 200, headers: {}, data: [{ path: 'CnbTop' }] };
+    }
+    if (url.startsWith('https://api.cnb.cool/user/groups/CnbTop?')) {
+      return { statusCode: 200, headers: {}, data: [{ path: 'CnbTop/cnb-empty-sub' }] };
+    }
+    if (url.startsWith('https://api.cnb.cool/user/groups/CnbTop/cnb-empty-sub?')) {
+      return { statusCode: 200, headers: {}, data: [] };
+    }
+    if (url.startsWith('https://api.cnb.cool/CnbTop/-/repos?')) {
+      return { statusCode: 200, headers: {}, data: [{ name: 'cnb-secret', path: 'CnbTop/cnb-secret', visibility_level: 'private' }] };
+    }
+    if (url.startsWith('https://api.cnb.cool/CnbTop/cnb-empty-sub/-/repos?')) {
+      return { statusCode: 200, headers: {}, data: [] };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const refreshed = await runAntileakRefresh(stateDir, {
+    workspaceRoots: [workspace],
+    requirePrivateState: false,
+    retryDelayMs: 0,
+    requestJson: mockRequest,
+    runGh: async () => null,
+    pythonPath: null,
+  });
+  // Configure seed/token in process.env briefly for runAntileakRefresh path, or verify directly with refreshPrivateCacheNode.
+  assert.equal(refreshed.ok, false); // Without seed/GH_TOKEN env, expected CaseOrg was missing -> fail-closed!
+
+  const direct = await refreshPrivateCacheNode({
+    policyPath,
+    cachePath,
+    seedPath,
+    env: { GH_TOKEN_1: ghSecret, CNB_TOKEN: 'cnb-secret-token-xyz' },
+    retryDelayMs: 0,
+    requestJson: mockRequest,
+    runGh: async () => null,
+  });
+  assert.equal(direct.ok, true);
+  assert.deepEqual(direct.sources, ['seed', 'token1', 'cnb']);
+  const written = JSON.parse(await fs.readFile(cachePath, 'utf8'));
+  assert.equal(written.status, 'fresh');
+  assert.ok(written.private.includes('CaseOrg/gh-hidden-repo'));
+  assert.ok(written.private.includes('CnbTop/cnb-secret'));
+  assert.ok(written.owners.includes('cnb-empty-sub'));
+  assert.equal(readAntileakCacheHealthSync(stateDir, { workspaceRoots: [workspace], requirePrivateState: false }).status, 'fresh');
+
+  // 3. Fail-closed on 10-page truncation without overwriting existing cache.
+  const prevCacheText = await fs.readFile(cachePath, 'utf8');
+  await assert.rejects(
+    () => refreshPrivateCacheNode({
+      policyPath,
+      cachePath,
+      env: { GH_TOKEN_1: ghSecret },
+      retryDelayMs: 0,
+      runGh: async () => null,
+      requestJson: async url => {
+        if (url === 'https://api.github.com/user') return { statusCode: 200, headers: {}, data: { login: 'u' } };
+        return {
+          statusCode: 200,
+          headers: {},
+          data: Array.from({ length: 100 }, (_, i) => ({ full_name: `o/r${i}`, private: true, fork: false })),
+        };
+      },
+    }),
+    /1000-item limit/,
+  );
+  assert.equal(await fs.readFile(cachePath, 'utf8'), prevCacheText);
+
+  // 4. Symlink seed file rejected.
+  if (process.platform !== 'win32') {
+    const linkSeed = path.join(antileakDir, 'link-seed.json');
+    await fs.symlink(seedPath, linkSeed);
+    await assert.rejects(
+      () => refreshPrivateCacheNode({ policyPath, cachePath, seedPath: linkSeed, env: {}, retryDelayMs: 0, runGh: async () => null }),
+      /Symbolic link rejected/i,
+    );
+  }
+
+  // 5. resolvePrivateReposNode handles private > error > public > absent, 403 rate-limit, CNB subgroup skip, and neg-cache.
+  let apiCalls = 0;
+  const resolved = await resolvePrivateReposNode(['cnb-secret', 'rate-limited', 'subgroup-only'], {
+    policyPath,
+    cachePath,
+    negCachePath,
+    env: { GH_TOKEN_1: ghSecret, CNB_TOKEN: 'cnb-secret-token-xyz' },
+    retryDelayMs: 0,
+    runGh: async () => null,
+    requestJson: async url => {
+      apiCalls += 1;
+      if (url.startsWith('https://api.cnb.cool/') && url.endsWith('/cnb-secret')) {
+        return { statusCode: 200, headers: {}, data: { visibility_level: 'private' } };
+      }
+      if (url.endsWith('/rate-limited')) {
+        return { statusCode: 403, headers: { 'x-ratelimit-remaining': '0' }, data: null };
+      }
+      if (url.startsWith('https://api.cnb.cool/') && url.endsWith('/subgroup-only')) {
+        return { statusCode: 200, headers: {}, data: { path: 'CnbTop/subgroup-only' } };
+      }
+      return { statusCode: 404, headers: {}, data: null };
+    },
+  });
+  assert.equal(resolved['cnb-secret'].status, 'private');
+  assert.equal(resolved['cnb-secret'].owner, 'CnbTop');
+  assert.equal(resolved['rate-limited'].status, 'error');
+  assert.equal(resolved['subgroup-only'].status, 'absent');
+
+  const beforeCalls = apiCalls;
+  const cachedHit = await resolvePrivateReposNode(['subgroup-only'], {
+    policyPath,
+    cachePath,
+    negCachePath,
+    env: { GH_TOKEN_1: ghSecret, CNB_TOKEN: 'cnb-secret-token-xyz' },
+    retryDelayMs: 0,
+    runGh: async () => null,
+    requestJson: async () => { throw new Error('Should hit negative cache'); },
+  });
+  assert.equal(cachedHit['subgroup-only'].cached, true);
+  assert.equal(apiCalls, beforeCalls);
+
+  // 6. runAntileakRefresh runs cleanly via Node and scrubs sensitive repo/token details from message.
+  const prevCnbTok = process.env.CNB_TOKEN;
+  const prevGhTok = process.env.GH_TOKEN_1;
+  process.env.CNB_TOKEN = 'cnb-secret-token-xyz';
+  process.env.GH_TOKEN_1 = ghSecret;
+  try {
+    const uiRefresh = await runAntileakRefresh(stateDir, {
+      workspaceRoots: [workspace],
+      requirePrivateState: false,
+      retryDelayMs: 0,
+      requestJson: mockRequest,
+      runGh: async () => null,
+    });
+    assert.equal(uiRefresh.ok, true);
+    assert.equal(uiRefresh.cache.status, 'fresh');
+    assert.equal(uiRefresh.message.includes(ghSecret), false);
+    assert.equal(uiRefresh.message.includes('gh-hidden-repo'), false);
+  } finally {
+    if (prevCnbTok === undefined) delete process.env.CNB_TOKEN; else process.env.CNB_TOKEN = prevCnbTok;
+    if (prevGhTok === undefined) delete process.env.GH_TOKEN_1; else process.env.GH_TOKEN_1 = prevGhTok;
   }
 });

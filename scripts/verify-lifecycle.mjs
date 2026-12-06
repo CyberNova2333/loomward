@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
+import { OUTBOUND_TLS_OPTIONS } from '../packages/shared/src/network-policy.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import https from 'node:https';
@@ -22,11 +23,11 @@ function probeHealth(origin, proxy) {
   return new Promise((resolve, reject) => {
     let agent;
     if (proxy) {
-      try { agent = new HttpsProxyAgent(proxy); } catch (error) { return reject(error); }
+      try { agent = new HttpsProxyAgent(proxy, OUTBOUND_TLS_OPTIONS); } catch (error) { return reject(error); }
     }
     let settled = false;
     const done = fn => value => { if (!settled) { settled = true; fn(value); } };
-    const req = https.get(`${origin.replace(/\/+$/, '')}/healthz`, { timeout: 8000, minVersion: 'TLSv1.2', agent }, res => {
+    const req = https.get(`${origin.replace(/\/+$/, '')}/healthz`, { timeout: 8000, ...OUTBOUND_TLS_OPTIONS, agent }, res => {
       let text = '';
       res.on('data', chunk => {
         text += chunk;

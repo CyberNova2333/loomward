@@ -150,8 +150,8 @@ async function verifyHost() {
     const token = loadSecrets(state, { fields: ['bridgeToken'] }).bridgeToken;
     const { enrollPasskeySync } = await import('../../local/webui-auth.mjs');
     const { LocalApprovals } = await import('../../local/approvals.mjs');
-    const { publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-    const credential = { credentialId: crypto.randomUUID(), alg: -7, signCount: 1, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
+    const { publicKey } = crypto.generateKeyPairSync('ml-dsa-65');
+    const credential = { credentialId: crypto.randomUUID(), alg: -49, signCount: 1, publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }) };
     enrollPasskeySync(state, { credential, workspaceRoots: [workspace], passkeyDetector: () => ({ supported: false }) });
     const queue = new LocalApprovals(state, origin);
     const pending = await queue.authorize({ method: 'tools/call', params: { name: 'read_file', arguments: { path: '/workspace/note' } } },

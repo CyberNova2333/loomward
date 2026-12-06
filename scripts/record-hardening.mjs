@@ -8,7 +8,7 @@ import https from 'node:https';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { HttpsProxyAgent } from 'https-proxy-agent';
-import { computeManifestHash } from '../packages/shared/src/index.mjs';
+import { computeManifestHash, OUTBOUND_TLS_OPTIONS } from '../packages/shared/src/index.mjs';
 import { cloudflare, configuredWorkerName } from './cloudflare-api.mjs';
 import { buildReleaseRpm } from './generate-rpm.mjs';
 import { defaultStateDirectory, proxyCandidates } from '../local/connector.mjs';
@@ -58,10 +58,10 @@ const probeHealth = async origin => {
     try {
       return await new Promise((resolve, reject) => {
         let agent;
-        if (proxy) agent = new HttpsProxyAgent(proxy);
+        if (proxy) agent = new HttpsProxyAgent(proxy, OUTBOUND_TLS_OPTIONS);
         let settled = false;
         const done = fn => value => { if (!settled) { settled = true; fn(value); } };
-        const req = https.get(url, { timeout: 15000, minVersion: 'TLSv1.2', agent }, res => {
+        const req = https.get(url, { timeout: 15000, ...OUTBOUND_TLS_OPTIONS, agent }, res => {
           const chunks = [];
           let bytes = 0;
           res.on('data', chunk => {

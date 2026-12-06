@@ -3,7 +3,9 @@
 param(
   [string]$StateDir=([IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.agentdock-bridge')),
   [string]$Workspace='D:\Projects',
-  [string]$Proxy
+  [string]$Proxy,
+  [string]$NodeArchive,
+  [string]$BootstrapCurl
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -34,10 +36,12 @@ if(-not(Test-Path -LiteralPath $folder)) {
   $staging=Join-Path $toolchains ('.node-staging-'+[Guid]::NewGuid().ToString('N'))
   $tmpManifest=Join-Path $toolchains ('.manifest-'+[Guid]::NewGuid().ToString('N')+'.tmp')
   try {
-    $parameters=@{Uri="https://nodejs.org/dist/v$version/node-v$version-win-x64.zip";OutFile=$archive;UseBasicParsing=$true;TimeoutSec=300;MaximumRedirection=0}
-    if($Proxy){$parameters.Proxy=$Proxy}
-    [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
-    try {Invoke-WebRequest @parameters | Out-Null} catch {throw 'Official Node download failed; no runtime was installed.'}
+    if($NodeArchive) {
+      $inputArchive=Assert-PlainLocalPath $NodeArchive
+      [IO.File]::Copy($inputArchive,$archive,$false)
+    } else {
+      & (Join-Path $PSScriptRoot 'Download-NodeArchive.ps1') -Uri "https://nodejs.org/dist/v$version/node-v$version-win-x64.zip" -Destination $archive -Workspace $Workspace -Proxy $Proxy -BootstrapCurl $BootstrapCurl
+    }
     if((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $archiveHash){throw 'Official Node archive digest mismatch; installation stopped.'}
     $null=New-Item -ItemType Directory -Path $staging
     # Extract into a private staging directory; publish the final folder only after verification.

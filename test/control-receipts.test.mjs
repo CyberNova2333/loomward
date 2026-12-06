@@ -62,3 +62,68 @@ test('RequestReceipts evicts expired entries before enforcing maximum capacity a
   await fs.writeFile(path.join(receipts.directory, `${digest(oversizedReq.id)}.json`), 'x'.repeat(600));
   assert.deepEqual(await receipts.claim(oversizedReq), { acquired: false, reason: 'duplicate_or_incomplete' });
 });
+
+test('a full durable ledger does not rescan live receipts and frees the earliest slot', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-receipt-capacity-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.now();
+  const ledger = new RequestReceipts(dir, { now: () => now, maximum: 2 });
+  await ledger.claim({ id: 'first' });
+  now += 500;
+  await ledger.claim({ id: 'second' });
+  now += day - 501;
+  // A restarted connector reconstructs capacity and expiry from disk.
+  const current = new RequestReceipts(dir, { now: () => now, maximum: 2 });
+  await current.ready;
+  const cleanup = t.mock.method(current, 'cleanup');
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(current.withCapacity(() => {}), /capacity/);
+    await assert.rejects(current.claim({ id: 'next' }), /capacity/);
+  }
+  assert.equal((await current.claim({ id: 'first' })).reason, 'already_attempted');
+  now += 2;
+  assert.deepEqual(await current.inspect({ id: 'first' }), { acquired: true });
+  await current.withCapacity(() => {});
+  assert.equal((await current.claim({ id: 'next' })).acquired, true);
+  assert.equal((await current.claim({ id: 'second' })).reason, 'already_attempted');
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.equal((await fs.readdir(current.directory)).length, 2);
+});
+
+
+test('the last durable slot stays with the approving request and is released on every exit', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-receipt-slot-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const ledger = new RequestReceipts(dir, { maximum: 1 });
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const pending = ledger.withCapacity(async () => { entered.resolve(); await finish.promise; });
+  await entered.promise;
+  let otherApproved = false;
+  await assert.rejects(ledger.withCapacity(() => { otherApproved = true; }), /capacity/);
+  await assert.rejects(ledger.claim({ id: 'other' }), /capacity/);
+  assert.equal(otherApproved, false);
+  finish.resolve();
+  await pending;
+  await assert.rejects(ledger.withCapacity(async () => { throw new Error('approval cancelled'); }), /cancelled/);
+  let claimLater;
+  await ledger.withCapacity(claim => { claimLater = claim; });
+  await assert.rejects(claimLater({ id: 'stale' }), /no longer active/);
+  assert.deepEqual(await ledger.withCapacity(claim => claim({ id: 'approved' })), { acquired: true });
+  assert.equal((await ledger.claim({ id: 'approved' })).reason, 'already_attempted');
+});
+
+test('RequestReceipts ignores benign OS metadata dotfiles while rejecting unexpected files', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-receipt-osfiles-'));
+  const receiptDir = path.join(dir, 'request-receipts');
+  await fs.mkdir(receiptDir, { recursive: true, mode: 0o700 });
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(receiptDir, '.DS_Store'), 'junk');
+  await fs.writeFile(path.join(receiptDir, 'desktop.ini'), 'junk');
+  const ledger = new RequestReceipts(dir, { maximum: 4 });
+  await ledger.ready;
+  assert.equal((await ledger.claim({ id: 'ok-1' })).acquired, true);
+
+  await fs.writeFile(path.join(receiptDir, 'rogue.json'), '{}');
+  await assert.rejects(new RequestReceipts(dir, { maximum: 4 }).ready, /Unexpected receipt entry/);
+});

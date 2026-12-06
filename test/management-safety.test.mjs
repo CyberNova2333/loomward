@@ -174,3 +174,35 @@ test('private-state checks load the Windows core module instead of an inherited 
   assert.equal(path.normalize(outcome.stdout.trim()).toLowerCase(),
     path.join(path.dirname(shell), 'Modules', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Security.psd1').toLowerCase());
 });
+
+test('Windows Assert-InstalledReleaseIntegrity verifies sha256 tree + rpm.json and rejects tampered or extra files', { skip: process.platform !== 'win32', timeout: 80000 }, async t => {
+  const { state } = await privateFixture(t);
+  await protect(state);
+  const release = path.join(state, 'runtime-20261206-000000-deadbeef');
+  await fs.mkdir(release, { recursive: true });
+  const appFile = path.join(release, 'hello.mjs');
+  const rpmFile = path.join(release, 'rpm.json');
+  await fs.writeFile(appFile, 'export const ok = true;\n');
+  await fs.writeFile(rpmFile, JSON.stringify({ manifestHash: 'sha256:' + 'a'.repeat(64) }));
+  const manifest = {
+    installedAt: new Date().toISOString(),
+    runtime: release,
+    rpmManifestHash: 'sha256:' + 'a'.repeat(64),
+    sha256: {
+      'hello.mjs': createHash('sha256').update(await fs.readFile(appFile)).digest('hex'),
+      'rpm.json': createHash('sha256').update(await fs.readFile(rpmFile)).digest('hex'),
+    },
+  };
+  await fs.writeFile(`${release}.installation.json`, JSON.stringify(manifest));
+  await assert.doesNotReject(ps(`Assert-InstalledReleaseIntegrity ${quoted(release)} ${quoted(state)}`));
+
+  // Extra unmanifested file must fail closed.
+  const rogueFile = path.join(release, 'rogue.mjs');
+  await fs.writeFile(rogueFile, 'evil');
+  await assert.rejects(ps(`Assert-InstalledReleaseIntegrity ${quoted(release)} ${quoted(state)}`), /mismatch/i);
+  await fs.rm(rogueFile);
+
+  // Modified manifested file must fail closed.
+  await fs.writeFile(appFile, 'export const ok = false;\n');
+  await assert.rejects(ps(`Assert-InstalledReleaseIntegrity ${quoted(release)} ${quoted(state)}`), /integrity check failed/i);
+});

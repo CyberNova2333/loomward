@@ -2,6 +2,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createNativeServiceHandler, nativeServiceTools, normalizeNativeServices } from '../local/native-services.mjs';
+import { BUILTIN_TOOL_SCOPES } from '../packages/shared/src/tool-protocol.mjs';
+import { getToolScopes } from '../local/request-policy.mjs';
+import { buildNativeTools } from '../local/native-runtime.mjs';
+import { buildSandboxTools } from '../local/sandbox.mjs';
+
+test('the published relay contract and host agree on every Docker and native tool', () => {
+  const names = new Set([...buildNativeTools(['demo']), ...buildSandboxTools(true)].map(tool => tool.name));
+  assert.deepEqual(new Set(Object.keys(BUILTIN_TOOL_SCOPES)), names);
+  for (const name of names) assert.deepEqual(getToolScopes(name), BUILTIN_TOOL_SCOPES[name]);
+});
 
 function fixture(platform, reply, services = ['demo']) {
   const calls = [];
@@ -112,4 +122,8 @@ test('cancellation is propagated and helper output never becomes an RPC error', 
   await assert.rejects(handle('stop_service', { name: 'demo' }), error => !String(error).includes('PRIVATE'));
   const oversized = fixture('linux', 'x'.repeat(1024 * 1024));
   await assert.rejects(oversized.handle('list_processes'), /could not be confirmed/);
+
+  const kernelNames = fixture('linux', ' 42 kworker/u16:2\n 101 /usr/bin/node\n');
+  const kRes = await kernelNames.handle('list_processes', {});
+  assert.deepEqual(kRes.processes, [{ pid: 42, name: 'kworker/u16:2' }, { pid: 101, name: 'node' }]);
 });

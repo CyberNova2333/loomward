@@ -57,10 +57,7 @@ function Assert-ConnectorStopped([string]$StateDir) {
   }
 }
 
-function Assert-TrustedBinary([string]$LiteralPath,[string]$Workspace) {
-  $resolved=Assert-PlainLocalPath $LiteralPath
-  $work=[IO.Path]::GetFullPath($Workspace).TrimEnd('\')
-  if($resolved -ieq $work -or $resolved.StartsWith($work+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Control executables must be outside the mounted workspace.'}
+function Ensure-FileIdentityType {
   if(-not('AgentDockFileIdentity' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -82,6 +79,13 @@ public static class AgentDockFileIdentity {
 }
 '@
   }
+}
+
+function Assert-TrustedBinary([string]$LiteralPath,[string]$Workspace) {
+  $resolved=Assert-PlainLocalPath $LiteralPath
+  $work=[IO.Path]::GetFullPath($Workspace).TrimEnd('\')
+  if($resolved -ieq $work -or $resolved.StartsWith($work+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Control executables must be outside the mounted workspace.'}
+  Ensure-FileIdentityType
   if([AgentDockFileIdentity]::Links($resolved) -ne 1){throw 'Control executables must not have hard-link aliases.'}
   Assert-WriteProtectedPath $resolved
   return $resolved
@@ -138,5 +142,88 @@ function Assert-PinnedNode($Config,[string]$StateDir) {
 function Clear-NodeOverrides {
   foreach($name in @('NODE_OPTIONS','NODE_PATH','NODE_TLS_REJECT_UNAUTHORIZED','NODE_EXTRA_CA_CERTS','NODE_USE_ENV_PROXY','ELECTRON_RUN_AS_NODE')) {
     [Environment]::SetEnvironmentVariable($name,$null,'Process')
+  }
+}
+
+function Assert-InstalledReleaseIntegrity([string]$ReleaseDir,[string]$StateDir) {
+  $state=Assert-PrivateState $StateDir
+  $release=Assert-PrivateState $ReleaseDir
+  if([IO.Path]::GetDirectoryName($release) -ine $state -or [IO.Path]::GetFileName($release) -cnotmatch '^runtime-\d{8}-\d{6}-[a-f0-9]{8}$') {
+    throw 'Invalid protected release directory.'
+  }
+  $perReleaseManifest=$release+'.installation.json'
+  $stateManifest=Join-Path $state 'installation.json'
+  $manifestPath=$null
+  if([IO.File]::Exists($perReleaseManifest)) {
+    $manifestPath=$perReleaseManifest
+  } elseif([IO.File]::Exists($stateManifest)) {
+    $manifestPath=$stateManifest
+  } else {
+    throw 'Missing installation integrity manifest for protected release.'
+  }
+  $manifestPath=Assert-PrivateAccess $manifestPath
+  Ensure-FileIdentityType
+  if([AgentDockFileIdentity]::Links($manifestPath) -ne 1){throw 'Installation manifest must not have hard-link aliases.'}
+  $manifestItem=Get-Item -LiteralPath $manifestPath -Force
+  if($manifestItem.PSIsContainer -or $manifestItem.Length -gt 8388608){throw 'Invalid installation manifest size or type.'}
+  $manifest=[IO.File]::ReadAllText($manifestPath,[Text.Encoding]::UTF8) | ConvertFrom-Json
+  if(-not $manifest.runtime){throw 'Installation manifest missing runtime path.'}
+  $manifestRuntime=[IO.Path]::GetFullPath([string]$manifest.runtime).TrimEnd('\')
+  if($manifestRuntime -ine $release){throw 'Installation manifest runtime path mismatch.'}
+  if($null -eq $manifest.sha256 -or $manifest.sha256 -is [array]){throw 'Installation manifest missing sha256 file inventory.'}
+  $expectedHashes=@{}
+  foreach($prop in $manifest.sha256.PSObject.Properties) {
+    $rel=[string]$prop.Name
+    $hash=[string]$prop.Value
+    if([string]::IsNullOrEmpty($rel) -or $rel.Length -gt 512 -or $rel.StartsWith('/') -or $rel.Contains('\') -or $rel.Contains([char]0) -or $rel -match '^[A-Za-z]:') {
+      throw ('Unsafe path key in installation manifest: '+$rel)
+    }
+    $segs=$rel.Split('/')
+    foreach($seg in $segs) {
+      if([string]::IsNullOrEmpty($seg) -or $seg -eq '.' -or $seg -eq '..' -or $seg -eq 'node_modules' -or $seg -eq '__pycache__') {
+        throw ('Disallowed path segment in installation manifest: '+$rel)
+      }
+    }
+    if($segs[$segs.Length-1].EndsWith('.pyc',[StringComparison]::OrdinalIgnoreCase)) {
+      throw ('Compiled bytecode entry disallowed in installation manifest: '+$rel)
+    }
+    if($hash -cnotmatch '^[a-f0-9]{64}$') {
+      throw ('Invalid SHA-256 digest recorded for '+$rel)
+    }
+    $expectedHashes[$rel]=$hash
+  }
+  if($expectedHashes.Count -eq 0){throw 'Installation manifest file inventory cannot be empty.'}
+  $actualHashes=@{}
+  function Collect-ReleaseFileHashes([string]$directory) {
+    foreach($item in Get-ChildItem -LiteralPath $directory -Force) {
+      if($item.PSIsContainer -and $item.Name -in @('node_modules','__pycache__')){continue}
+      if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw ('Refusing link inside protected release: '+$item.Name)}
+      if($item.PSIsContainer) {
+        Collect-ReleaseFileHashes $item.FullName
+      } else {
+        if($item.Name.EndsWith('.pyc',[StringComparison]::OrdinalIgnoreCase)){continue}
+        if([AgentDockFileIdentity]::Links($item.FullName) -ne 1){throw ('Refusing hard-link alias inside protected release: '+$item.Name)}
+        $rel=$item.FullName.Substring($release.Length+1).Replace('\','/')
+        $actualHashes[$rel]=(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+      }
+    }
+  }
+  Collect-ReleaseFileHashes $release
+  if($actualHashes.Count -ne $expectedHashes.Count){throw 'Installed release file set mismatch.'}
+  foreach($rel in $expectedHashes.Keys) {
+    if(-not $actualHashes.ContainsKey($rel)){throw ('Missing installed release file: '+$rel)}
+    if($actualHashes[$rel] -cne $expectedHashes[$rel]){throw ('Installed release file integrity check failed for '+$rel)}
+  }
+  if($null -ne $manifest.rpmManifestHash -and -not [string]::IsNullOrWhiteSpace([string]$manifest.rpmManifestHash)) {
+    $rpmFile=Join-Path $release 'rpm.json'
+    if(-not [IO.File]::Exists($rpmFile)){throw 'Installed release is missing rpm.json required by installation manifest.'}
+    $rpmItem=Get-Item -LiteralPath $rpmFile -Force
+    if($rpmItem.Attributes -band [IO.FileAttributes]::ReparsePoint -or $rpmItem.PSIsContainer -or $rpmItem.Length -gt 2097152) {
+      throw 'Invalid rpm.json inside protected release.'
+    }
+    $rpmDoc=[IO.File]::ReadAllText($rpmFile,[Text.Encoding]::UTF8) | ConvertFrom-Json
+    if($rpmDoc.manifestHash -cne [string]$manifest.rpmManifestHash) {
+      throw 'Installed release rpm.json manifestHash does not match installation.json.'
+    }
   }
 }

@@ -16,8 +16,9 @@ function fakeDocker(executable) {
   const execFile = () => { throw new Error('Expected the promisified Docker adapter.'); };
   execFile[promisify.custom] = async (file, args) => {
     assert.equal(file, executable);
-    assert.deepEqual(args.slice(0, 2), ['--context', 'desktop-linux']);
     const command = args.slice(2);
+    assert.deepEqual(args.slice(0, 2), command[0] === 'context'
+      ? ['--context', 'desktop-linux'] : ['--host', 'unix:///synthetic-docker.sock']);
     calls.push(command);
     switch (command[0]) {
       case 'context': return { stdout: JSON.stringify([{ Endpoints: { docker: { Host: 'unix:///synthetic-docker.sock' } } }]) };
@@ -46,7 +47,7 @@ function fakeDocker(executable) {
   };
   const spawn = (file, args) => {
     assert.equal(file, executable);
-    assert.deepEqual(args.slice(0, -1), ['--context', 'desktop-linux', 'start', '--attach', '--interactive']);
+    assert.deepEqual(args.slice(0, -1), ['--host', 'unix:///synthetic-docker.sock', 'start', '--attach', '--interactive']);
     const container = containers.get(args.at(-1));
     assert.ok(container);
     const child = new EventEmitter();
@@ -183,4 +184,54 @@ test('cleanup failure preserves owned job controls while rejecting new work and 
   assert.equal(auditLines[0].success, true);
   assert.equal(auditLines[1].bytesRead, 22);
   assert.doesNotMatch(JSON.stringify(auditLines), /synthetic-read-payload|synthetic\.txt/);
+
+  const open = image => createSandboxRuntime({ roots: [workspace], stateDir, allowExec: true,
+    sandbox: { enabled: true, image: `sha256:${image.repeat(64)}`, context: 'desktop-linux', dockerPath } });
+  const same = await open('a'), updated = await open('b');
+  try {
+    assert.deepEqual(same.approvalContext, runtime.approvalContext);
+    assert.notEqual(updated.approvalContext.policyDigest, same.approvalContext.policyDigest);
+    await fs.rename(workspace, path.join(base, 'previous-workspace'));
+    await fs.mkdir(workspace);
+    const readAfterMove = await same.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'read_file', arguments: { path: '/workspace/settings' } } });
+    assert.equal(readAfterMove.result.isError, true);
+    assert.match(readAfterMove.result.content[0].text, /workspace changed/);
+    const newMount = await open('a');
+    try { assert.notEqual(newMount.approvalContext.policyDigest, same.approvalContext.policyDigest); }
+    finally { await newMount.close(); }
+  } finally { await Promise.all([same.close(), updated.close()]); }
+});
+
+test('read-only Docker file tools mount /workspace,readonly even when fileWrite is enabled', async t => {
+  const base = await fs.mkdtemp(path.join(os.tmpdir(), 'agentdock-ro-mount-test-'));
+  const workspace = path.join(base, 'workspace'), stateDir = path.join(base, 'state');
+  await fs.mkdir(workspace); await fs.mkdir(stateDir);
+  const dockerPath = await fs.realpath(process.execPath);
+  const docker = fakeDocker(dockerPath);
+  const originalExecFile = childProcess.execFile, originalSpawn = childProcess.spawn;
+  let runtime;
+  t.after(async () => {
+    try { await runtime?.close(); }
+    finally {
+      childProcess.execFile = originalExecFile;
+      childProcess.spawn = originalSpawn;
+      syncBuiltinESMExports();
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+  childProcess.execFile = docker.execFile;
+  childProcess.spawn = docker.spawn;
+  syncBuiltinESMExports();
+  const { createSandboxRuntime } = await import('../local/sandbox.mjs?ro-mount=1');
+  writeCapabilitiesSync(stateDir, { fileRead: true, fileWrite: true }, { requirePrivateState: false, workspaceRoots: [workspace] });
+  runtime = await createSandboxRuntime({ roots: [workspace], stateDir, allowExec: true, sandbox: {
+    enabled: true, image: `sha256:${'a'.repeat(64)}`, context: 'desktop-linux', dockerPath,
+  } });
+  const read = await runtime.handleRpc({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_file', arguments: { path: '/workspace/synthetic.txt' } },
+  });
+  assert.equal(read.result.structuredContent.content, 'synthetic-read-payload');
+  const createArgs = docker.calls.filter(args => args[0] === 'create').at(-1);
+  assert.ok(createArgs.includes(`type=bind,src=${await fs.realpath(workspace)},dst=/workspace,readonly`));
 });

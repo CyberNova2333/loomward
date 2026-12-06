@@ -129,3 +129,34 @@ test('credential creation protects the destination and refuses a linked state pa
   assert.deepEqual(await fs.readdir(target), []);
   assert.equal(await permission(), beforePermission, 'Rejected linked paths must preserve target permissions');
 });
+
+test('Windows DPAPI plugin-secrets stores encrypted records separately from owner secrets.dpapi and migrates legacy files', { skip: !windows, timeout: 80000 }, async t => {
+  const { state } = await fixture(t);
+  const { PLUGIN_SECRET_BINDER } = await import('@loomward/shared');
+  const { createPluginSecretsStore } = await import('../packages/host/src/plugin-secrets.mjs');
+
+  const pluginDir = path.join(state, 'plugin-secrets');
+  await fs.mkdir(pluginDir, { recursive: true });
+  const legacyFile = path.join(pluginDir, 'dpapi-unit.secrets.json');
+  await fs.writeFile(legacyFile, JSON.stringify({
+    version: 1,
+    unitId: 'dpapi-unit',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    secrets: { MODEL_KEY: 'win-dpapi-canary-987654' },
+  }));
+
+  const store = createPluginSecretsStore({ stateDir: state });
+  assert.equal(store.adminView.getBackendInfo().backend, 'windows-dpapi');
+  const units = store.adminView.listUnitsMeta();
+  assert.equal(units.length, 1);
+  assert.deepEqual(units[0].keys, ['MODEL_KEY']);
+  await assert.rejects(fs.access(legacyFile), { code: 'ENOENT' });
+
+  const dpapiFile = path.join(pluginDir, 'dpapi-unit.secrets.dpapi');
+  const cipherText = await fs.readFile(dpapiFile, 'utf8');
+  assert.equal(cipherText.includes('win-dpapi-canary-987654'), false);
+  assert.equal(store.binderService[PLUGIN_SECRET_BINDER]('dpapi-unit').getSecret('MODEL_KEY'), 'win-dpapi-canary-987654');
+
+  assert.equal(store.adminView.deleteSecret('dpapi-unit', 'MODEL_KEY').deleted, true);
+  await assert.rejects(fs.access(dpapiFile), { code: 'ENOENT' });
+});
