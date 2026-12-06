@@ -6,6 +6,7 @@ import {
   BOOT_DEADLINE_MS,
   ImplSlot,
   MechanismSlot,
+  PLUGIN_SECRETS_SLOT,
   REJECT_CODES,
   ROOT_ONLY_SERVICES,
   SlotError,
@@ -19,6 +20,7 @@ import {
 } from '@loomward/shared';
 import { KernelGuard, createGuardedUnitState } from './guard.mjs';
 import { createGuardPipeline, evaluateGuard } from './rules.mjs';
+import { assertJsonSerializableConfig, spawnExtensionWorker } from './extension-host.mjs';
 
 const MAX_AUDIT_REPORT = 1000;
 const DISPOSE_TIMEOUT_MS = 2000;
@@ -219,6 +221,8 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
     async function mountExtensionUnit({
       contract: rawContract,
       load,
+      entryPath = null,
+      inProcessForTest = false,
       config,
       trust = {},
       isolated = true,
@@ -226,6 +230,8 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
       serviceMethods = {},
       extraNodes = [],
       extraRules = [],
+      onWorkerExit = null,
+      workerTimeouts = null,
     }) {
       if (stopped) {
         throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, String(rawContract?.id || 'unknown'), 'Kernel has been stopped.');
@@ -255,12 +261,28 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
         throw err;
       }
 
+      const useOutOfProcess = contract.executionBoundary === 'out-of-process' && inProcessForTest !== true;
+      if (useOutOfProcess) {
+        if (typeof entryPath !== 'string' || !entryPath.trim()) {
+          throw new StartupRejectedError(
+            REJECT_CODES.GUARD_EXECUTION_BOUNDARY_REQUIRED,
+            contract.id,
+            'Out-of-process extension unit requires a valid regular file entryPath unless inProcessForTest: true is passed for unit tests.',
+          );
+        }
+        assertJsonSerializableConfig(config, contract.id);
+      }
+
       let fiber;
       let rejectOnStop;
+      const workerRef = { worker: null, aborted: false };
       const stopRace = new Promise((_, reject) => {
-        rejectOnStop = () => reject(
-          new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Kernel stopped during extension mount.'),
-        );
+        rejectOnStop = () => {
+          workerRef.aborted = true;
+          reject(
+            new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Kernel stopped during extension mount.'),
+          );
+        };
       });
       inFlightMounts.set(contract.id, {
         abort: rejectOnStop,
@@ -276,34 +298,88 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
       guard.registerUnit(state);
       const unitCtx = guard.createUnitContext(rootCtx, rootCtx, state);
       try {
-        const loadPromise = Promise.resolve().then(() => (typeof load === 'function' ? load() : load));
-        loadPromise.catch(() => {});
-        const mod = await Promise.race([loadPromise, stopRace]);
-        if (stopped) {
-          throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Kernel stopped during extension mount.');
-        }
-        const applyFn = typeof mod === 'function'
-          ? mod
-          : (mod && typeof mod === 'object' && typeof mod.apply === 'function' ? mod.apply : null);
-        if (!applyFn) {
-          throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Extension plugin missing apply function.');
-        }
-        // Reject undeclared or closed services in plugin.inject to prevent implicit Fiber intercept bypass.
-        if (mod && typeof mod === 'object' && mod.inject) {
-          for (const reqName of extractInjectNames(mod.inject)) {
-            if (guard.isClosedSlot(reqName) || guard.isRootOnlyService(reqName) || !contract.consumes.includes(reqName)) {
-              throw new SlotError(`Extension unit ${contract.id} inject references undeclared or forbidden service: ${reqName}.`);
+        if (useOutOfProcess) {
+          fiber = unitCtx.plugin({
+            name: contract.id,
+            async apply(childCtx, cfg) {
+              if (stopped || workerRef.aborted) return;
+              const facade = guard.createRestrictedFacade(childCtx, rootCtx, state);
+              const boundSecrets = contract.consumes.includes(PLUGIN_SECRETS_SLOT)
+                ? (facade.get(PLUGIN_SECRETS_SLOT) || null)
+                : null;
+              const spawned = await spawnExtensionWorker({
+                contract,
+                entryPath,
+                config: cfg,
+                boundSecrets,
+                ...(workerTimeouts && typeof workerTimeouts === 'object' ? workerTimeouts : {}),
+                onWorkerExit: info => {
+                  if (!info?.intentional) {
+                    recordAudit(contract.id, AUDIT_CODES.AUDIT_UNIT_UNMOUNTED, 'worker', 'worker_crashed');
+                  }
+                  if (typeof onWorkerExit === 'function') {
+                    try {
+                      onWorkerExit({ unitId: contract.id, ...info });
+                    } catch {}
+                  }
+                },
+              });
+              if (stopped || workerRef.aborted) {
+                await spawned.dispose().catch(() => {});
+                throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Kernel stopped during extension mount.');
+              }
+              workerRef.worker = spawned;
+              childCtx.effect(() => () => spawned.dispose(), `extension-worker:${contract.id}`);
+              for (const prov of spawned.providers) {
+                const slot = facade.get(PLATFORM_SLOTS.toolProvider.name);
+                slot.register(prov.name, prov.impl);
+              }
+              for (const hook of spawned.hooks) {
+                const slot = facade.get(hook.slot);
+                slot.hook(hook.phase, hook.handler, { order: hook.order });
+              }
+              for (const rule of spawned.policyRules) {
+                const slot = facade.get(PLATFORM_SLOTS.policyRule.name);
+                slot.register(rule.name, rule.impl);
+              }
+              for (const panel of spawned.panels) {
+                const slot = facade.get(PLATFORM_SLOTS.consolePanel.name);
+                slot.register(panel.name, panel.decl);
+              }
+            },
+          }, config);
+        } else {
+          const loadPromise = Promise.resolve().then(() => (typeof load === 'function' ? load() : load));
+          loadPromise.catch(() => {});
+          const mod = await Promise.race([loadPromise, stopRace]);
+          if (stopped) {
+            throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Kernel stopped during extension mount.');
+          }
+          const applyFn = typeof mod === 'function'
+            ? mod
+            : (mod && typeof mod === 'object' && typeof mod.apply === 'function' ? mod.apply : null);
+          if (!applyFn) {
+            throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Extension plugin missing apply function.');
+          }
+          const modInject = mod && (typeof mod === 'object' || typeof mod === 'function') ? mod.inject : undefined;
+          // Reject undeclared or closed services in plugin.inject to prevent implicit Fiber intercept bypass.
+          if (modInject) {
+            for (const reqName of extractInjectNames(modInject)) {
+              if (guard.isClosedSlot(reqName) || guard.isRootOnlyService(reqName) || !contract.consumes.includes(reqName)) {
+                throw new SlotError(`Extension unit ${contract.id} inject references undeclared or forbidden service: ${reqName}.`);
+              }
             }
           }
+          fiber = unitCtx.plugin({
+            name: (mod && (typeof mod === 'object' || typeof mod === 'function') && mod.name) || contract.id,
+            ...(modInject ? { inject: modInject } : {}),
+            apply(childCtx, cfg) {
+              if (stopped) return;
+              const facade = guard.createRestrictedFacade(childCtx, rootCtx, state);
+              return applyFn(facade, cfg);
+            },
+          }, config);
         }
-        fiber = unitCtx.plugin({
-          name: (mod && typeof mod === 'object' && mod.name) || contract.id,
-          apply(childCtx, cfg) {
-            if (stopped) return;
-            const facade = guard.createRestrictedFacade(childCtx, rootCtx, state);
-            return applyFn(facade, cfg);
-          },
-        }, config);
         if (fiber && typeof fiber.catch === 'function') fiber.catch(() => {});
         await Promise.race([fiber, stopRace]);
         if (stopped) {
@@ -313,20 +389,29 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
           throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, contract.id, 'Extension plugin did not reach ACTIVE state.');
         }
       } catch (error) {
+        workerRef.aborted = true;
         guard.unregisterUnit(contract.id);
         await disposeFiberBounded(fiber);
+        if (workerRef.worker) {
+          await workerRef.worker.dispose().catch(() => {});
+        }
         throw error;
       } finally {
         inFlightMounts.delete(contract.id);
       }
 
+      const mode = useOutOfProcess ? 'out-of-process' : 'in-process-test';
+      const pid = workerRef.worker?.pid ?? null;
       const record = {
         id: contract.id,
         version: contract.version,
         executionBoundary: contract.executionBoundary,
+        mode,
+        pid,
         provides: [...contract.provides],
         fiber,
         state,
+        worker: workerRef.worker,
       };
       mountedUnits.set(contract.id, record);
       recordAudit(contract.id, AUDIT_CODES.AUDIT_UNIT_MOUNTED);
@@ -334,6 +419,8 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
         id: contract.id,
         version: contract.version,
         executionBoundary: contract.executionBoundary,
+        mode,
+        pid,
         grant: evaluation.grant,
       };
     }
@@ -344,6 +431,9 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
       mountedUnits.delete(unitId);
       guard.unregisterUnit(unitId);
       await disposeFiberBounded(record.fiber);
+      if (record.worker) {
+        await record.worker.dispose().catch(() => {});
+      }
       recordAudit(unitId, AUDIT_CODES.AUDIT_UNIT_UNMOUNTED);
       return true;
     }
@@ -367,6 +457,8 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
         id: item.id,
         version: item.version,
         executionBoundary: item.executionBoundary,
+        mode: item.mode,
+        pid: item.pid,
         provides: [...item.provides],
       })),
       report: () => report.map(item => ({ ...item })),

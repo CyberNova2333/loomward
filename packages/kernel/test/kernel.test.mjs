@@ -2,9 +2,13 @@
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   AUDIT_CODES,
+  PLUGIN_SECRETS_SLOT,
+  PLUGIN_SECRET_BINDER,
   REJECT_CODES,
   SlotError,
   VAULT_SLOT,
@@ -19,6 +23,8 @@ import {
   createLoomWardKernel,
   evaluateGuard,
   evaluatePermissionTree,
+  loadComponentsManifest,
+  resolveRootPluginSpecs,
   verifyWorkspaceRpm,
 } from '../src/index.mjs';
 
@@ -182,6 +188,7 @@ test('KernelGuard blocks extension units from reading vault:backend@1, undeclare
   // or perform undeclared register/hook/provide/intercept is blocked at runtime with audit trail.
   let capturedCtx;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'probing-ext',
@@ -233,6 +240,7 @@ test('KernelGuard single-flight ask-on-use coalesces concurrent calls and aborts
   let svcProxy;
 
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'escalating-ext',
@@ -280,6 +288,7 @@ test('KernelGuard single-flight ask-on-use coalesces concurrent calls and aborts
   let secondGate;
   let secondSvc;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'unmount-abort-ext',
@@ -350,6 +359,22 @@ test('buildWorkspaceRpm and verifyWorkspaceRpm hash real workspace root plugins 
   await assert.rejects(
     () => verifyWorkspaceRpm(REPO_ROOT, tampered),
     error => error instanceof StartupRejectedError && error.code === REJECT_CODES.GUARD_RPM_HASH_MISMATCH,
+  );
+
+  // Composable profile RPM: local-core freezes only mandatory 'host' and omits optional root plugins.
+  const manifest = await loadComponentsManifest(REPO_ROOT);
+  assert.ok(manifest);
+  const { rpm: coreRpm, entries: coreEntries } = await buildWorkspaceRpm(REPO_ROOT, { profile: 'local-core' });
+  assert.deepEqual(coreEntries.map(e => e.id), ['host']);
+  assert.equal(await verifyWorkspaceRpm(REPO_ROOT, coreRpm), true);
+  assert.equal(await verifyWorkspaceRpm(REPO_ROOT, coreRpm, { profile: 'local-core' }), true);
+  await assert.rejects(
+    () => verifyWorkspaceRpm(REPO_ROOT, coreRpm, { profile: 'desktop' }),
+    error => error instanceof StartupRejectedError && error.code === REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH,
+  );
+  await assert.rejects(
+    () => resolveRootPluginSpecs(REPO_ROOT, { rootIds: ['sandbox'] }),
+    error => error instanceof StartupRejectedError && error.code === REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH,
   );
 });
 
@@ -435,6 +460,7 @@ test('KernelGuard blocks Cordis context escapes (ctx.root/reflect/registry/event
   let interceptedCtx;
   let isolatedCtx;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'escape-probe-ext',
@@ -549,6 +575,7 @@ test('Round 7 kernel hardening: effect/wrapService escapes blocked, rootCtx.fibe
   let capturedSvc;
   let isolatedTwo;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'r7-hardening-ext',
@@ -663,6 +690,7 @@ test('Round 7 kernel hardening: effect/wrapService escapes blocked, rootCtx.fibe
 
   // B7: hung dispose() inside extension does not wedge unmountExtensionUnit or control.stop().
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'hung-dispose-ext',
@@ -742,6 +770,7 @@ test('Round 8 kernel hardening: blocks all cordis.* symbols, wraps fluent/symbol
   let capturedExtCtx;
   let asyncDisposeRan = false;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'r8-ext',
@@ -822,6 +851,7 @@ test('Round 8 kernel hardening: blocks all cordis.* symbols, wraps fluent/symbol
 
   // Concurrently calling control.stop() cancels & unregisters hung in-flight mountExtensionUnit cleanly.
   const hungMount = control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'r8-hung-mount',
@@ -851,13 +881,18 @@ test('Round 8 kernel hardening: blocks all cordis.* symbols, wraps fluent/symbol
     import path from 'node:path';
     const sharedMod = await import(pathToFileURL(path.join(process.cwd(), 'packages/shared/src/index.mjs')).href);
     const kernelMod = await import(pathToFileURL(path.join(process.cwd(), 'packages/kernel/src/index.mjs')).href);
-    await sharedMod.withDeadline(() => new Promise(() => {}), 30, 'r8-watchdog').catch(() => 'timed-out');
+    let watchdogErr = null;
+    await sharedMod.withDeadline(30, () => new Promise(() => {})).catch(err => { watchdogErr = err; });
+    if (!(watchdogErr instanceof sharedMod.BootDeadlineError)) {
+      throw new Error('Expected BootDeadlineError from 30ms watchdog.');
+    }
     const bytes = new TextEncoder().encode('sub-root');
     const entryHash = await sharedMod.sha256Tagged(bytes);
     const contract = sharedMod.validateContractDecl({ schemaVersion: 1, id: 'sub-root', kind: 'root-plugin', version: '3.0.0-alpha.0', executionBoundary: 'in-process-root' });
     const rpm = await sharedMod.createFrozenRpm({ target: 'runtime', rootPlugins: [{ id: contract.id, version: contract.version, entryHash, provides: [] }] });
     const { control } = await kernelMod.createLoomWardKernel({ rpm, roots: [{ id: contract.id, contract, bytes: async () => bytes, load: async () => ({ name: 'sub-root', apply() {} }) }] });
     await control.mountExtensionUnit({
+      inProcessForTest: true,
       contract: { schemaVersion: 1, id: 'sub-hung', kind: 'extension-plugin', version: '3.0.0-alpha.0', executionBoundary: 'out-of-process' },
       load: () => ({ name: 'sub-hung', apply(ctx) { ctx.effect(() => () => new Promise(() => {})); } }),
     });
@@ -925,6 +960,7 @@ test('Round 9 kernel hardening: Symbol-keyed methods work cleanly without servic
 
   let capturedSvc;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'r9-ext-no-rules',
@@ -1013,6 +1049,7 @@ test('KernelGuard binds plugin:secrets@1 strictly to caller unitId, blocks binde
   let alphaSecrets;
   let betaSecrets;
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'plugin-alpha',
@@ -1071,6 +1108,7 @@ test('KernelGuard binds plugin:secrets@1 strictly to caller unitId, blocks binde
   );
 
   await control.mountExtensionUnit({
+    inProcessForTest: true,
     contract: {
       schemaVersion: 1,
       id: 'plugin-beta',
@@ -1103,4 +1141,275 @@ test('KernelGuard binds plugin:secrets@1 strictly to caller unitId, blocks binde
   assert.throws(() => betaSecrets.getSecret('API_KEY'), SlotError);
 
   await control.stop();
+});
+
+test('Phase 4: mountExtensionUnit rejects missing entryPath or non-JSON config when out-of-process is active', async () => {
+  const { control } = await bootMinimalKernel();
+
+  // Default mount WITHOUT entryPath and WITHOUT inProcessForTest: true must reject.
+  await assert.rejects(
+    () => control.mountExtensionUnit({
+      contract: {
+        schemaVersion: 1,
+        id: 'missing-entry-ext',
+        kind: 'extension-plugin',
+        version: '3.0.0-alpha.0',
+        executionBoundary: 'out-of-process',
+      },
+      load: () => ({ name: 'missing-entry-ext', apply() {} }),
+      trust: { autoApproveTrusted: true },
+    }),
+    err => err instanceof StartupRejectedError && err.code === REJECT_CODES.GUARD_EXECUTION_BOUNDARY_REQUIRED,
+  );
+
+  // Non-JSON-serializable config (function or NaN) must throw TypeError before spawning.
+  await assert.rejects(
+    () => control.mountExtensionUnit({
+      contract: {
+        schemaVersion: 1,
+        id: 'nonjson-fn-ext',
+        kind: 'extension-plugin',
+        version: '3.0.0-alpha.0',
+        executionBoundary: 'out-of-process',
+      },
+      entryPath: path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs'),
+      config: { cb: () => 'bad' },
+      trust: { autoApproveTrusted: true },
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    () => control.mountExtensionUnit({
+      contract: {
+        schemaVersion: 1,
+        id: 'nonjson-nan-ext',
+        kind: 'extension-plugin',
+        version: '3.0.0-alpha.0',
+        executionBoundary: 'out-of-process',
+      },
+      entryPath: path.join(REPO_ROOT, 'plugins/decisions/src/index.mjs'),
+      config: { threshold: Number.NaN },
+      trust: { autoApproveTrusted: true },
+    }),
+    TypeError,
+  );
+
+  await control.stop();
+});
+
+test('Phase 4: out-of-process extension runs in isolated OS child process with stripped env, bound secrets, streaming, abort, panel snapshot, and clean disposal', async t => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-ext-iso-'));
+  t.after(() => fs.rm(tmpDir, { recursive: true, force: true }));
+
+  const extEntry = path.join(tmpDir, 'isolated-ext.mjs');
+  const disposeMarker = path.join(tmpDir, 'disposed.marker');
+  await fs.writeFile(
+    extEntry,
+    `import fs from 'node:fs';
+export const name = 'iso-ext-plugin';
+export async function apply(ctx, cfg) {
+  console.log('WORKER_STDOUT_NOISE_SHOULD_NOT_BREAK_RPC');
+  let vaultDenied = false;
+  try {
+    ctx.get(${JSON.stringify(VAULT_SLOT)});
+  } catch {
+    vaultDenied = true;
+  }
+  const secrets = ctx.get(${JSON.stringify(PLUGIN_SECRETS_SLOT)});
+  const keys = await secrets.describeKeys();
+  const ownSecret = await secrets.getSecret('TOKEN');
+  const otherAttempt = await secrets.getSecret('TOKEN', 'sibling-ext');
+
+  ctx.get('tool:provider@1').register('iso-provider', {
+    ownsTool: n => n === 'mcp__iso__probe',
+    getToolScopes: () => new Map([['mcp__iso__probe', ['computer:read']]]),
+    checkToolEnabled: () => ({ enabled: true }),
+    listTools: () => [{ name: 'mcp__iso__probe', inputSchema: { type: 'object', properties: {} } }],
+    async callTool(_toolName, _args) {
+      return {
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            pid: process.pid,
+            differentPid: process.pid !== cfg.parentPid,
+            parentGlobalLeaked: globalThis.__LW_PARENT_SECRET !== undefined,
+            bridgeTokenEnv: process.env.AGENTDOCK_BRIDGE_TOKEN ?? null,
+            awsKeyEnv: process.env.AWS_SECRET_ACCESS_KEY ?? null,
+            dbusEnv: process.env.DBUS_SESSION_BUS_ADDRESS ?? null,
+            vaultDenied,
+            keys,
+            ownSecret,
+            otherAttempt,
+          }),
+        }],
+      };
+    },
+    async callToolStream(_toolName, args, { signal, emit }) {
+      if (args?.hang) {
+        return await new Promise((_resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('Aborted in worker'), { name: 'AbortError' }));
+          if (signal.aborted) return onAbort();
+          signal.addEventListener('abort', onAbort, { once: true });
+        });
+      }
+      await emit({ type: 'text', text: 'chunk-a' });
+      await emit({ type: 'text', text: 'chunk-b' });
+      return { content: [{ type: 'text', text: 'stream-done' }] };
+    },
+  });
+
+  ctx.get('console:panel@1').register('iso-panel', {
+    id: 'iso-panel',
+    title: 'Isolation Panel',
+    subtitle: 'Process check',
+    category: 'security',
+    order: 50,
+    executionBoundary: 'out-of-process',
+    async getSnapshot() {
+      return {
+        status: 'ok',
+        summary: [{ label: 'Worker PID', value: String(process.pid), tone: 'ok' }],
+        notices: [],
+      };
+    },
+  });
+
+  ctx.effect(() => () => {
+    fs.writeFileSync(cfg.disposeMarker, 'disposed:' + String(process.pid), 'utf8');
+  });
+}
+`,
+    'utf8',
+  );
+
+  const prevGlobal = globalThis.__LW_PARENT_SECRET;
+  const savedEnv = {
+    AGENTDOCK_BRIDGE_TOKEN: process.env.AGENTDOCK_BRIDGE_TOKEN,
+    AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+  };
+  globalThis.__LW_PARENT_SECRET = 'parent-only-global-secret';
+  process.env.AGENTDOCK_BRIDGE_TOKEN = 'secret-bridge-token-env';
+  process.env.AWS_SECRET_ACCESS_KEY = 'secret-aws-env';
+  process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/tmp/fake-dbus';
+  t.after(() => {
+    if (prevGlobal === undefined) delete globalThis.__LW_PARENT_SECRET;
+    else globalThis.__LW_PARENT_SECRET = prevGlobal;
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const secretsByUnit = new Map([
+    ['iso-ext', new Map([['TOKEN', 'iso-only-token']])],
+    ['sibling-ext', new Map([['TOKEN', 'sibling-only-token']])],
+  ]);
+
+  const sourceBytes = new TextEncoder().encode('iso-root-v1');
+  const entryHash = await sha256Tagged(sourceBytes);
+  const rootContract = validateContractDecl({
+    schemaVersion: 1,
+    id: 'iso-root',
+    kind: 'root-plugin',
+    version: '3.0.0-alpha.0',
+    executionBoundary: 'in-process-root',
+    provides: [PLUGIN_SECRETS_SLOT],
+  });
+  const rpm = await createFrozenRpm({
+    target: 'runtime',
+    rootPlugins: [
+      { id: rootContract.id, version: rootContract.version, entryHash, provides: [...rootContract.provides] },
+    ],
+  });
+  const { control } = await createLoomWardKernel({
+    rpm,
+    roots: [{
+      id: rootContract.id,
+      contract: rootContract,
+      bytes: async () => sourceBytes,
+      load: async () => ({
+        name: 'iso-root',
+        apply(ctx) {
+          ctx.provide(PLUGIN_SECRETS_SLOT, {
+            [PLUGIN_SECRET_BINDER]: unitId => ({
+              describeKeys: () => [...(secretsByUnit.get(unitId)?.keys() ?? [])],
+              getSecret: key => secretsByUnit.get(unitId)?.get(key) ?? null,
+            }),
+          });
+        },
+      }),
+    }],
+  });
+  t.after(() => control.stop());
+
+  const mounted = await control.mountExtensionUnit({
+    contract: {
+      schemaVersion: 1,
+      id: 'iso-ext',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: ['tool:iso'],
+      consumes: ['tool:provider@1', 'console:panel@1', PLUGIN_SECRETS_SLOT],
+      registers: [
+        { slot: 'tool:provider@1', name: 'iso-provider' },
+        { slot: 'console:panel@1', name: 'iso-panel' },
+      ],
+    },
+    entryPath: extEntry,
+    config: { parentPid: process.pid, disposeMarker },
+    serviceMethods: {
+      [PLUGIN_SECRETS_SLOT]: {
+        describeKeys: { mode: 'read', policy: 'public' },
+        getSecret: { mode: 'read', policy: 'trusted' },
+      },
+    },
+    trust: { autoApproveTrusted: true },
+  });
+
+  assert.equal(mounted.mode, 'out-of-process');
+  assert.ok(Number.isInteger(mounted.pid) && mounted.pid > 0 && mounted.pid !== process.pid);
+  const unitInfo = control.units().find(u => u.id === 'iso-ext');
+  assert.equal(unitInfo.mode, 'out-of-process');
+  assert.equal(unitInfo.pid, mounted.pid);
+
+  const provider = control.slots.toolProvider.entries().find(e => e.name === 'iso-provider')?.impl;
+  assert.ok(provider, 'iso-provider should be registered on tool:provider@1');
+  const res = await provider.callTool('mcp__iso__probe', {});
+  const probe = JSON.parse(res.content[0].text);
+  assert.equal(probe.pid, mounted.pid);
+  assert.equal(probe.differentPid, true);
+  assert.equal(probe.parentGlobalLeaked, false);
+  assert.equal(probe.bridgeTokenEnv, null);
+  assert.equal(probe.awsKeyEnv, null);
+  assert.equal(probe.dbusEnv, null);
+  assert.equal(probe.vaultDenied, true);
+  assert.deepEqual(probe.keys, ['TOKEN']);
+  assert.equal(probe.ownSecret, 'iso-only-token');
+  assert.equal(probe.otherAttempt, 'iso-only-token');
+
+  const chunks = [];
+  const streamRes = await provider.callToolStream('mcp__iso__probe', {}, {
+    emit: async ch => { chunks.push(ch); },
+  });
+  assert.deepEqual(chunks.map(c => c.text), ['chunk-a', 'chunk-b']);
+  assert.equal(streamRes.content[0].text, 'stream-done');
+
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 40);
+  await assert.rejects(() => provider.callToolStream('mcp__iso__probe', { hang: true }, {
+    signal: ac.signal,
+    emit: () => {},
+  }));
+
+  const panelDecl = control.slots.consolePanel.entries().find(e => e.name === 'iso-panel')?.impl;
+  assert.ok(panelDecl, 'iso-panel should be registered on console:panel@1');
+  const snapshot = await panelDecl.getSnapshot({});
+  assert.equal(snapshot.status, 'ok');
+  assert.equal(snapshot.summary[0].value, String(mounted.pid));
+
+  assert.equal(await control.unmountExtensionUnit('iso-ext'), true);
+  assert.throws(() => process.kill(mounted.pid, 0), { code: 'ESRCH' });
+  assert.equal(await fs.readFile(disposeMarker, 'utf8'), `disposed:${mounted.pid}`);
 });

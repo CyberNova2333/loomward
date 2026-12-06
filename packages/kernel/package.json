@@ -11,14 +11,15 @@
     "./policy-tree": "./src/policy-tree.mjs",
     "./guard": "./src/guard.mjs",
     "./rules": "./src/rules.mjs",
-    "./rpm-builder": "./src/rpm-builder.mjs"
+    "./rpm-builder": "./src/rpm-builder.mjs",
+    "./extension-host": "./src/extension-host.mjs"
   },
   "dependencies": {
     "@loomward/shared": "workspace:*",
     "cordis": "4.0.0-rc.11"
   },
   "scripts": {
-    "check": "node --check src/index.mjs && node --check src/boot.mjs && node --check src/policy-tree.mjs && node --check src/guard.mjs && node --check src/rules.mjs && node --check src/rpm-builder.mjs",
+    "check": "node --check src/index.mjs && node --check src/boot.mjs && node --check src/policy-tree.mjs && node --check src/guard.mjs && node --check src/rules.mjs && node --check src/rpm-builder.mjs && node --check src/extension-host.mjs && node --check src/extension-worker.mjs",
     "test": "node --test test/*.test.mjs"
   }
 }

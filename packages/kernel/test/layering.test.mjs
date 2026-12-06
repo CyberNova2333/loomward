@@ -8,7 +8,12 @@ import fs from 'node:fs';
 import module from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { validateContractDecl } from '@loomward/shared';
+import {
+  OFFICIAL_PROFILES,
+  resolveProfileClosure,
+  validateComponentsManifest,
+  validateContractDecl,
+} from '@loomward/shared';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 const NODE_BUILTINS = new Set(
@@ -1674,5 +1679,67 @@ test('layering scanner: handles ?? / ??= without poisoning ternaryStack, switch/
   for (const src of semiPruneAndTsOptionalCases) {
     assert.deepEqual(specsOf(src), ['node:fs'], `Expected ['node:fs'] for: ${src}`);
     assert.match(stripJsComments(src), /\/re\//, `Expected regex token for: ${src}`);
+  }
+});
+
+test('layering: local/ core helpers never reverse-import optional packages or plugins', () => {
+  const localDir = path.join(REPO_ROOT, 'local');
+  const violations = [];
+  const forbiddenPkgRe = /\/packages\/(cloud-relay|console|sandbox)(?:\/|$)/;
+  const forbiddenBareRe = /^@loomward\/(cloud-relay|console|sandbox|plugin-[a-z0-9-]+)$/;
+  const forbiddenPluginRe = /(?:^|\/)plugins\/[a-z0-9-]+(?:\/|$)/;
+
+  for (const file of walkSourceFiles(localDir)) {
+    for (const imp of parseImportSpecifiers(file)) {
+      if (imp.typeOnly) continue;
+      const spec = imp.spec;
+      if (forbiddenBareRe.test(spec)) {
+        violations.push(`${rel(file)} -> ${spec} (forbidden reverse workspace dependency)`);
+        continue;
+      }
+      if (spec.startsWith('.')) {
+        const target = rel(path.resolve(path.dirname(file), spec));
+        if (forbiddenPkgRe.test('/' + target) || forbiddenPluginRe.test(target)) {
+          violations.push(`${rel(file)} -> ${spec} -> ${target} (local/ cannot reverse-import optional components)`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(violations, []);
+});
+
+test('layering: components.manifest.json covers every workspace package and plugin with matching contracts and valid profiles', async () => {
+  const manifestPath = path.join(REPO_ROOT, 'components.manifest.json');
+  assert.equal(fs.existsSync(manifestPath), true, 'Missing root components.manifest.json');
+  const manifest = validateComponentsManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
+
+  const actualDirs = [];
+  for (const group of ['packages', 'plugins']) {
+    const dir = path.join(REPO_ROOT, group);
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) actualDirs.push(`${group}/${entry.name}`);
+    }
+  }
+
+  const manifestDirs = manifest.components.map(c => c.packageDir).sort();
+  assert.deepEqual(manifestDirs, [...actualDirs].sort());
+
+  for (const comp of manifest.components) {
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, comp.packageDir, 'package.json'), 'utf8'));
+    assert.equal(comp.packageName, pkgJson.name, `Package name mismatch for ${comp.id}`);
+    if (comp.kind === 'root-plugin' || comp.kind === 'extension-plugin') {
+      const contractMod = await import(pathToFileURL(path.join(REPO_ROOT, comp.contractPath)).href);
+      const decl = validateContractDecl(contractMod.contract);
+      assert.equal(decl.id, comp.id, `Contract id mismatch for ${comp.id}`);
+      assert.equal(decl.kind, comp.kind, `Contract kind mismatch for ${comp.id}`);
+      assert.equal(decl.executionBoundary, comp.executionBoundary, `executionBoundary mismatch for ${comp.id}`);
+    }
+  }
+
+  for (const profile of OFFICIAL_PROFILES) {
+    const closure = resolveProfileClosure(manifest, { profile });
+    for (const coreId of ['shared', 'kernel', 'host']) {
+      assert.equal(closure.componentIds.includes(coreId), true, `Profile ${profile} must include ${coreId}`);
+    }
   }
 });
