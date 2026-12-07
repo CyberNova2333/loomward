@@ -1699,7 +1699,7 @@ test('Unified Console enforces fencing snake_case/cnbApi validation, 256 KiB dry
     pollIntervalMs: 0,
     enableControlSocket: false,
     passkeyDetector: () => ({ supported: false, reason: 'none' }),
-    getKernelSummary: () => ({ roots: [{ id: 'core' }], units: [{ id: 'antileak', status: 'active' }], pendingTrustDecisions: [] }),
+    getKernelSummary: () => ({ roots: [{ id: 'core' }], units: [{ id: 'antileak', status: 'active' }] }),
     mcpProber: async () => ({
       ok: true,
       latencyMs: 4,

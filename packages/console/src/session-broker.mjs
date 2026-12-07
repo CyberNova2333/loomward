@@ -10,7 +10,7 @@ import {
   validTokenId,
 } from './http-security.mjs';
 
-export const CONSOLE_PRE_COOKIE = 'loomward_console_pre';
+const CONSOLE_PRE_COOKIE = 'loomward_console_pre';
 export const CONSOLE_SID_COOKIE = 'loomward_console_sid';
 export const CONSOLE_PREVIEW_LOCKED_COOKIE = 'loomward_preview_locked';
 
@@ -61,7 +61,6 @@ export function createConsoleSessionBroker({
       : (sessionPersistence === 'browser' ? 'browser' : 'tab');
     const session = {
       sid,
-      role: 'console-admin',
       csrfToken,
       tabToken,
       authMethod,
@@ -128,13 +127,6 @@ export function createConsoleSessionBroker({
   function pruneOtherSessions(keepSid) {
     for (const otherSid of [...sessions.keys()]) {
       if (otherSid !== keepSid) revokeSession(otherSid);
-    }
-  }
-
-  function updateAllSessionsPersistence(authVersion, persistence) {
-    for (const s of sessions.values()) {
-      s.authVersion = authVersion;
-      s.sessionPersistence = persistence;
     }
   }
 
@@ -255,7 +247,6 @@ export function createConsoleSessionBroker({
     revokeSession,
     invalidateAllSessions,
     pruneOtherSessions,
-    updateAllSessionsPersistence,
     verifyPreAuthCsrf,
     verifyAuthenticatedCsrf,
     ensurePreAuthCookie,

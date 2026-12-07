@@ -59,7 +59,7 @@ export async function startUnifiedConsole({
     throw err;
   },
   getKernelSummary = () => null,
-  trustDecider = null,
+  panelCollector: externalPanelCollector = null,
   pluginSecretsAdmin = null,
   getPluginSecretsAdmin = null,
   previewAutoSession = false,
@@ -108,7 +108,7 @@ export async function startUnifiedConsole({
   const controlChannel = externalChannel ?? createControlChannel({
     socketPath: enableControlSocket ? (controlSocketPath || path.join(resolvedState, 'control.sock')) : null,
   });
-  const panelCollector = createConsolePanelCollector({ panelSlot, staticPanels });
+  const panelCollector = externalPanelCollector ?? createConsolePanelCollector({ panelSlot, staticPanels });
 
   let consoleServer = null;
   let lastSnapshot = null;
@@ -256,7 +256,6 @@ export async function startUnifiedConsole({
       serviceController,
       getKernelSummary,
       getRecentChannelEvents: () => controlChannel.recent(),
-      trustDecider,
       getPluginSecretsAdmin: () => (
         typeof getPluginSecretsAdmin === 'function' ? getPluginSecretsAdmin() : pluginSecretsAdmin
       ),
@@ -281,7 +280,6 @@ export async function startUnifiedConsole({
     host,
     port: consoleServer.port,
     url: consoleServer.url,
-    console: Object.freeze({ port: consoleServer.port, url: consoleServer.url }),
     controlChannel,
     controlSocketPath: controlChannel.getSocketPath(),
     panelCollector,

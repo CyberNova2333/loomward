@@ -58,8 +58,6 @@ export function createOriginClient() {
   const fixtures = createFixtures();
   return Object.freeze({
     publicPreview: true,
-    getCsrf: () => '',
-    getTabToken: () => '',
     setTokens: () => { throw refusal('PUBLIC_PREVIEW_READ_ONLY', 403); },
     clearTabToken: () => {},
     async api(path, options = {}) {

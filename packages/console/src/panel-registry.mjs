@@ -87,10 +87,6 @@ export function createConsolePanelCollector({ panelSlot = null, staticPanels = [
   }
 
   return Object.freeze({
-    listDeclarations: () => listRawEntries().map(({ decl: { getSnapshot: _drop, ...meta }, rootOwned }) => ({
-      ...meta,
-      executionBoundary: rootOwned ? meta.executionBoundary : 'out-of-process',
-    })),
     collectAll,
     collectById,
   });

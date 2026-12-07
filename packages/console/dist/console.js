@@ -262,8 +262,6 @@
       };
     }
     return {
-      getCsrf: () => csrfToken,
-      getTabToken: () => tabToken,
       setTokens,
       clearTabToken,
       api,

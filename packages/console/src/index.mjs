@@ -35,6 +35,7 @@ export async function apply(ctx, config = {}) {
       instance = await startUnifiedConsole({
         ...config,
         panelSlot,
+        panelCollector,
         controlChannel,
       });
     } else if (!config.controlChannel && defaultSocketPath) {

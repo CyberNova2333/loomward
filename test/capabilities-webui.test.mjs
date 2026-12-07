@@ -521,7 +521,7 @@ test('WebUI blocks unauthenticated access, enforces strong passwords + lockout +
   assert.equal(setupJson.authState.sessionPersistence, 'tab');
   cookie = mergeCookieHeader(cookie, setupRes.headers['set-cookie']);
 
-  // Default per-tab persistence: Cookie alone without X-AgentDock-Tab-Auth must be rejected (401), without destroying the owning tab's session.
+  // Default per-tab persistence: Cookie alone without X-LoomWard-Tab-Auth must be rejected (401), without destroying the owning tab's session.
   assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie } })).status, 401);
   assert.equal((await httpCall(webui.url, '/api/status', { headers: { cookie, 'x-loomward-tab-auth': tabToken } })).status, 200);
 

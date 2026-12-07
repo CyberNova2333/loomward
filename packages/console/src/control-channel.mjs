@@ -126,10 +126,6 @@ export function createControlChannel({ socketPath = null } = {}) {
             const msg = JSON.parse(line);
             if (msg?.op === 'publish' && msg.event) {
               publish(msg.event);
-            } else if (msg?.op === 'ping') {
-              if (sock.writable && !sock.destroyed && sock.writableLength <= MAX_LINE_BYTES) {
-                sock.write(JSON.stringify({ type: 'pong', time: new Date().toISOString(), meta: {} }) + '\n');
-              }
             }
           } catch {}
         }

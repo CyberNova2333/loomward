@@ -3,16 +3,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { assertPrivateFile, assertPrivateState } from '../../../local/host-safety.mjs';
-import { isLoopbackHost } from '../../../local/host-status.mjs';
+import { assertPrivateState } from '../../../local/host-safety.mjs';
+import { isLoopbackHost, readTrustedJsonFile } from '../../../local/host-status.mjs';
 
-export { isLoopbackHost };
+export { isLoopbackHost, readTrustedJsonFile };
 
 export const MAX_JSON_BODY = 65536;
 export const CSRF_HEADER = 'x-loomward-csrf';
-export const LEGACY_CSRF_HEADER = 'x-agentdock-csrf';
 export const TAB_AUTH_HEADER = 'x-loomward-tab-auth';
-export const LEGACY_TAB_AUTH_HEADER = 'x-agentdock-tab-auth';
 
 export function validTokenId(val) {
   return typeof val === 'string' && /^[A-Za-z0-9_-]{32,80}$/.test(val);
@@ -37,11 +35,11 @@ export function parseCookieHeader(header = '') {
 }
 
 export function getCsrfHeader(req) {
-  return String(req.headers[CSRF_HEADER] || req.headers[LEGACY_CSRF_HEADER] || '');
+  return String(req.headers[CSRF_HEADER] || '');
 }
 
 export function getTabAuthHeader(req) {
-  return String(req.headers[TAB_AUTH_HEADER] || req.headers[LEGACY_TAB_AUTH_HEADER] || '');
+  return String(req.headers[TAB_AUTH_HEADER] || '');
 }
 
 export function allowedHostsForPort(boundPort) {
@@ -169,35 +167,6 @@ export function validateStateDir(stateDir, requirePrivateState = true) {
     throw new Error('Private state must be an ordinary non-linked directory.');
   }
   return resolved;
-}
-
-const MAX_TRUSTED_JSON_BYTES = 2 * 1024 * 1024;
-
-export function readTrustedJsonFile(filePath, requirePrivateState = true) {
-  if (requirePrivateState) {
-    assertPrivateFile(filePath);
-  }
-  const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
-  try {
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) {
-      throw new Error('Configuration file must be a regular single-link file.');
-    }
-    if (stat.size > MAX_TRUSTED_JSON_BYTES) {
-      throw new Error('Configuration file exceeds maximum allowed size.');
-    }
-    if (requirePrivateState && process.platform !== 'win32') {
-      if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-        throw new Error('Private file has an untrusted owner.');
-      }
-      if ((stat.mode & 0o077) !== 0) {
-        throw new Error('Private file permissions must restrict access to the owner (0600).');
-      }
-    }
-    return JSON.parse(fs.readFileSync(fd, 'utf8'));
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 export function appendSanitizedConnectorLog(stateDir, event, fields = {}) {

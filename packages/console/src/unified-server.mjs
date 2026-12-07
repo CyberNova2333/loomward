@@ -11,7 +11,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isValidExternalToolName, digest as policyDigest } from '../../../local/request-policy.mjs';
 import { APPROVAL_ID, MAX_RECORD_BYTES, readJson, validRequest } from '../../../local/approval-store.mjs';
-import { approveRequest } from '../../../local/approval-cli.mjs';
+import { approveRequest, safeText } from '../../../local/approval-cli.mjs';
 import { TOOL_CAPABILITY_GROUPS, writeCapabilitiesSync } from '../../../local/capabilities.mjs';
 import {
   readAntileakCacheHealthSync,
@@ -119,7 +119,6 @@ export async function createUnifiedConsoleServer({
   serviceController,
   getKernelSummary = () => null,
   getRecentChannelEvents = () => [],
-  trustDecider = null,
   getPluginSecretsAdmin = () => null,
   previewAutoSession = false,
 }) {
@@ -150,7 +149,6 @@ export async function createUnifiedConsoleServer({
   let serviceActionInFlight = false;
   let actualPort = port;
 
-  const getConsoleOrigin = () => formatLoopbackOrigin(host, actualPort);
   const isPreviewAutoEligible = authRecord => Boolean(
     previewAutoSession === true
     && isLoopbackHost(host)
@@ -176,7 +174,6 @@ export async function createUnifiedConsoleServer({
       previewMode: Boolean(session?.authMethod === 'preview'),
       previewAvailable: isPreviewAutoEligible(authRecord),
       originRole: 'unified',
-      consoleOrigin: getConsoleOrigin(),
       ...(session ? { csrfToken: session.csrfToken } : {}),
       lockedUntilMs: broker.getLockedUntilMs(),
       ...publicWebUiAuthSummary(authRecord, { includePrivateMeta: Boolean(session) }),
@@ -226,7 +223,6 @@ export async function createUnifiedConsoleServer({
     const rawKernel = getKernelSummary() ?? snap?.daemon?.kernel ?? {};
     const rootsList = Array.isArray(rawKernel.roots) ? rawKernel.roots : [];
     const unitsList = Array.isArray(rawKernel.units) ? rawKernel.units : [];
-    const pendingTrustList = Array.isArray(rawKernel.pendingTrustDecisions) ? rawKernel.pendingTrustDecisions : [];
     const antileakUnit = unitsList.find(u => (u?.id || u) === 'antileak') || null;
     const connected = rawKernel.connected ?? (rootsList.length > 0 || unitsList.length > 0);
     const antileakMounted = connected && Array.isArray(rawKernel.units) ? Boolean(antileakUnit) : null;
@@ -255,7 +251,6 @@ export async function createUnifiedConsoleServer({
       ...snap,
       ...(normalizedSecurity ? { security: normalizedSecurity } : {}),
       originRole: 'unified',
-      consoleOrigin: getConsoleOrigin(),
       antileak: {
         mounted: antileakMounted,
         unitStatus: antileakMounted === null ? 'unknown' : antileakUnit?.status || (antileakMounted ? 'mounted' : 'not-mounted'),
@@ -265,7 +260,6 @@ export async function createUnifiedConsoleServer({
       kernel: {
         roots: rootsList,
         units: unitsList,
-        pendingTrustDecisions: pendingTrustList,
         connected,
         extensionTools: connected && Array.isArray(rawKernel.extensionTools) ? rawKernel.extensionTools : null,
       },
@@ -511,7 +505,7 @@ export async function createUnifiedConsoleServer({
       return true;
     }
 
-    if (req.method === 'GET' && (pathname === '/brand-icon.svg' || pathname === '/favicon.svg')) {
+    if (req.method === 'GET' && pathname === '/brand-icon.svg') {
       if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' }), true;
       applySecurityHeaders(res, 'image/svg+xml; charset=utf-8');
       res.statusCode = 200;
@@ -1118,20 +1112,6 @@ export async function createUnifiedConsoleServer({
         return sendJson(res, 200, { ok: true, panels });
       }
 
-      if (req.method === 'GET' && reqUrl.pathname.startsWith('/api/panels/')) {
-        if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
-        const panelId = reqUrl.pathname.slice('/api/panels/'.length);
-        if (!/^[a-z][a-z0-9-]{1,47}$/.test(panelId)) {
-          return sendJson(res, 400, { error: 'Invalid panel ID.' });
-        }
-        const panel = await panelCollector.collectById(panelId, { originRole: 'unified' });
-        if (!broker.authenticateSession(req, loadCurrentAuthRecord(), false)) {
-          return sendJson(res, 401, { error: 'Console session was revoked.', code: 'CONSOLE_AUTH_REQUIRED' });
-        }
-        if (!panel) return sendJson(res, 404, { error: 'Console panel not found.' });
-        return sendJson(res, 200, { ok: true, panel });
-      }
-
       if (req.method === 'GET' && reqUrl.pathname === '/api/events') {
         if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site event stream rejected.' });
         if (sseClients.size >= MAX_SSE_CLIENTS) return sendJson(res, 429, { error: 'Too many active console monitoring streams.' });
@@ -1156,33 +1136,6 @@ export async function createUnifiedConsoleServer({
         const freshAuth = loadCurrentAuthRecord();
         sendStreamFrame(res, req, freshAuth, `event: status\ndata: ${JSON.stringify(enrichSnapshot(cached, panels))}\n\n`);
         return;
-      }
-
-      if (req.method === 'GET' && reqUrl.pathname === '/api/trust/units') {
-        if (!verifyFetchSiteSameOriginOrNone(req, false)) return sendJson(res, 403, { error: 'Cross-site request rejected.' });
-        const observed = getKernelSummary() ?? getLastSnapshot()?.daemon?.kernel;
-        return sendJson(res, 200, { ok: true, connected: Boolean(observed), roots: [], units: [], pendingTrustDecisions: [], ...observed });
-      }
-
-      if (req.method === 'POST' && reqUrl.pathname === '/api/trust/decide') {
-        if (!verifyAuthMutation(req, session)) return sendJson(res, 403, { error: 'CSRF or cross-origin validation failed.' });
-        const parsed = await readAuthenticatedJson(req, res, session);
-        if (!parsed) return;
-        const { body } = parsed;
-        if (typeof body?.decisionId !== 'string' || typeof body?.approved !== 'boolean') {
-          return sendJson(res, 400, { error: 'decisionId and boolean approved are required.' });
-        }
-        if (typeof trustDecider !== 'function') {
-          return sendJson(res, 404, { error: 'No pending extension trust decision found.' });
-        }
-        const resolved = await trustDecider(body.decisionId, body.approved);
-        if (!resolved) return sendJson(res, 404, { error: 'Pending trust decision not found or expired.' });
-        controlChannel?.publish({
-          type: 'trust.unit_decision',
-          decisionId: body.decisionId.slice(0, 16),
-          approved: body.approved,
-        });
-        return sendJson(res, 200, { ok: true, decisionId: body.decisionId, approved: body.approved });
       }
 
       if (req.method === 'POST' && reqUrl.pathname === '/api/capabilities') {
@@ -1240,7 +1193,8 @@ export async function createUnifiedConsoleServer({
           session.sessionPersistence = 'tab';
           broker.pruneOtherSessions(session.sid);
         } else {
-          broker.updateAllSessionsPersistence(updated.authVersion, 'browser');
+          session.authVersion = updated.authVersion;
+          session.sessionPersistence = 'browser';
           broker.pruneOtherSessions(session.sid);
         }
         appendSanitizedConnectorLog(stateDir, 'webui_auth', { outcome: `session_policy_${targetMode}` });
@@ -1343,7 +1297,6 @@ export async function createUnifiedConsoleServer({
         }
         const digest = policyDigest(pending);
         if (reviewing) {
-          const { safeText } = await import('../../../local/approval-cli.mjs');
           const requestText = JSON.stringify(pending.request, null, 2).split('\n').map(safeText).join('\n');
           const rawMode = pending.request?.execution?.mode;
           return sendJson(res, 200, {
@@ -1660,7 +1613,7 @@ export async function createUnifiedConsoleServer({
     server,
     host,
     port: actualPort,
-    url: getConsoleOrigin(),
+    url: formatLoopbackOrigin(host, actualPort),
     hasSseClients: () => sseClients.size > 0,
     broadcastSnapshot,
     broadcastChannelEvent,

@@ -54,10 +54,6 @@ export function loadBuiltAsset(fileName) {
   return content;
 }
 
-export function clearAssetCache() {
-  assetCache.clear();
-}
-
 export function renderConsoleHtml({ csrfToken }) {
   return `<!DOCTYPE html>
 <html lang="zh-CN">

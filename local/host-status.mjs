@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { buildNativeTools } from './native-runtime.mjs';
 import { buildSandboxTools } from './sandbox.mjs';
+import { COMPUTER_SCOPES } from '../packages/shared/src/tool-protocol.mjs';
 import {
   APPROVAL_EXEMPT_TOOLS,
   getToolScopes,
@@ -47,7 +48,7 @@ export function isLoopbackHost(host) {
 
 const MAX_TRUSTED_JSON_BYTES = 2 * 1024 * 1024;
 
-function readTrustedJsonFile(filePath, requirePrivateState = true) {
+export function readTrustedJsonFile(filePath, requirePrivateState = true) {
   if (requirePrivateState) {
     assertPrivateFile(filePath);
   }
@@ -73,6 +74,29 @@ function readTrustedJsonFile(filePath, requirePrivateState = true) {
     fs.closeSync(fd);
   }
 }
+
+const CONNECTOR_EVENT_META = Object.freeze({
+  connected: { tone: 'ok', label: '已连接' },
+  disconnected: { tone: 'err', label: '已断开' },
+  approval_required: { tone: 'info', label: '等待批准' },
+  approval_granted: { tone: 'ok', label: '已批准一次' },
+  approval_rejected: { tone: 'err', label: '已拒绝移除' },
+  capability_changed: { tone: 'info', label: '策略变更' },
+  capability_blocked: { tone: 'err', label: '策略拦截' },
+  webui_auth: { tone: 'info', label: '安全认证' },
+  service_action: { tone: 'info', label: '服务操作' },
+  mcp_server_updated: { tone: 'info', label: 'MCP 保存' },
+  mcp_server_imported: { tone: 'info', label: 'MCP 导入' },
+  mcp_server_toggled: { tone: 'info', label: 'MCP 开关' },
+  mcp_server_probed: { tone: 'info', label: 'MCP 探测' },
+  mcp_server_deleted: { tone: 'info', label: 'MCP 移除' },
+  plugin_secret_saved: { tone: 'ok', label: '写入插件密钥' },
+  plugin_secret_deleted: { tone: 'warn', label: '删除插件密钥' },
+  fencing_policy_saved: { tone: 'ok', label: '更新围栏策略' },
+  fencing_dry_run: { tone: 'info', label: '围栏离线测试' },
+  fencing_cache_refreshed: { tone: 'info', label: '刷新防泄漏缓存' },
+  fencing_doctor_checked: { tone: 'info', label: '围栏自检' },
+});
 
 function isProcessAliveCrossPlatform(recordFile, expectedSource) {
   if (process.platform !== 'win32') return findOwnedProcess(recordFile, expectedSource);
@@ -423,28 +447,6 @@ function collectTelemetryAndEvents(stateDir, pendingApprovals) {
         updateRecency(st, time, 'blocked', null);
       }
 
-      const CONNECTOR_EVENT_META = {
-        connected: { tone: 'ok', label: '已连接' },
-        disconnected: { tone: 'err', label: '已断开' },
-        approval_required: { tone: 'info', label: '等待批准' },
-        approval_granted: { tone: 'ok', label: '已批准一次' },
-        approval_rejected: { tone: 'err', label: '已拒绝移除' },
-        capability_changed: { tone: 'info', label: '策略变更' },
-        capability_blocked: { tone: 'err', label: '策略拦截' },
-        webui_auth: { tone: 'info', label: '安全认证' },
-        service_action: { tone: 'info', label: '服务操作' },
-        mcp_server_updated: { tone: 'info', label: 'MCP 保存' },
-        mcp_server_imported: { tone: 'info', label: 'MCP 导入' },
-        mcp_server_toggled: { tone: 'info', label: 'MCP 开关' },
-        mcp_server_probed: { tone: 'info', label: 'MCP 探测' },
-        mcp_server_deleted: { tone: 'info', label: 'MCP 移除' },
-        plugin_secret_saved: { tone: 'ok', label: '写入插件密钥' },
-        plugin_secret_deleted: { tone: 'warn', label: '删除插件密钥' },
-        fencing_policy_saved: { tone: 'ok', label: '更新围栏策略' },
-        fencing_dry_run: { tone: 'info', label: '围栏离线测试' },
-        fencing_cache_refreshed: { tone: 'info', label: '刷新防泄漏缓存' },
-        fencing_doctor_checked: { tone: 'info', label: '围栏自检' },
-      };
       const evMeta = CONNECTOR_EVENT_META[event] || { tone: 'info', label: event };
       const tone = event === 'mcp_server_probed' && typeof raw.outcome === 'string' && raw.outcome.startsWith('ok')
         ? 'ok'
@@ -858,7 +860,7 @@ export async function collectStatusSnapshot({
               ? `第三方 MCP 服务 "${srv.name}" 当前已停用。`
               : `该第三方 MCP 工具（${tool.name}）已在本地设置中单独停用。`),
         description: tool.description || tool.name,
-        scopes: ['computer:read', 'computer:write', 'computer:execute'],
+        scopes: [...COMPUTER_SCOPES],
         requiresApproval: true,
         annotations: {
           readOnlyHint: false,

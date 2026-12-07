@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Safe zero-dependency browser primitives for LoomWard Console.
 
-export function readMeta(name) {
+function readMeta(name) {
   return document.querySelector(`meta[name="${name}"]`)?.getAttribute('content') || '';
 }
 
@@ -270,8 +270,6 @@ export function createOriginClient({ storageKey }) {
   }
 
   return {
-    getCsrf: () => csrfToken,
-    getTabToken: () => tabToken,
     setTokens,
     clearTabToken,
     api,
