@@ -17,7 +17,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SCOPE = ['local', 'scripts', 'packages', 'plugins', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-         'tools/acceptance/guest.mjs', 'tools/acceptance/interrupt-upgrade.ps1',
+         'components.manifest.json', 'tools/acceptance/guest.mjs', 'tools/acceptance/interrupt-upgrade.ps1',
          'tools/acceptance/keyboard.mjs', 'tools/acceptance/native-browser.mjs', 'tools/acceptance/docker-readiness.mjs']
 REQUIRED = {'dockerReadiness', 'dependencies', 'nativeCredentials', 'install', 'protectedLifecycle', 'readonlyMount',
             'zeroContainers', 'upgradeInterruption', 'previousReleaseLifecycle', 'upgradeRetry', 'privatePluginState'}
@@ -38,7 +38,7 @@ def bundle():
                     continue
                 if p.resolve() != p or not p.is_file() or any(i.startswith('.') for i in p.relative_to(ROOT).parts):
                     raise ValueError('Invalid path in acceptance source')
-                if p.suffix.lower() not in {'.mjs', '.js', '.json', '.css', '.ps1', '.py', '.md', '.yaml'}:
+                if p.suffix.lower() not in {'.mjs', '.js', '.json', '.css', '.ps1', '.py', '.md', '.yaml', '.sh'}:
                     raise ValueError('Review new source type before transferring it')
                 data = p.read_bytes()
                 item = tarfile.TarInfo(name)

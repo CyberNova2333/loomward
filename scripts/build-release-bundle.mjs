@@ -55,7 +55,6 @@ const ROOT_FILES = Object.freeze([
   'LICENSE',
   'LICENSE-ADDITIONAL_TERMS-zh-CN.md',
   'LICENSE-ADDITIONAL_TERMS-en.md',
-  'NOTICE',
 ]);
 
 const ROOT_RUNTIME_DEP_NAMES = Object.freeze([
