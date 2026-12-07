@@ -170,16 +170,17 @@ export function assertValidHostname(rawHostname, label = 'integration') {
   return bareHost;
 }
 
-export function normalizeOriginList(blockedOrigins = []) {
-  const set = new Set();
-  if (!Array.isArray(blockedOrigins)) return set;
-  for (const item of blockedOrigins) {
-    if (typeof item !== 'string' || !item.trim()) continue;
+export function annotateTlsError(err) {
+  const code = String(err?.code || err?.cause?.code || '');
+  if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
     try {
-      set.add(canonicalOriginKey(new URL(item.trim())));
+      err.hint = 'Upstream HTTPS endpoint requires TLS 1.3 with X25519MLKEM768 key exchange and a valid certificate.';
+      if (typeof err.message === 'string' && !err.message.includes('X25519MLKEM768')) {
+        err.message = `${err.message} (TLS 1.3 / X25519MLKEM768 required)`;
+      }
     } catch {}
   }
-  return set;
+  return err;
 }
 
 function effectiveUrlPort(parsed) {

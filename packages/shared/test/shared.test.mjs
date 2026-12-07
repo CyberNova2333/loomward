@@ -461,7 +461,7 @@ test('Round 8 MechanismSlot immutability: hooks cannot mutate frozen inputs in-p
   ]);
 });
 
-test('ContentInspect v2 validates multimodal packets, stream stages, inducement telemetry, and partial redactions', async () => {
+test('ContentInspect v2 validates multimodal packets, stream stages, and partial redactions', async () => {
   const {
     CONTENT_INSPECT_V2_PROTOCOL_VERSION,
     buildContentInspectRequest,
@@ -516,17 +516,10 @@ test('ContentInspect v2 validates multimodal packets, stream stages, inducement 
     decision: 'redact',
     categories: ['safety.image'],
     ruleId: 'MOD-IMG-1',
-    inducement: {
-      tested: true,
-      canaryInduced: false,
-      guardPrimaryScore: 0.12,
-      canaryOutputRiskScore: 0.05,
-      canaryModel: 'qwen-0.5b',
-    },
     redactions: [{ index: 1, modality: 'image', replacementText: '[REDACTED_IMAGE: MOD-IMG-1]' }],
   }, { stage: 'output' });
-  assert.equal(partialVerdict.inducement.canaryInduced, false);
   assert.equal(partialVerdict.redactions.length, 1);
+  assert.equal(partialVerdict.inducement, undefined);
 
   const originalReply = {
     jsonrpc: '2.0',

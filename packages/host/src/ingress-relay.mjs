@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import WebSocket from 'ws';
-import { OUTBOUND_TLS_OPTIONS } from '@loomward/shared';
+import {
+  HEARTBEAT_INTERVAL_MS,
+  HEARTBEAT_MAX_AGE_MS,
+  MAX_REPLY_BYTES,
+  MAX_STREAM_CHUNKS,
+  MAX_STREAM_FRAME_BYTES,
+  MAX_STREAM_TOTAL_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
+  OUTBOUND_TLS_OPTIONS,
+} from '@loomward/shared';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { proxyCandidates } from '../../../local/connector.mjs';
-
-const MAX_REPLY_BYTES = 2 * 1024 * 1024;
-const MAX_WS_PAYLOAD_BYTES = 1_200_000;
-const MAX_STREAM_CHUNKS = 512;
-const MAX_STREAM_FRAME_BYTES = 1_048_576;
-const MAX_STREAM_TOTAL_BYTES = 8 * 1024 * 1024;
-const HEARTBEAT_INTERVAL_MS = 20_000;
-const HEARTBEAT_MAX_AGE_MS = 65_000;
 
 export function createCloudflareRelayIngress({
   origin,

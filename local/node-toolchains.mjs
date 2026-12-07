@@ -11,7 +11,6 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import {
   assertPrivateState,
   assertPrivateFile,
-  assertTrustedBinary,
   assertPinnedNode,
   assertWriteProtectedPath,
   sha256FileSync,

@@ -18,8 +18,6 @@ export {
   PROTOCOL_VERSIONS,
   APPROVAL_EXEMPT_TOOLS,
   BUILTIN_TOOL_SCOPES,
-  assertValidBridgeOrigin,
-  buildBridgeWebSocketUrl,
 } from './protocol.mjs';
 
 import * as protocol from './protocol.mjs';
@@ -29,7 +27,6 @@ export const name = 'cloud-relay';
 export function apply(ctx) {
   ctx.provide('relay:cloud-worker', Object.freeze({
     status: 'ready',
-    legacyEntry: 'cloud/index.mjs',
     protocol: Object.freeze({
       maxRpcBytes: protocol.MAX_RPC_BYTES,
       maxReplyBytes: protocol.MAX_REPLY_BYTES,
@@ -46,7 +43,5 @@ export function apply(ctx) {
       oauthScopes: protocol.OAUTH_SCOPES,
       protocolVersions: protocol.PROTOCOL_VERSIONS,
     }),
-    assertValidBridgeOrigin: protocol.assertValidBridgeOrigin,
-    buildBridgeWebSocketUrl: protocol.buildBridgeWebSocketUrl,
   }));
 }

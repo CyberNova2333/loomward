@@ -10,7 +10,7 @@ async function fixture(t, { scope = 'computer:read computer:write computer:execu
   const password = randomBytes(24).toString('base64url');
   const salt = randomBytes(16);
   const hash = `pbkdf2-sha256$100000$${salt.toString('base64url')}$${pbkdf2Sync(password,salt,100000,32,'sha256').toString('base64url')}`;
-  const settings = { name:'audit', modules:[{type:'ESModule',path:'index.mjs',contents:outputFiles[0].text}], compatibilityDate:'2026-10-28',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],kvNamespaces:['OAUTH_KV'],durableObjects:{RELAY:{className:'BridgeRelay',useSQLite:true},AUTH:{className:'AuthCoordinator',useSQLite:true},RATE_LIMITER:{className:'RateLimiter',useSQLite:true}},bindings:{PUBLIC_ORIGIN:origin,BRIDGE_TOKEN:randomBytes(32).toString('base64url'),OWNER_PASSWORD_HASH:hash}};
+  const settings = { name:'audit', modules:[{type:'ESModule',path:'index.mjs',contents:outputFiles[0].text}], compatibilityDate:'2026-10-28',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],durableObjects:{RELAY:{className:'BridgeRelay',useSQLite:true},AUTH:{className:'AuthCoordinator',useSQLite:true},RATE_LIMITER:{className:'RateLimiter',useSQLite:true}},bindings:{PUBLIC_ORIGIN:origin,BRIDGE_TOKEN:randomBytes(32).toString('base64url'),OWNER_PASSWORD_HASH:hash}};
   const instance = new Miniflare(convertV4MiniflareOptions(settings));
   t.after(()=>instance.dispose());
   const req=(path,init)=>instance.dispatchFetch(origin+path,{...init,redirect:'manual'});

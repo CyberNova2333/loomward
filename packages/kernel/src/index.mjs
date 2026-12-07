@@ -27,7 +27,6 @@ export {
   evaluateGuard,
 } from './rules.mjs';
 export {
-  DEFAULT_ROOT_PLUGIN_SPECS,
   loadComponentsManifest,
   resolveRootPluginSpecs,
   buildWorkspaceRpm,

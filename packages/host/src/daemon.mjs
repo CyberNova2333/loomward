@@ -171,7 +171,6 @@ export async function startLoomWardDaemon({
   adaptersConfig = null,
   mandatoryInspectors = null,
   consoleConfig = null,
-  inProcessExtensionsForTest = false,
   timeoutMs,
 } = {}) {
   validateTriStateFlag(enableAntileak, 'enableAntileak');
@@ -205,8 +204,7 @@ export async function startLoomWardDaemon({
   }
   const wantsExecutionBackend = Boolean(
     sandboxConfig?.sandbox?.enabled === true
-    || sandboxConfig?.executionMode === 'native'
-    || sandboxRuntime,
+    || sandboxConfig?.executionMode === 'native',
   );
   if (wantsExecutionBackend && !activeRootIds.has('sandbox') && !sandboxRuntime) {
     throw new Error("Execution backend configuration requires the 'sandbox' component in the active RPM/profile.");
@@ -279,7 +277,6 @@ export async function startLoomWardDaemon({
       components: [...componentStates.values()].map(item => ({ ...item })),
       unavailableMandatoryInspectors: [...unavailableMandatoryInspectors],
       extensionTools,
-      pendingTrustDecisions: [],
     };
   }
 
@@ -350,18 +347,16 @@ export async function startLoomWardDaemon({
   let localIngress;
   let relayIngress;
 
-  const fallbackExtSpecs = new Map([
-    ['mcp-hub', { id: 'mcp-hub', contractPath: 'plugins/mcp-hub/src/contract.mjs', entryPath: 'plugins/mcp-hub/src/index.mjs' }],
-    ['antileak', { id: 'antileak', contractPath: 'plugins/antileak/src/contract.mjs', entryPath: 'plugins/antileak/src/index.mjs' }],
-    ['decisions', { id: 'decisions', contractPath: 'plugins/decisions/src/contract.mjs', entryPath: 'plugins/decisions/src/index.mjs' }],
-    ['external-adapters', { id: 'external-adapters', contractPath: 'plugins/adapters/src/contract.mjs', entryPath: 'plugins/adapters/src/index.mjs' }],
-  ]);
-  const extSpecMap = manifest
-    ? new Map(getExtensionSpecsForComponents(manifest).map(s => [s.id, s]))
-    : fallbackExtSpecs;
+  if (!manifest) {
+    throw new Error('Daemon startup requires components.manifest.json.');
+  }
+  const extSpecMap = new Map(getExtensionSpecsForComponents(manifest).map(s => [s.id, s]));
 
   async function mountDiscoveredExtension(id, { shouldMount, mandatory, buildConfig }) {
-    const spec = extSpecMap.get(id) ?? fallbackExtSpecs.get(id);
+    const spec = extSpecMap.get(id);
+    if (!spec) {
+      throw new Error(`Extension "${id}" is missing from components.manifest.json.`);
+    }
     if (!shouldMount) {
       if (mandatory) {
         unavailableMandatoryInspectors.add(id);
@@ -388,7 +383,7 @@ export async function startLoomWardDaemon({
         throw new Error(`Extension "${id}" artifacts missing under ${resolvedRoot}.`);
       }
       const cfg = await buildConfig();
-      const useInProcess = Boolean(inProcessExtensionsForTest) || hasInMemoryTestStub(id, cfg);
+      const useInProcess = hasInMemoryTestStub(id, cfg);
       const { contract } = await import(pathToFileURL(contractPath).href);
       const mounted = await control.mountExtensionUnit({
         contract,
@@ -537,7 +532,7 @@ export async function startLoomWardDaemon({
       },
     });
 
-    const adaptersMandatory = effectiveMandatoryInspectors.has('external-adapters') || effectiveMandatoryInspectors.has('adapters');
+    const adaptersMandatory = effectiveMandatoryInspectors.has('external-adapters');
     const adaptersProfileAllowed = !profileClosure || profileClosure.componentIds.includes('external-adapters') || adaptersMandatory;
     const adaptersFile = await readOptionalExtensionConfig(stateDir, 'adapters/config.json');
     const hasAdaptersExplicit = Boolean(
@@ -578,8 +573,7 @@ export async function startLoomWardDaemon({
     getComponentHealth: () => [...componentStates.values()].map(item => ({ ...item })),
     unmountComponent: async unitId => {
       const removed = await control.unmountExtensionUnit(unitId);
-      const isMandatory = effectiveMandatoryInspectors.has(unitId)
-        || (unitId === 'external-adapters' && effectiveMandatoryInspectors.has('adapters'));
+      const isMandatory = effectiveMandatoryInspectors.has(unitId);
       if (removed) {
         const prev = componentStates.get(unitId);
         if (isMandatory) {

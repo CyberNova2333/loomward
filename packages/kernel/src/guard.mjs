@@ -24,7 +24,6 @@ const SHADOW = Symbol.for('cordis.shadow');
 const ISOLATE = Symbol.for('cordis.isolate');
 const TRACKER = Symbol.for('cordis.tracker');
 const GUARD_WRAPPED = Symbol('loomward.guard.wrapped');
-const MAX_RUNTIME_WRITTEN = 256;
 
 const BLOCKED_CONTEXT_PROPS = new Set([
   'root',
@@ -121,20 +120,12 @@ export function createGuardedUnitState({
     manifest: contract,
     grant,
     subject,
-    runtimeWritten: [],
     approvedActions: new Set(),
     inflightEscalations: new Map(),
     active: true,
     onAudit,
     ...(typeof escalateRuntime === 'function' ? { escalateRuntime } : {}),
   };
-}
-
-function recordRuntimeWrite(state, entry) {
-  state.runtimeWritten.push(entry);
-  if (state.runtimeWritten.length > MAX_RUNTIME_WRITTEN) {
-    state.runtimeWritten.splice(0, state.runtimeWritten.length - MAX_RUNTIME_WRITTEN);
-  }
 }
 
 function resolveMethodRule(methodRules, method) {
@@ -211,10 +202,6 @@ export class KernelGuard {
       state.active = false;
       this.#byUnit.delete(unitId);
     }
-  }
-
-  getUnit(unitId) {
-    return this.#byUnit.get(unitId);
   }
 
   #assertUnitActive(state, actionLabel = 'operation') {
@@ -328,7 +315,7 @@ export class KernelGuard {
   }
 
   /** Build a guarded internal Cordis Context for attaching the extension's Fiber. */
-  createUnitContext(ctx, base, state) {
+  createUnitContext(ctx, state) {
     const unitCtx = ctx.extend({});
     this.bindContext(unitCtx, state);
     return unitCtx;
@@ -396,7 +383,6 @@ export class KernelGuard {
         `Unit ${state.unitId} did not declare intercept write edge: ${name}.`,
       );
       const action = formatActionNode({ kind: 'service.intercept', target: name });
-      recordRuntimeWrite(state, { kind: 'intercept', target: name, action });
       const audited = state.grant.trustedActionNodes.includes(action);
       if (audited) state.onAudit(AUDIT_CODES.AUDIT_TRUSTED_WRITE_ON, name, action);
       const childOrDispose = rawCtx.intercept(name, config);
@@ -457,7 +443,6 @@ export class KernelGuard {
         `Unit ${state.unitId} did not declare isolate-provide write edge: ${name}.`,
       );
       const action = formatActionNode({ kind: 'service.isolate-provide', target: name });
-      recordRuntimeWrite(state, { kind: 'isolate-provide', target: name, action });
       const audited = state.grant.trustedActionNodes.includes(action);
       if (audited) state.onAudit(AUDIT_CODES.AUDIT_TRUSTED_WRITE_ON, name, action);
       const dispose = rawCtx.provide(name, value);
@@ -541,7 +526,6 @@ export class KernelGuard {
         `Unit ${state.unitId} did not declare register write edge: ${request.slot}#${request.name}.`,
       );
       const node = formatActionNode(actionReq);
-      recordRuntimeWrite(state, { kind: 'impl', target: request.slot, action: node });
       if (state.grant.trustedActionNodes.includes(node)) {
         state.onAudit(AUDIT_CODES.AUDIT_TRUSTED_WRITE_ON, request.slot, node);
       }
@@ -558,7 +542,6 @@ export class KernelGuard {
         `Unit ${state.unitId} did not declare hook write edge: ${request.slot}@${request.phase}.`,
       );
       const node = formatActionNode(actionReq);
-      recordRuntimeWrite(state, { kind: 'mechanism', target: request.slot, action: node });
       if (state.grant.trustedActionNodes.includes(node)) {
         state.onAudit(AUDIT_CODES.AUDIT_TRUSTED_WRITE_ON, request.slot, node);
       }

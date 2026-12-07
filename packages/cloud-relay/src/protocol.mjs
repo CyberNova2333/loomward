@@ -19,22 +19,3 @@ export {
   APPROVAL_EXEMPT_TOOLS,
   BUILTIN_TOOL_SCOPES,
 } from '@loomward/shared';
-
-export function assertValidBridgeOrigin(origin) {
-  const url = new URL(origin);
-  const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-  if (!['https:', 'http:'].includes(url.protocol) || (url.protocol === 'http:' && !isLoopback)) {
-    throw new Error('The bridge requires HTTPS, except on loopback for tests.');
-  }
-  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('Expected a canonical origin without a path or credentials.');
-  }
-  return url;
-}
-
-export function buildBridgeWebSocketUrl(origin) {
-  const base = assertValidBridgeOrigin(origin);
-  const wsUrl = new URL('/bridge', base);
-  wsUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-  return wsUrl;
-}

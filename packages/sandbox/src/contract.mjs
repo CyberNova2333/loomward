@@ -9,6 +9,6 @@ export const contract = validateContractDecl({
   version: '3.0.0-alpha.0',
   executionBoundary: 'in-process-root',
   provides: ['sandbox:docker'],
-  consumes: ['tool:provider@1', 'tool:invoke@1'],
+  consumes: ['tool:provider@1'],
   archiveSource: 'archive/agentdock-worker-remote',
 });

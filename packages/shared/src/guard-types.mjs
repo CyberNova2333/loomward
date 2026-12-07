@@ -9,7 +9,6 @@ export const ROOT_ONLY_SERVICES = Object.freeze([
   'host:dispatch',
   'host:platform',
   'host:vault',
-  'host:approval-ledger',
   'host:plugin-secrets-admin',
   'console:loopback',
 ]);

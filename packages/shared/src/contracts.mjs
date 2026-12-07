@@ -188,3 +188,20 @@ export function validateContractDecl(decl) {
     ...(typeof archiveSource === 'string' ? { archiveSource } : {}),
   });
 }
+
+export function extractInjectNames(inject) {
+  if (!inject) return [];
+  if (Array.isArray(inject)) return inject.filter(x => typeof x === 'string');
+  if (typeof inject === 'object') {
+    const out = [];
+    for (const [k, v] of Object.entries(inject)) {
+      if (k === 'required' || k === 'optional') {
+        if (Array.isArray(v)) out.push(...v.filter(x => typeof x === 'string'));
+      } else {
+        out.push(k);
+      }
+    }
+    return out;
+  }
+  return [];
+}

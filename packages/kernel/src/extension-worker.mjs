@@ -9,6 +9,7 @@ import {
   ROOT_ONLY_SERVICES,
   SlotError,
   VAULT_SLOT,
+  extractInjectNames,
   validateConsolePanelDecl,
   validateContractDecl,
 } from '@loomward/shared';
@@ -98,23 +99,6 @@ function createSecretsRpcFacade() {
     getSecret: key => callParent('secrets.getSecret', { key }),
     buildChildEnvBindings: mapping => callParent('secrets.buildChildEnvBindings', { mapping }),
   });
-}
-
-function extractInjectNames(inject) {
-  if (!inject) return [];
-  if (Array.isArray(inject)) return inject.filter(x => typeof x === 'string');
-  if (typeof inject === 'object') {
-    const out = [];
-    for (const [k, v] of Object.entries(inject)) {
-      if (k === 'required' || k === 'optional') {
-        if (Array.isArray(v)) out.push(...v.filter(x => typeof x === 'string'));
-      } else {
-        out.push(k);
-      }
-    }
-    return out;
-  }
-  return [];
 }
 
 function snapshotProviderMetadata(impl) {
@@ -402,11 +386,6 @@ async function handleRequest(id, method, params) {
         const scopes = typeof impl.getToolScopes === 'function' ? await impl.getToolScopes() : null;
         return scopes instanceof Map ? (scopes.get(params.toolName) ?? null) : null;
       }
-      case 'provider.getToolScopes': {
-        const impl = providers.get(params?.name);
-        const scopes = impl && typeof impl.getToolScopes === 'function' ? await impl.getToolScopes() : null;
-        return scopes instanceof Map ? [...scopes.entries()] : [];
-      }
       case 'provider.checkToolEnabled': {
         const impl = providers.get(params?.name);
         if (!impl || typeof impl.checkToolEnabled !== 'function') {
@@ -455,13 +434,6 @@ async function handleRequest(id, method, params) {
           },
         };
         return await impl.callToolStream(params.toolName, params.args ?? {}, opts);
-      }
-      case 'provider.health': {
-        const impl = providers.get(params?.name);
-        if (!impl) return { status: 'closed', executionBoundary: 'out-of-process' };
-        return typeof impl.health === 'function'
-          ? await impl.health()
-          : { status: 'ready', executionBoundary: 'out-of-process' };
       }
       case 'hook.run': {
         const entry = hooks.get(params?.hookId);

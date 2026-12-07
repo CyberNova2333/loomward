@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 const MAX_OUTPUT = 131072;
 const MAX_FILE_WORKER_STDOUT = 4 * 1024 * 1024;
 const UUID = /^[a-f0-9-]{36}$/;
-const protocols = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const protocols = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 class SandboxUserError extends Error {}
 const denySandbox = message => { throw new SandboxUserError(message); };
 const bounded = (value, fallback, min, max) => {
@@ -64,8 +64,6 @@ export function buildSandboxTools(allowOutbound = true) {
     : { type: 'string', enum: ['none'], description: 'Network access is disabled in this runtime.' };
   return tools;
 }
-
-export const SANDBOX_TOOLS = buildSandboxTools(true);
 
 export async function createSandboxRuntime(config) {
   if (!config?.sandbox || config.sandbox.enabled !== true || config.roots?.length !== 1) throw new Error('Exactly one explicit Docker workspace is required.');

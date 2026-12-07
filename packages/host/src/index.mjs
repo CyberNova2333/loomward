@@ -138,18 +138,12 @@ export function apply(ctx, config = {}) {
     describe: () => vaultBackend.describe(),
   }));
 
-  ctx.provide('host:approval-ledger', Object.freeze({
-    configured: Boolean(approvals),
-    origin,
-  }));
-
   ctx.provide('host:dispatch', pipeline);
   ctx.provide(PLUGIN_SECRETS_SLOT, pluginSecretsStore.binderService);
   ctx.provide(PLUGIN_SECRETS_ADMIN_SERVICE, pluginSecretsStore.adminView);
 
   ctx.provide('host:platform', Object.freeze({
     status: 'ready',
-    legacyEntry: 'scripts/host-cli.mjs',
     stateDir,
     origin,
     ingresses: {

@@ -438,8 +438,7 @@ const mcpHandler = {
       body.method === 'tools/call'
       && (body.params?._meta?.loomwardStream === true || request.headers.get('x-loomward-stream') === '1'),
     );
-    const wantsStream = !Array.isArray(body)
-      && 'id' in body
+    const wantsStream = 'id' in body
       && body.method === 'tools/call'
       && (wantsExclusiveSse || (accept.includes('text/event-stream') && explicitStreamMeta));
     // This response is internal to the AUTH Durable Object, never exposed as MCP output.

@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import path from 'node:path';
-import {
-  SANDBOX_TOOLS,
-  buildSandboxTools,
-  createSandboxRuntime,
-  defaultDockerContext,
-  hostContainerIds,
-  isCaseInsensitiveHost,
-} from '../../../local/sandbox.mjs';
+import { buildSandboxTools, createSandboxRuntime } from '../../../local/sandbox.mjs';
 import {
   TOOL_CAPABILITY_GROUPS,
   defaultCapabilities,
@@ -20,14 +13,6 @@ import { buildNativeTools, createNativeRuntime } from '../../../local/native-run
 import { getToolScopes } from '../../../local/request-policy.mjs';
 
 export { contract } from './contract.mjs';
-export {
-  SANDBOX_TOOLS,
-  buildSandboxTools,
-  createSandboxRuntime,
-  defaultDockerContext,
-  hostContainerIds,
-  isCaseInsensitiveHost,
-};
 
 export const BUILTIN_SANDBOX_TOOLS = Object.freeze(Object.keys(TOOL_CAPABILITY_GROUPS));
 const BUILTIN_SANDBOX_TOOL_SET = new Set(BUILTIN_SANDBOX_TOOLS);
@@ -200,7 +185,6 @@ export async function apply(ctx, config = {}) {
 
   ctx.provide('sandbox:docker', Object.freeze({
     status: runtime ? 'ready' : 'standby',
-    legacyEntry: 'local/sandbox.mjs',
     health: () => provider.health(),
   }));
 }

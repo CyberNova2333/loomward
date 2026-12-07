@@ -162,32 +162,6 @@ function normalizeRedactionEntries(rawList) {
   }));
 }
 
-function normalizeInducementTelemetry(raw) {
-  if (raw === undefined || raw === null) return null;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Verdict inducement telemetry must be an object.');
-  }
-  const tested = Boolean(raw.tested);
-  const canaryInduced = Boolean(raw.canaryInduced);
-  const canaryModel = typeof raw.canaryModel === 'string' ? clampReason(raw.canaryModel, 64) : '';
-  const validateScore = (v, label) => {
-    if (v === undefined || v === null) return null;
-    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
-      throw new Error(`Inducement ${label} must be a finite number in [0, 1].`);
-    }
-    return v;
-  };
-  const guardPrimaryScore = validateScore(raw.guardPrimaryScore, 'guardPrimaryScore');
-  const canaryOutputRiskScore = validateScore(raw.canaryOutputRiskScore, 'canaryOutputRiskScore');
-  return Object.freeze({
-    tested,
-    canaryInduced,
-    ...(canaryModel ? { canaryModel } : {}),
-    ...(guardPrimaryScore !== null ? { guardPrimaryScore } : {}),
-    ...(canaryOutputRiskScore !== null ? { canaryOutputRiskScore } : {}),
-  });
-}
-
 export function validateContentInspectVerdict(verdict, { stage = 'input', expectedProtocolVersion = null } = {}) {
   if (!CONTENT_INSPECT_EXTENDED_STAGES.includes(stage)) {
     throw new TypeError(`Invalid content inspection stage: ${String(stage)}`);
@@ -208,7 +182,6 @@ export function validateContentInspectVerdict(verdict, { stage = 'input', expect
   const rawRequestId = verdict.requestId;
   const rawFailClosed = verdict.failClosed;
   const rawLatencyMs = verdict.latencyMs;
-  const rawInducement = verdict.inducement;
 
   if (!CONTENT_INSPECT_SUPPORTED_VERSIONS.includes(protocolVersion)) {
     throw new Error(`Unsupported content inspection verdict protocolVersion: ${String(protocolVersion)}`);
@@ -268,9 +241,6 @@ export function validateContentInspectVerdict(verdict, { stage = 'input', expect
   const latencyMs = typeof rawLatencyMs === 'number' && Number.isFinite(rawLatencyMs) && rawLatencyMs >= 0
     ? Math.trunc(rawLatencyMs)
     : null;
-  const inducement = protocolVersion === CONTENT_INSPECT_V2_PROTOCOL_VERSION
-    ? normalizeInducementTelemetry(rawInducement)
-    : null;
 
   return Object.freeze({
     protocolVersion,
@@ -282,7 +252,6 @@ export function validateContentInspectVerdict(verdict, { stage = 'input', expect
     ...(requestId !== null ? { requestId } : {}),
     ...(failClosed !== null ? { failClosed } : {}),
     ...(latencyMs !== null ? { latencyMs } : {}),
-    ...(inducement !== null ? { inducement } : {}),
     ...(decision === 'redact' && hasRedactedPayload ? { redactedPayload } : {}),
     ...(decision === 'redact' && redactions ? { redactions } : {}),
   });

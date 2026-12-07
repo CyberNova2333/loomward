@@ -12,6 +12,7 @@ import {
   SlotError,
   VAULT_SLOT,
   computeManifestHash,
+  extractInjectNames,
   isRpmShape,
   sanitizeAuditMetadata,
   sha256Tagged,
@@ -66,23 +67,6 @@ function sameStringSet(a, b) {
   const sa = [...a].sort();
   const sb = [...b].sort();
   return sa.every((val, i) => val === sb[i]);
-}
-
-function extractInjectNames(inject) {
-  if (!inject) return [];
-  if (Array.isArray(inject)) return inject.filter(x => typeof x === 'string');
-  if (typeof inject === 'object') {
-    const out = [];
-    for (const [k, v] of Object.entries(inject)) {
-      if (k === 'required' || k === 'optional') {
-        if (Array.isArray(v)) out.push(...v.filter(x => typeof x === 'string'));
-      } else {
-        out.push(k);
-      }
-    }
-    return out;
-  }
-  return [];
 }
 
 export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = null, timeoutMs = BOOT_DEADLINE_MS } = {}) {
@@ -296,7 +280,7 @@ export async function createLoomWardKernel({ rpm, roots = [], expectedTarget = n
         escalateRuntime,
       });
       guard.registerUnit(state);
-      const unitCtx = guard.createUnitContext(rootCtx, rootCtx, state);
+      const unitCtx = guard.createUnitContext(rootCtx, state);
       try {
         if (useOutOfProcess) {
           fiber = unitCtx.plugin({

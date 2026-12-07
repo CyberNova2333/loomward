@@ -13,7 +13,7 @@ import {
 import { beneath } from './file-safety.mjs';
 import { assertPrivateFile, assertPrivateState } from './host-safety.mjs';
 import { digest, EXTERNAL_TOOL_NAME } from './request-policy.mjs';
-import { RESERVED_FIRST_PARTY_SERVERS } from '../packages/shared/src/index.mjs';
+import { RESERVED_FIRST_PARTY_SERVERS, classifyIpLiteral, parseIpv6Hextets } from '../packages/shared/src/index.mjs';
 
 export { RESERVED_FIRST_PARTY_SERVERS };
 
@@ -72,7 +72,7 @@ export const FORBIDDEN_ENV_KEYS = new Set([
   'AGENTDOCK_OWNER_PASSWORD',
 ]);
 
-const FORBIDDEN_HEADERS = new Set([
+export const FORBIDDEN_HEADERS = new Set([
   'host',
   'content-length',
   'transfer-encoding',
@@ -209,10 +209,6 @@ export function parseExternalToolName(fullName) {
   return { serverId: match[1], toolName: match[2] };
 }
 
-export function isValidExternalToolName(fullName) {
-  return parseExternalToolName(fullName) !== null;
-}
-
 export function slugifyServerId(raw) {
   const normalized = String(raw || '')
     .trim()
@@ -240,91 +236,20 @@ function stripTrailingDots(hostname) {
   return String(hostname || '').toLowerCase().replace(/\.+$/, '');
 }
 
-function isIpv4Blocked(ip, { allowLoopback127 = false } = {}) {
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b, c, d] = parts;
-  if (a === 0) return true; // 0.0.0.0/8 unspecified
-  if (a === 10) return true; // 10.0.0.0/8 private
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT / cloud metadata (e.g. 100.100.100.200)
-  if (a === 127) {
-    return !(allowLoopback127 && b === 0 && c === 0 && d === 1);
-  }
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
-  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF protocol assignments
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmarking
-  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved/broadcast
-  return false;
-}
-
-function parseIpv6Hextets(rawIp) {
-  let addr = rawIp;
-  // Convert trailing embedded IPv4 dotted-quad into two 16-bit hextets.
-  const lastColon = addr.lastIndexOf(':');
-  if (lastColon !== -1 && addr.slice(lastColon + 1).includes('.')) {
-    const v4 = addr.slice(lastColon + 1);
-    if (net.isIP(v4) !== 4) return null;
-    const octets = v4.split('.').map(Number);
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
-  }
-  const halves = addr.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  if (halves.length === 1 && left.length !== 8) return null;
-  const missing = 8 - (left.length + right.length);
-  if (missing < 0 || (halves.length === 2 && missing === 0)) return null;
-  const full = [...left, ...Array(missing).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  const out = new Uint16Array(8);
-  for (let i = 0; i < 8; i++) {
-    if (!/^[0-9a-f]{1,4}$/i.test(full[i])) return null;
-    out[i] = parseInt(full[i], 16);
-  }
-  return out;
-}
-
-function hextetsToIpv4(hi, lo) {
-  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-}
-
 export function isBlockedIpAddress(rawIp, { allowLoopback127 = false } = {}) {
   const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
   const ver = net.isIP(ip);
-  if (ver === 4) return isIpv4Blocked(ip, { allowLoopback127 });
-  if (ver === 6) {
-    const h = parseIpv6Hextets(ip);
-    if (!h) return true;
-    const isZero = (start, end) => {
-      for (let i = start; i < end; i++) if (h[i] !== 0) return false;
-      return true;
-    };
-    if (isZero(0, 8)) return true; // ::/128 unspecified
-    if (isZero(0, 7) && h[7] === 1) return !allowLoopback127; // ::1/128 loopback
-    if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 deprecated site-local
-    if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
-    if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
-    if (h[0] === 0x0100 && isZero(1, 4)) return true; // 100::/64 discard-only
-    if (h[0] === 0x2001 && h[1] === 0x0000) return true; // 2001::/32 Teredo (RFC 4380)
-    if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0x0000) return true; // 2001:2::/48 benchmarking (RFC 5180)
-    if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // 2001:db8::/32 documentation (RFC 3849)
-    // IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96), IPv4-compatible (::/96)
-    if (isZero(0, 5) && h[5] === 0xffff) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
-    if (isZero(0, 4) && h[4] === 0xffff && h[5] === 0) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
-    if (isZero(0, 6)) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
-    // NAT64 well-known prefix (64:ff9b::/96) & local-use NAT64 (64:ff9b:1::/48)
-    if (h[0] === 0x0064 && h[1] === 0xff9b && isZero(2, 6)) return isIpv4Blocked(hextetsToIpv4(h[6], h[7]), { allowLoopback127: false });
-    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true;
-    // 6to4 (2002::/16) embeds IPv4 in hextets 1 and 2
-    if (h[0] === 0x2002) return isIpv4Blocked(hextetsToIpv4(h[1], h[2]), { allowLoopback127: false });
-    return false;
+  if (!ver) return false;
+  if (allowLoopback127) {
+    if (ver === 4 && ip === '127.0.0.1') return false;
+    if (ver === 6) {
+      const h = parseIpv6Hextets(ip);
+      if (h && h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0 && h[6] === 0 && h[7] === 1) {
+        return false;
+      }
+    }
   }
-  return false;
+  return classifyIpLiteral(ip) !== 'public';
 }
 
 export function assertSafeMcpHttpUrl(rawUrl, { blockedOrigins = [] } = {}) {

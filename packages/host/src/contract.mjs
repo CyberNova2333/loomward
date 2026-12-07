@@ -11,7 +11,6 @@ export const contract = validateContractDecl({
   provides: [
     'host:platform',
     'host:vault',
-    'host:approval-ledger',
     'host:dispatch',
     PLUGIN_SECRETS_ADMIN_SERVICE,
     PLUGIN_SECRETS_SLOT,

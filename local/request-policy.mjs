@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 export { canonical, digest } from './canonical.mjs';
-import { BUILTIN_TOOL_SCOPES } from '../packages/shared/src/tool-protocol.mjs';
+import {
+  BUILTIN_TOOL_SCOPES,
+  OAUTH_SCOPES,
+  REQUEST_MAX_TTL_MS,
+  APPROVAL_EXEMPT_TOOLS as SHARED_APPROVAL_EXEMPT_TOOLS,
+} from '../packages/shared/src/tool-protocol.mjs';
 
 const toolScopes = new Map(Object.entries(BUILTIN_TOOL_SCOPES));
 export const getToolScopes = name => [...(toolScopes.get(name) || [])];
-export const EXTERNAL_SERVER_ID_PATTERN = '^[a-z0-9](?:(?:_(?!_)|[a-z0-9-]){0,30}[a-z0-9-])?$';
 export const EXTERNAL_TOOL_NAME = /^mcp__([a-z0-9](?:(?:_(?!_)|[a-z0-9-]){0,30}[a-z0-9-])?)__([A-Za-z0-9_.-]{1,64})$/;
 export const isValidExternalToolName = name => typeof name === 'string' && EXTERNAL_TOOL_NAME.test(name);
 const basicMethods = new Set(['initialize', 'ping', 'tools/list', 'notifications/initialized', 'notifications/cancelled']);
-const allowedScopes = new Set(['computer:read', 'computer:write', 'computer:execute', 'offline_access']);
-export const APPROVAL_EXEMPT_TOOLS = new Set(['computer_context', 'command_status', 'stop_command']);
+const allowedScopes = new Set(OAUTH_SCOPES);
+export const APPROVAL_EXEMPT_TOOLS = new Set(SHARED_APPROVAL_EXEMPT_TOOLS);
 export const requiresApproval = body => body?.method === 'tools/call' && !APPROVAL_EXEMPT_TOOLS.has(body.params?.name);
 
 function boundedJson(value) {
@@ -25,7 +29,7 @@ function boundedJson(value) {
 
 export function validateRequestEnvelope(message, now = Date.now(), { externalToolScopes } = {}) {
   if (!message || message.type !== 'request' || typeof message.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(message.id)) throw new Error('Invalid request envelope.');
-  if (!Number.isSafeInteger(message.issuedAt) || !Number.isSafeInteger(message.deadline) || message.issuedAt > now + 5000 || message.deadline <= now || message.deadline - message.issuedAt > 110000 || message.deadline <= message.issuedAt || now - message.issuedAt > 110000) throw new Error('Expired or invalid request deadline.');
+  if (!Number.isSafeInteger(message.issuedAt) || !Number.isSafeInteger(message.deadline) || message.issuedAt > now + 5000 || message.deadline <= now || message.deadline - message.issuedAt > REQUEST_MAX_TTL_MS || message.deadline <= message.issuedAt || now - message.issuedAt > REQUEST_MAX_TTL_MS) throw new Error('Expired or invalid request deadline.');
   const auth = message.authorization;
   if (!auth || auth.userId !== 'owner' || typeof auth.clientId !== 'string' || !auth.clientId || auth.clientId.length > 2048 || !Array.isArray(auth.scope) || auth.scope.length > 4 || auth.scope.some(scope => !allowedScopes.has(scope))) throw new Error('Missing or invalid client authorization.');
   const body = message.body;

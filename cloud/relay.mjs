@@ -2,11 +2,16 @@
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import { DurableObject } from 'cloudflare:workers';
 import {
+  FIRST_HEARTBEAT_GRACE_MS,
+  REQUEST_MAX_TTL_MS,
+} from '../packages/shared/src/tool-protocol.mjs';
+import {
   MAX_REPLY_BYTES,
   MAX_RPC_BYTES,
   MAX_STREAM_CHUNKS,
   MAX_STREAM_FRAME_BYTES,
   MAX_STREAM_TOTAL_BYTES,
+  OAUTH_SCOPES,
   json,
   readLimited,
   validateRpc,
@@ -100,7 +105,7 @@ export class BridgeRelay extends DurableObject {
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1], ['machine']);
       pair[1].serializeAttachment({ acceptedAt: Date.now(), credentialVersion: this.credentialVersion });
-      await this.ctx.storage.setAlarm(Date.now() + 10000);
+      await this.ctx.storage.setAlarm(Date.now() + FIRST_HEARTBEAT_GRACE_MS);
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (path !== '/rpc' || request.method !== 'POST') return json({ error: 'Not found.' }, 404);
@@ -112,7 +117,7 @@ export class BridgeRelay extends DurableObject {
       body = validateRpc(envelope.body);
       wantsStream = envelope.wantsStream === true && body.method === 'tools/call' && 'id' in body;
       authorization = envelope.authorization;
-      if (authorization?.userId !== 'owner' || typeof authorization.clientId !== 'string' || !authorization.clientId || authorization.clientId.length > 2048 || !Array.isArray(authorization.scope) || authorization.scope.length > 4 || authorization.scope.some(scope => !['computer:read', 'computer:write', 'computer:execute', 'offline_access'].includes(scope))) throw new Error('Invalid authorization envelope.');
+      if (authorization?.userId !== 'owner' || typeof authorization.clientId !== 'string' || !authorization.clientId || authorization.clientId.length > 2048 || !Array.isArray(authorization.scope) || authorization.scope.length > 4 || authorization.scope.some(scope => !OAUTH_SCOPES.includes(scope))) throw new Error('Invalid authorization envelope.');
     }
     catch (error) { return json({ error: error.message || 'Invalid request.' }, error.status || 400); }
     if (body.method === 'notifications/cancelled') {
@@ -176,7 +181,7 @@ export class BridgeRelay extends DurableObject {
           null,
           { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Computer stream request timed out. Inspect its partial output before retrying.' } },
         ),
-        110000,
+        REQUEST_MAX_TTL_MS,
       );
       const readable = new ReadableStream({
         start: controller => {
@@ -222,7 +227,7 @@ export class BridgeRelay extends DurableObject {
         return json({ error: 'Client disconnected; operation was not replayed.' }, 499);
       }
       try {
-        socket.send(JSON.stringify({ type: 'request', id, body, authorization, issuedAt, deadline: issuedAt + 110000, stream: true }));
+        socket.send(JSON.stringify({ type: 'request', id, body, authorization, issuedAt, deadline: issuedAt + REQUEST_MAX_TTL_MS, stream: true }));
       } catch {
         this.finish(id, { jsonrpc: '2.0', id: body.id ?? null, error: { code: -32001, message: 'Computer disconnected; operation was not replayed.' } });
         return json({ error: 'Computer disconnected; operation was not replayed.' }, 502);
@@ -237,12 +242,12 @@ export class BridgeRelay extends DurableObject {
       });
     }
     return new Promise(resolve => {
-      const timer = setTimeout(() => this.cancel(id, json({ error: 'Computer request timed out. It may have executed; inspect its result before retrying.' }, 504)), 110000);
+      const timer = setTimeout(() => this.cancel(id, json({ error: 'Computer request timed out. It may have executed; inspect its result before retrying.' }, 504)), REQUEST_MAX_TTL_MS);
       const aborted = () => this.cancel(id, json({ error: 'Client disconnected; operation was not replayed.' }, 499));
       request.signal?.addEventListener('abort', aborted, { once: true });
       this.pending.set(id, { socket, resolve, timer, requestId: body.id, clientId: authorization.clientId, stopping, notification: !('id' in body), signal: request.signal, aborted });
       if (request.signal?.aborted) { aborted(); return; }
-      try { socket.send(JSON.stringify({ type: 'request', id, body, authorization, issuedAt, deadline: issuedAt + 110000 })); }
+      try { socket.send(JSON.stringify({ type: 'request', id, body, authorization, issuedAt, deadline: issuedAt + REQUEST_MAX_TTL_MS })); }
       catch { this.finish(id, json({ error: 'Computer disconnected; operation was not replayed.' }, 502)); }
     });
   }

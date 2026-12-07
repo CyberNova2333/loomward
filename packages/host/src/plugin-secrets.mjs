@@ -11,6 +11,7 @@ import {
   MAX_PLUGIN_SECRET_KEYS,
   PLUGIN_SECRET_BINDER,
   PLUGIN_UNIT_ID_RE,
+  SECRET_KEY_RE,
   assertValidPluginNamespace,
   assertValidPluginSecretKey,
   assertValidPluginSecretValue,
@@ -878,7 +879,7 @@ export function createPluginSecretsStore({
         const rec = loadUnitRecord(cleanUnit);
         const env = Object.create(null);
         for (const [envName, secretKey] of Object.entries(mapping)) {
-          if (typeof envName !== 'string' || !SECRET_KEY_RE_COMPAT.test(envName)) {
+          if (typeof envName !== 'string' || !SECRET_KEY_RE.test(envName)) {
             throw new TypeError(`Invalid target env variable name: ${String(envName)}`);
           }
           const cleanKey = assertValidPluginSecretKey(secretKey);
@@ -902,5 +903,3 @@ export function createPluginSecretsStore({
     binderService,
   });
 }
-
-const SECRET_KEY_RE_COMPAT = /^[A-Z][A-Z0-9_]{1,63}$/;

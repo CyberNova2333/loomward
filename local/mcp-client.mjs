@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
-import { OUTBOUND_TLS_OPTIONS } from '../packages/shared/src/network-policy.mjs';
+import {
+  COMPUTER_SCOPES,
+  OUTBOUND_TLS_OPTIONS,
+  PROTOCOL_VERSIONS,
+  annotateTlsError,
+} from '../packages/shared/src/index.mjs';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -13,6 +18,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { execFile, spawn } from 'node:child_process';
 import { digest } from './request-policy.mjs';
 import {
+  FORBIDDEN_HEADERS,
   MAX_CACHED_TOOLS_PER_SERVER,
   RESERVED_FIRST_PARTY_SERVERS,
   assertSafeMcpHttpUrl,
@@ -29,27 +35,13 @@ import {
   serverConfigFingerprint,
 } from './mcp-registry.mjs';
 
-const MCP_PROTOCOL_VERSION = '2025-11-25';
+const MCP_PROTOCOL_VERSION = PROTOCOL_VERSIONS[0];
 const PROTOCOL_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SESSION_ID_RE = /^[\x21-\x7e]{1,256}$/;
 const MAX_MCP_MESSAGE_BYTES = 2 * 1024 * 1024;
-
-function annotateTlsError(err) {
-  const code = String(err?.code || err?.cause?.code || '');
-  if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
-    try {
-      err.hint = 'Upstream HTTPS endpoint requires TLS 1.3 with X25519MLKEM768 key exchange and a valid certificate.';
-      if (typeof err.message === 'string' && !err.message.includes('X25519MLKEM768')) {
-        err.message = `${err.message} (TLS 1.3 / X25519MLKEM768 required)`;
-      }
-    } catch {}
-  }
-  return err;
-}
 const MAX_AGGREGATE_TOOLS_BYTES = 1024 * 1024;
 const MAX_STDERR_BYTES = 2048;
 const IDLE_SESSION_TTL_MS = 5 * 60 * 1000;
-const EXTERNAL_TOOL_SCOPES = ['computer:read', 'computer:write', 'computer:execute'];
 const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const SAFE_BASE_ENV_KEYS = new Set([
@@ -67,26 +59,6 @@ const SAFE_BASE_ENV_KEYS = new Set([
   ...(process.platform === 'win32'
     ? ['SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH']
     : []),
-]);
-
-const RESERVED_HTTP_HEADERS = new Set([
-  'host',
-  'content-length',
-  'transfer-encoding',
-  'connection',
-  'upgrade',
-  'keep-alive',
-  'proxy-connection',
-  'te',
-  'trailer',
-  'content-type',
-  'accept',
-  'mcp-protocol-version',
-  'mcp-session-id',
-  'origin',
-  'sec-fetch-site',
-  'sec-fetch-mode',
-  'sec-fetch-dest',
 ]);
 
 function normalizeCallToolResult(raw) {
@@ -674,7 +646,7 @@ function createHttpMcpSession(serverConfig, { blockedOrigins = [] } = {}) {
   const buildHeaders = ({ includeBodyHeaders = true, contentLength = 0 } = {}) => {
     const headers = Object.create(null);
     for (const [k, v] of Object.entries(serverConfig.headers || {})) {
-      if (PROTO_KEYS.has(k) || RESERVED_HTTP_HEADERS.has(k.toLowerCase())) continue;
+      if (PROTO_KEYS.has(k) || FORBIDDEN_HEADERS.has(k.toLowerCase())) continue;
       headers[k] = String(v);
     }
     headers.accept = 'application/json, text/event-stream';
@@ -1325,7 +1297,7 @@ export function createExternalMcpHub({ stateDir, workspaceRoots, auditFile, bloc
     for (const server of reg.servers) {
       if (RESERVED_FIRST_PARTY_SERVERS.has(server.id)) continue;
       for (const tool of getServerTools(server)) {
-        map.set(formatExternalToolName(server.id, tool.name), [...EXTERNAL_TOOL_SCOPES]);
+        map.set(formatExternalToolName(server.id, tool.name), [...COMPUTER_SCOPES]);
       }
     }
     return map;

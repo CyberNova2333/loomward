@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of AgentDock Bridge and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 /** Shared, side-effect-free checks used at the public trust boundary. */
-export const MAX_RPC_BYTES = 1024 * 1024;
-export const MAX_REPLY_BYTES = 2 * 1024 * 1024;
-export const MAX_STREAM_CHUNKS = 512;
-export const MAX_STREAM_FRAME_BYTES = 1_048_576;
-export const MAX_STREAM_TOTAL_BYTES = 8 * 1024 * 1024;
-export const COMPUTER_SCOPES = ['computer:read', 'computer:write', 'computer:execute'];
-export const OAUTH_SCOPES = [...COMPUTER_SCOPES, 'offline_access'];
-export const PROTOCOL_VERSIONS = new Set(['2025-03-26', '2025-06-18', '2025-11-25']);
+import {
+  COMPUTER_SCOPES as SHARED_COMPUTER_SCOPES,
+  MAX_REPLY_BYTES,
+  MAX_RPC_BYTES,
+  MAX_STREAM_CHUNKS,
+  MAX_STREAM_FRAME_BYTES,
+  MAX_STREAM_TOTAL_BYTES,
+  OAUTH_SCOPES as SHARED_OAUTH_SCOPES,
+  PROTOCOL_VERSIONS as SHARED_PROTOCOL_VERSIONS,
+} from '../packages/shared/src/tool-protocol.mjs';
+
+export {
+  MAX_RPC_BYTES,
+  MAX_REPLY_BYTES,
+  MAX_STREAM_CHUNKS,
+  MAX_STREAM_FRAME_BYTES,
+  MAX_STREAM_TOTAL_BYTES,
+};
+export const COMPUTER_SCOPES = [...SHARED_COMPUTER_SCOPES];
+export const OAUTH_SCOPES = [...SHARED_OAUTH_SCOPES];
+export const PROTOCOL_VERSIONS = new Set(SHARED_PROTOCOL_VERSIONS);
 const encoder = new TextEncoder();
 
 export class HttpError extends Error {
@@ -80,7 +93,7 @@ export async function sha256(value) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
 }
 
-export function bytesEqual(left, right) {
+function bytesEqual(left, right) {
   if (left.length !== right.length) return false;
   let difference = 0;
   for (let i = 0; i < left.length; i++) difference |= left[i] ^ right[i];

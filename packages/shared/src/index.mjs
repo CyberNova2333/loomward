@@ -8,6 +8,7 @@ export {
   SLOT_POLICIES,
   SLOT_CARDINALITIES,
   validateContractDecl,
+  extractInjectNames,
 } from './contracts.mjs';
 export {
   RPM_FORMAT_VERSION,
@@ -76,7 +77,7 @@ export {
   classifyIpLiteral,
   canonicalOriginKey,
   assertValidHostname,
-  normalizeOriginList,
+  annotateTlsError,
   isOriginBlocked,
   unsafeTargetUrlError,
   assertSafeIntegrationOrigin,

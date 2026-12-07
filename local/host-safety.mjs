@@ -143,10 +143,6 @@ export function createBoundedPathAclCache({ ttlMs = WINDOWS_ACL_CACHE_TTL_MS, ma
 
 const windowsAclCache = createBoundedPathAclCache();
 
-export function clearWindowsPrivatePathCache() {
-  windowsAclCache.clear();
-}
-
 export function computePathChainStatSig(targetPath, directory) {
   const resolved = path.resolve(targetPath);
   const parts = [directory ? 'd' : 'f'];

@@ -121,8 +121,7 @@ export function validateConsolePanelDecl(decl) {
 
 export function sanitizeConsolePanelSnapshot(panelDecl, rawSnapshot, { executionBoundary } = {}) {
   const snapObj = rawSnapshot && typeof rawSnapshot === 'object' ? rawSnapshot : null;
-  const snapStatus = snapObj?.status;
-  const rawStatus = snapStatus === 'degraded' ? 'warn' : snapStatus;
+  const rawStatus = snapObj?.status;
   const safeStatus = PANEL_STATUSES.includes(rawStatus) ? rawStatus : 'idle';
   const rawSummary = snapObj?.summary;
   const summary = Array.isArray(rawSummary)

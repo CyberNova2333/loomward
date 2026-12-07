@@ -323,7 +323,6 @@ export async function createToolRuntime(config) {
       || (typeof message.id === 'number' && Number.isFinite(message.id));
     if (!message || Array.isArray(message) || typeof message !== 'object' || message.jsonrpc !== '2.0' || typeof message.method !== 'string' || !hasValidId) return errorResult(null, -32600, 'Invalid JSON-RPC request.');
     if (!Object.hasOwn(message, 'id')) {
-      if (!message.method.startsWith('notifications/')) return null;
       return null;
     }
     const { id, method } = message;

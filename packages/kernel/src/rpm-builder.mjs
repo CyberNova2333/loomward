@@ -19,29 +19,6 @@ import { StartupRejectedError } from './boot.mjs';
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 
-export const DEFAULT_ROOT_PLUGIN_SPECS = Object.freeze([
-  Object.freeze({
-    id: 'cloud-relay',
-    contractPath: 'packages/cloud-relay/src/contract.mjs',
-    entryPath: 'packages/cloud-relay/src/index.mjs',
-  }),
-  Object.freeze({
-    id: 'sandbox',
-    contractPath: 'packages/sandbox/src/contract.mjs',
-    entryPath: 'packages/sandbox/src/index.mjs',
-  }),
-  Object.freeze({
-    id: 'host',
-    contractPath: 'packages/host/src/contract.mjs',
-    entryPath: 'packages/host/src/index.mjs',
-  }),
-  Object.freeze({
-    id: 'console',
-    contractPath: 'packages/console/src/contract.mjs',
-    entryPath: 'packages/console/src/index.mjs',
-  }),
-]);
-
 async function readRegularFileLimited(filePath, maxBytes = MAX_MANIFEST_BYTES) {
   const flags = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW || 0) | (fsSync.constants.O_NONBLOCK || 0);
   const handle = await fs.open(filePath, flags);
@@ -99,53 +76,36 @@ export async function resolveRootPluginSpecs(
   const resolvedRoot = path.resolve(rootDir);
   const effectiveManifest = manifest ? validateComponentsManifest(manifest) : await loadComponentsManifest(resolvedRoot);
 
-  let candidateSpecs;
-  let mandatoryRootIds;
   if (!effectiveManifest) {
-    if (profile !== null && profile !== undefined) {
-      throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, 'manifest', 'Profile selection requires components.manifest.json.');
+    throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, 'manifest', 'Missing required components.manifest.json.');
+  }
+
+  const allRootSpecs = getRootPluginSpecsForComponents(effectiveManifest);
+  const rootSpecMap = new Map(allRootSpecs.map(s => [s.id, s]));
+  const mandatoryRootIds = allRootSpecs.filter(s => s.mandatory).map(s => s.id);
+  let candidateSpecs;
+
+  if (profile !== null && profile !== undefined || Array.isArray(componentIds)) {
+    let closure;
+    try {
+      closure = resolveProfileClosure(effectiveManifest, { profile, componentIds });
+    } catch (error) {
+      throw new StartupRejectedError(REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH, String(profile || 'components'), error.message);
     }
-    if (Array.isArray(componentIds)) {
-      throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, 'manifest', 'Component selection requires components.manifest.json.');
-    }
-    mandatoryRootIds = ['host'];
-    const fallbackMap = new Map(DEFAULT_ROOT_PLUGIN_SPECS.map(s => [s.id, s]));
-    if (Array.isArray(rootIds)) {
-      candidateSpecs = rootIds.map(id => {
-        const spec = fallbackMap.get(id);
-        if (!spec) throw new StartupRejectedError(REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH, String(id));
-        return spec;
-      });
-    } else {
-      candidateSpecs = [...DEFAULT_ROOT_PLUGIN_SPECS];
+    candidateSpecs = getRootPluginSpecsForComponents(effectiveManifest, closure.componentIds);
+  } else if (Array.isArray(rootIds)) {
+    const seen = new Set();
+    candidateSpecs = [];
+    for (const id of rootIds) {
+      const spec = rootSpecMap.get(id);
+      if (!spec) throw new StartupRejectedError(REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH, String(id), 'Unknown root plugin.');
+      if (!seen.has(id)) {
+        seen.add(id);
+        candidateSpecs.push(spec);
+      }
     }
   } else {
-    const allRootSpecs = getRootPluginSpecsForComponents(effectiveManifest);
-    const rootSpecMap = new Map(allRootSpecs.map(s => [s.id, s]));
-    mandatoryRootIds = allRootSpecs.filter(s => s.mandatory).map(s => s.id);
-
-    if (profile !== null && profile !== undefined || Array.isArray(componentIds)) {
-      let closure;
-      try {
-        closure = resolveProfileClosure(effectiveManifest, { profile, componentIds });
-      } catch (error) {
-        throw new StartupRejectedError(REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH, String(profile || 'components'), error.message);
-      }
-      candidateSpecs = getRootPluginSpecsForComponents(effectiveManifest, closure.componentIds);
-    } else if (Array.isArray(rootIds)) {
-      const seen = new Set();
-      candidateSpecs = [];
-      for (const id of rootIds) {
-        const spec = rootSpecMap.get(id);
-        if (!spec) throw new StartupRejectedError(REJECT_CODES.GUARD_ROOT_ENTRY_MISMATCH, String(id), 'Unknown root plugin.');
-        if (!seen.has(id)) {
-          seen.add(id);
-          candidateSpecs.push(spec);
-        }
-      }
-    } else {
-      candidateSpecs = [...allRootSpecs];
-    }
+    candidateSpecs = [...allRootSpecs];
   }
 
   let selected = candidateSpecs;
@@ -244,13 +204,12 @@ export async function verifyWorkspaceRpm(
     mandatoryRootIds = expectedSpecs.filter(s => s.mandatory).map(s => s.id);
   } else {
     const effectiveManifest = manifest ? validateComponentsManifest(manifest) : await loadComponentsManifest(resolvedRoot);
-    const allowedSpecs = effectiveManifest
-      ? getRootPluginSpecsForComponents(effectiveManifest)
-      : DEFAULT_ROOT_PLUGIN_SPECS;
+    if (!effectiveManifest) {
+      throw new StartupRejectedError(REJECT_CODES.GUARD_INDETERMINATE, 'manifest', 'Missing required components.manifest.json.');
+    }
+    const allowedSpecs = getRootPluginSpecsForComponents(effectiveManifest);
     specMap = new Map(allowedSpecs.map(spec => [spec.id, spec]));
-    mandatoryRootIds = effectiveManifest
-      ? allowedSpecs.filter(s => s.mandatory).map(s => s.id)
-      : ['host'];
+    mandatoryRootIds = allowedSpecs.filter(s => s.mandatory).map(s => s.id);
   }
 
   const rpmIds = new Set(rpm.rootPlugins.map(entry => entry.id));
@@ -273,9 +232,11 @@ export async function verifyWorkspaceRpm(
     const absEntry = path.join(resolvedRoot, spec.entryPath);
     const contractMod = await import(pathToFileURL(absContract).href);
     const contract = validateContractDecl(contractMod.contract);
+    const sortedContractProvides = [...contract.provides].sort();
+    const sortedEntryProvides = Array.isArray(entry.provides) ? [...entry.provides].sort() : [];
     const sameProvides = Array.isArray(entry.provides)
-      && contract.provides.length === entry.provides.length
-      && [...contract.provides].sort().every((val, idx) => val === [...entry.provides].sort()[idx]);
+      && sortedContractProvides.length === sortedEntryProvides.length
+      && sortedContractProvides.every((val, idx) => val === sortedEntryProvides[idx]);
     if (
       contract.id !== entry.id
       || contract.version !== entry.version
