@@ -1,7 +1,7 @@
 # `@loomward/console`
 
-LoomWard 的本机回环双源控制台根插件包（参考 Weftale 独立信任源架构）：
+LoomWard 的单源本机回环安全控制台组件（`executionBoundary: "in-process"`，仅监听 `127.0.0.1:18797` 等回环接口）：
 
-- **Trust Origin（独立回环端口）**：仅承载零扩展核心安全面——PassKey/WebAuthn 与强密码认证、精确请求复核审批、总能力熔断与插件签名信任决策。
-- **Console Origin**：承载综合仪表板、实时审计遥测、MCP 与第三方扩展面板视图（经 `console:panel@1` 插槽声明，与 Trust Origin 物理隔离）。
-- **迁移来源**：根目录已退役旧版 `local/{webui,webui-assets}.mjs`（状态探查已抽离至 `local/host-status.mjs`，认证模块复用 `local/{webui-auth,webauthn}.mjs`）。
+- **单源统一控制台**：`unified-server.mjs` 与 `http-security.mjs` 在单一严格同源 CSP、Host/Origin 校验与 `X-LoomWard-Tab-Auth` / `X-LoomWard-CSRF` 标签页隔离认证下，统一承载 PassKey/WebAuthn（ML-DSA-65）与强密码认证、两步精确复核审批、能力总开关与单工具启停、只写插件密钥管理、第三方 MCP 配置与防泄漏围栏管理。
+- **实时控制通道与面板聚合**：通过 `control-channel.mjs`（进程内事件总线与 POSIX `0600` `control.sock`）、`session-broker.mjs` 与 `panel-registry.mjs`（纯 JSON 声明式 `console:panel@1`）实时聚合各扩展只读状态面板并驱动零 CDN 离线构建前端（`web/console/` → `dist/`）。
+- **状态抽取与安全边界**：状态快照与回环判定复用 `local/host-status.mjs`，认证与安全原语复用 `local/{webui-auth,webauthn,host-safety}.mjs`。
