@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # This file is part of Claude Code Antileak Hooks and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 # check.py — 单一 policy engine。Claude hooks 与 Git hooks 都只调用它。
-#   check.py content [file] [--net]        (无 file 读 stdin)
-#   check.py commit  [msgfile] [--net]
+#   check.py content [file]               (无 file 读 stdin)
+#   check.py commit  [msgfile]
 #   check.py push    [remote-name] [--net] (refs 从 stdin)
 # 输出: pass | violation | error (+ 命中明细到 stderr)。三态，绝不在异常时静默放行。
-# --net: 允许走网络(缓存过期时懒刷新；对缓存里没有的 xxx-xxx 裸名调用 resolve-private.py)。
-#        git 钩子 / scan-repo 传 --net；Claude hooks **不传**——hook 被 Claude Code 超时掐掉 = 放行，
-#        所以 Claude hook 路径永不走网络：缓存过期直接 ERROR 并让 Agent 手动跑 refresh。
+# --net: push 模式下查 ls-remote 真实远端顶点以计算重签豁免。
+#        R1 私有仓缓存由 Node 网络栈(local/antileak-network.mjs)统一刷新；缓存缺失或过期时本引擎一律 FAIL-CLOSED 返回 ERROR。
 #
 # rev4 变更:
 #   * R1 私有仓名只来自 private-repos.json(动态缓存)，policy.json 里不再有私有仓名；
@@ -23,7 +22,6 @@
 #   * R6 签名验证不再依赖 gpg.ssh.allowedSignersFile：直接取提交对象里的 gpgsig，用
 #     `ssh-keygen -Y check-novalidate` 做密码学验签并取出签名密钥指纹(git 的 %G?/%GK 没有 allowedSigners 时全是空)。
 #   * push 模式也扫新提交的**内容**(新增行)：cherry-pick/rebase/am/合并/--no-verify 进来的内容在这里兜底。
-#   * R1 补充(--net)：缓存里没有的 xxx-xxx 裸名交给 resolve-private.py 单名查询；未知名过多时改为整体 refresh 一次再比。
 # rev4.2 变更:
 #   * push 模式的"重签豁免"：待推提交的 patch-id(--stable)若等于远端已有某提交的 patch-id，
 #     说明内容改动逐字节等于远端本来就有的，只是换了签名/committer/父提交——不再重扫其新增行；
@@ -78,18 +76,6 @@ try:
     SIGN_HELP = POLICY.get('signing_instructions', '请先确认本地、CI 和托管平台能使用 ssh-mldsa44-ed25519 提交签名，再生成独立的带口令密钥并向维护者登记公钥。')
     PROVIDER_EMAILS = [e.casefold() for e in (POLICY.get('agent_provider_emails') or [])]
     CACHE = os.environ.get('LOOMWARD_ANTILEAK_CACHE') or POLICY.get('private_cache', '')
-    REFRESH = (
-        os.environ.get('LOOMWARD_ANTILEAK_REFRESH')
-        or (os.path.join(_ENGINE_DIR, 'refresh-private.py') if os.environ.get('LOOMWARD_ANTILEAK_POLICY') else POLICY.get('refresh_script', os.path.join(_ENGINE_DIR, 'refresh-private.py')))
-    )
-    RESOLVE = (
-        os.environ.get('LOOMWARD_ANTILEAK_RESOLVE')
-        or (os.path.join(_ENGINE_DIR, 'resolve-private.py') if os.environ.get('LOOMWARD_ANTILEAK_POLICY') else POLICY.get('resolve_script', os.path.join(os.path.dirname(REFRESH), 'resolve-private.py')))
-    )
-    RESOLVE_BUDGET = int(POLICY.get('resolve_budget', 30))
-    RESOLVE_IGNORE = {str(x).casefold() for x in (POLICY.get('resolve_ignore') or [])} | {
-        'co-authored-by', 'signed-off-by', 'reviewed-by', 'acked-by', 'tested-by', 'reported-by', 'suggested-by', 'helped-by',
-        'pre-commit', 'pre-push', 'commit-msg', 'pre-merge-commit', 'post-commit', 'utf-8', 'x86-64', 'read-only', 'no-verify'}
 except Exception:
     if _pfd is not None:
         try:
@@ -101,8 +87,6 @@ except Exception:
     sys.exit(1)
 NET = False                                               # 由 main 按 --net 设置
 ZERO = '0' * 40
-# xxx-xxx 裸名候选: 由 - 连接的 ≥2 段，段内字母数字(可含 .)，前后不是路径/单词字符(排除 --flag、a/b-c 路径段)
-RX_SLUG = re.compile(r'(?<![A-Za-z0-9_./\\-])([A-Za-z0-9.]+(?:-[A-Za-z0-9.]+)+)(?![A-Za-z0-9_/:-])')   # 后跟 ':' 的是 trailer 键/HTTP 头，不是仓名
 
 PASS, VIOLATION, ERROR = 'pass', 'violation', 'error'
 CRED_PREFIX = re.compile(r'(?i)^(ghp|gho|ghs|ghu|ghr)_|^github_pat_')
@@ -225,15 +209,6 @@ def cache_status(d):
     return 'unknown'
 
 
-def refresh_inplace():
-    """懒刷新一次(只在 --net 下调用)；成功返回新 dict，失败返回 None。git 钩子没有超时问题。"""
-    try:
-        subprocess.run([sys.executable, REFRESH], capture_output=True, timeout=60)
-        return load_cache()
-    except Exception:
-        return None
-
-
 def cache_private(d):
     priv = set()
     if isinstance(d, dict):
@@ -252,17 +227,10 @@ def cache_patterns(d):
 
 
 def private_check(text):
-    """R1: 私有仓名(owner/repo 与 裸名 两种形态)。缓存缺失/损坏/过期且刷新失败 => ERROR。"""
+    """R1: 私有仓名(owner/repo 与 裸名 两种形态)。缓存缺失/损坏/过期 => ERROR (fail-closed)。"""
     d = load_cache(); st = cache_status(d)
-    if st != 'fresh' and NET:                             # 缺失/损坏/过期: 只有 --net 才就地刷新
-        d = refresh_inplace() or d
-        st = cache_status(d)
     if st != 'fresh':
-        if not NET:
-            return ERROR, ['私有仓缓存%s，本层不联网刷新。请先运行: python3 %s  然后重试' % ('缺失/损坏' if st == 'error' else '已过期', REFRESH)]
-        if st == 'error':
-            return ERROR, ['私有仓缓存缺失/损坏且刷新失败——请检查 私有种子/CNB 令牌/GH_TOKEN_n/网络 后运行 refresh-private.py']
-        return ERROR, ['私有仓缓存刷新失败(%s)，为防泄露按拦截处理——请修复网络/token 后重试' % st]
+        return ERROR, ['私有仓缓存%s，请先刷新防泄漏缓存后重试' % ('缺失/损坏' if st == 'error' else '已过期')]
     try:
         rxs = cache_patterns(d)
     except re.error as e:
@@ -282,68 +250,6 @@ def private_check(text):
         for p, rx in priv_rxs:
             if rx.search(low):
                 return VIOLATION, ['[R1] 私有仓名: ' + p]
-    if NET:
-        return resolve_unknown(text, d, priv)
-    return PASS, []
-
-
-def slug_candidates(text, priv, owners=()):
-    out = set()
-    owners_cf = {o.casefold() for o in owners}
-    for m in re.finditer(r'(?<![A-Za-z0-9._-])([A-Za-z0-9._-]+)/(?=([A-Za-z0-9._-]+))', text):     # 正向前瞻捕获 URL/多级路径中的末尾 owner/repo
-        owner_part = m.group(1)
-        repo_part = m.group(2)
-        if repo_part.casefold().endswith('.git') and len(repo_part) > 4:
-            repo_part = repo_part[:-4]
-        if owner_part in ('.', '..') or repo_part in ('', '.', '..'):
-            continue
-        cand = f'{owner_part}/{repo_part}'
-        if owner_part.casefold() in owners_cf and ck(cand) not in priv and 1 <= len(repo_part) <= 100:
-            out.add(cand)
-    for m in RX_SLUG.finditer(text):
-        t = m.group(1)
-        if t.casefold().endswith('.git') and len(t) > 4:
-            t = t[:-4]
-        if not (6 <= len(t) <= 100) or t.casefold() in priv or t.casefold() in RESOLVE_IGNORE:
-            continue
-        if not any(re.search(r'[A-Za-z]{2}', part) for part in t.split('-')):
-            continue                                      # 2026-09-04 / 1-2-3 之类
-        out.add(t)
-    return out
-
-
-def resolve_unknown(text, d, priv):
-    """缓存里没有的 xxx-xxx 裸名 -> resolve-private.py 单名查询(负缓存 24h)。
-    候选超过 resolve_budget 时不逐个查，改为整体 refresh 一次(O(owners) 个请求)再按新名单比。"""
-    owners = []
-    if isinstance(d, dict):
-        owners.extend(str(o) for o in (d.get('owners') or []) if o)
-        for gp in (d.get('cnb_groups') or []):
-            for seg in str(gp).split('/'):
-                if seg:
-                    owners.append(seg)
-    cands = sorted(set().union(*(slug_candidates(v, priv, owners) for v in scan_variants(text))))
-    if not cands:
-        return PASS, []
-    if len(cands) > RESOLVE_BUDGET:
-        d2 = refresh_inplace()
-        if cache_status(d2) != 'fresh':
-            return ERROR, ['未知裸名 %d 个超出单查预算且整体刷新失败——请修复 CNB 令牌/GH_TOKEN_n/网络 后重试' % len(cands)]
-        priv2 = cache_private(d2)
-        low_variants = [v.casefold() for v in scan_variants(text)]
-        hits = [p for p in priv2 - priv if p and any(p in lv for lv in low_variants)]
-        return (VIOLATION, ['[R1] 私有仓名(刷新后新增): ' + hits[0]]) if hits else (PASS, [])
-    try:
-        r = subprocess.run([sys.executable, RESOLVE, *cands], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
-        res = json.loads(r.stdout.strip() or '{}')
-    except Exception as e:
-        return ERROR, ['resolve-private 调用失败(%s)' % type(e).__name__]
-    priv_hits = [n for n, v in res.items() if isinstance(v, dict) and v.get('status') == 'private']
-    if priv_hits:
-        return VIOLATION, ['[R1] 私有仓名(即时查询): ' + ' '.join(priv_hits[:5])]
-    errs = [n for n in cands if not isinstance(res.get(n), dict) or res[n].get('status') == 'error']
-    if errs:
-        return ERROR, ['无法确认 %d 个裸名是否私有仓(CNB 令牌/GH_TOKEN_n/gh/网络 均不可用): %s' % (len(errs), ' '.join(errs[:5]))]
     return PASS, []
 
 

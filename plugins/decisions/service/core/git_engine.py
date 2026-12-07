@@ -23,19 +23,6 @@ class GitCommitResult:
     message: str = ""
     unrelated_files: List[str] = field(default_factory=list)
 
-    def __getitem__(self, index: int):
-        """兼容原有 (bool, str) 的解包与索引访问"""
-        if index == 0:
-            return self.success
-        elif index == 1:
-            return self.commit_hash if self.success else (self.message or self.status)
-        raise IndexError("GitCommitResult only supports index 0 or 1 for legacy tuple unpacking")
-
-    def __iter__(self):
-        """兼容 success, result = git.commit_decision(...)"""
-        yield self.success
-        yield self.commit_hash if self.success else (self.message or self.status)
-
     def to_dict(self) -> Dict[str, Any]:
         return {
             "success": self.success,

@@ -10,8 +10,6 @@ import { validateContentInspectVerdict } from '@loomward/shared';
 const ENGINE_DIR = path.resolve(import.meta.dirname, '..', 'engine');
 const DEFAULT_CHECK_SCRIPT = path.join(ENGINE_DIR, 'check.py');
 const DEFAULT_POLICY_FILE = path.join(ENGINE_DIR, 'policy.json');
-const DEFAULT_REFRESH_SCRIPT = path.join(ENGINE_DIR, 'refresh-private.py');
-const DEFAULT_RESOLVE_SCRIPT = path.join(ENGINE_DIR, 'resolve-private.py');
 export const MAX_INPUT_BYTES = 1024 * 1024;
 export const MAX_POLICY_BYTES = 128 * 1024;
 const MAX_OUTPUT_BYTES = 16384;
@@ -52,8 +50,6 @@ function sanitizedChildEnv({ policyPath, cachePath }) {
     PYTHONDONTWRITEBYTECODE: '1',
     LOOMWARD_ANTILEAK_POLICY: policyPath,
     LOOMWARD_ANTILEAK_CACHE: cachePath,
-    LOOMWARD_ANTILEAK_REFRESH: DEFAULT_REFRESH_SCRIPT,
-    LOOMWARD_ANTILEAK_RESOLVE: DEFAULT_RESOLVE_SCRIPT,
   };
   for (const key of ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR']) {
     if (typeof process.env[key] === 'string') env[key] = process.env[key];

@@ -205,7 +205,7 @@ export function createDecisionsServiceClient({
         const spawnToken = crypto.randomBytes(32).toString('base64url');
         const proc = spawn(
           pythonPath,
-          ['-B', '-m', 'core.server', '--config', path.resolve(configPath), '--host', safeHost, '--port', String(targetPort), '--no-browser'],
+          ['-B', '-m', 'core.server', '--config', path.resolve(configPath), '--host', safeHost, '--port', String(targetPort)],
           {
             cwd: SERVICE_ROOT,
             shell: false,
@@ -335,12 +335,6 @@ export function createDecisionsServiceClient({
     return requestJson(`/api/topic/${encodeURIComponent(topicId)}`, opts);
   }
 
-  async function listTopics(opts = {}) {
-    const res = await requestJson('/api/topics', opts);
-    if (res.status !== 200) throw new Error(`Decisions topics HTTP ${res.status}`);
-    return res.data;
-  }
-
   async function exportContext({ module: mod, topicId, pathKeyword } = {}, opts = {}) {
     if (topicId !== undefined && topicId !== null && topicId !== '') {
       if (!isValidTopicId(topicId)) {
@@ -412,7 +406,6 @@ export function createDecisionsServiceClient({
     ensureRunning,
     getStatus,
     getSummary,
-    listTopics,
     getTopic,
     exportContext,
     checkConsistency,

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SlotError, VAULT_SLOT } from '@loomward/shared';
-import { contract, createDecisionsServiceClient, hasStandaloneDashboardHtml, isValidTopicId } from '../src/index.mjs';
+import { contract, createDecisionsServiceClient, isValidTopicId } from '../src/index.mjs';
 import { startLoomWardDaemon } from '../../../packages/host/src/daemon.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
@@ -198,8 +198,8 @@ test('decisions plugin runs out-of-process Python SQLite ledger, enforces local 
   const exported = await callApproved('mcp__decisions__export_context', { topic_id: 'adr-001' }, 'dec_ctx');
   assert.ok(JSON.stringify(exported.result.structuredContent).includes('adr-001'));
 
-  // 5. Declarative console:panel@1 reflects live SQLite topic inventory & workflow_state;
-  //    omits standalone /dashboard.html external link when web/dashboard.html is not bundled.
+  // 5. Declarative console:panel@1 reflects live SQLite topic inventory & workflow_state
+  //    without exposing standalone HTML links.
   const consoleSvc = daemon.control.getService('console:loopback');
   const panel = await consoleSvc.panelCollector.collectById('decisions');
   assert.equal(panel.id, 'decisions');
@@ -501,7 +501,7 @@ cfg = load_config(Path(${JSON.stringify(configPath)}))
 svc = DecisionService(cfg)
 rec = RecoveryManager(cfg, svc.db)
 
-# 1. Round N markdown rebuild + check_consistency + record_verification + restore_single_topic
+# 1. Round N markdown rebuild + check_consistency + record_verification
 rebuilt = rec.rebuild_index_from_markdown()
 assert rebuilt['status'] == 'success', rebuilt
 report = rec.check_consistency()
@@ -632,18 +632,9 @@ print('DECISIONS_PY_R9_OK')
   assert.match(pyOut, /DECISIONS_PY_R9_OK/);
 });
 
-test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id alignment, and atomic md_file rollback on VersionConflictError', async t => {
+test('Wave B decisions: panel links stay empty, Node/Python topic_id alignment, and atomic md_file rollback on VersionConflictError', async t => {
   const { execFileSync } = await import('node:child_process');
   const { stateDir, workspace, configPath } = await makeTempFixture(t);
-  const ledgerRoot = path.dirname(configPath);
-
-  // 1. Standalone dashboard link only exposed when web/dashboard.html actually exists.
-  assert.equal(hasStandaloneDashboardHtml(), false);
-  const fakeWebDir = path.join(ledgerRoot, 'custom-web');
-  await fs.mkdir(fakeWebDir, { recursive: true, mode: 0o700 });
-  assert.equal(hasStandaloneDashboardHtml(fakeWebDir), false);
-  await fs.writeFile(path.join(fakeWebDir, 'dashboard.html'), '<!doctype html><title>Ledger</title>', { mode: 0o600 });
-  assert.equal(hasStandaloneDashboardHtml(fakeWebDir), true);
 
   const daemon = await startLoomWardDaemon({
     rootDir: REPO_ROOT,
@@ -669,7 +660,6 @@ test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id a
       spawnService: true,
       eagerStart: true,
       configPath,
-      webDir: fakeWebDir,
       host: '127.0.0.1',
       port: 0,
     },
@@ -677,7 +667,7 @@ test('Wave B decisions: standalone dashboard link gating, Node/Python topic_id a
   });
   const consoleSvc = daemon.control.getService('console:loopback');
   const panelWithWeb = await consoleSvc.panelCollector.collectById('decisions');
-  assert.equal(panelWithWeb.links.length, 0, 'Managed ledgers require service identity even when UI assets exist.');
+  assert.equal(panelWithWeb.links.length, 0);
 
   // 2. Node isValidTopicId matches Python contracts.validate_portable_id across dots, length 128/129, and Windows reserved names.
   const validIds = ['adr-001', '_draft_1', 'A'.repeat(128), 'topic_2026-12-01'];

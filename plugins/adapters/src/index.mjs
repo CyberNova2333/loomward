@@ -47,19 +47,6 @@ export {
 
 export const name = 'plugin-adapters';
 
-export const STANDALONE_INTEGRATIONS = Object.freeze({
-  cloudforge: Object.freeze({
-    repository: 'https://github.com/CyberNova2333/cloudforge',
-    protocol: 'oauth2.1-streamable-http-mcp',
-    ownership: 'standalone',
-  }),
-  modelbridge: Object.freeze({
-    repository: 'https://github.com/CyberNova2333/modelbridge',
-    protocol: 'http-gateway-and-state-telemetry',
-    ownership: 'standalone',
-  }),
-});
-
 export function apply(ctx, options = {}) {
   const disposers = [];
 

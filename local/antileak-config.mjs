@@ -95,7 +95,6 @@ export function resolveAntileakEnginePaths(repoRoot = path.resolve(import.meta.d
     defaultPolicyPath: path.join(engineDir, 'policy.json'),
     checkScript: path.join(engineDir, 'check.py'),
     doctorScript: path.join(engineDir, 'doctor.py'),
-    refreshScript: path.join(engineDir, 'refresh-private.py'),
   });
 }
 
@@ -686,9 +685,7 @@ export function normalizeAntileakPolicy(rawInput = {}, existing = {}, stateDir =
     signing_instructions: signingInstructionsRaw.trim(),
     private_cache: safeCachePath,
     private_cache_ttl: privateCacheTtl,
-    refresh_script: paths.refreshScript,
     expected_owners: expectedOwners,
-    resolve_script: path.join(paths.engineDir, 'resolve-private.py'),
     resolve_budget: resolveBudget,
     resolve_cache_ttl: resolveCacheTtl,
     resolve_ignore: resolveIgnore,

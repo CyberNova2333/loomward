@@ -14,15 +14,6 @@ export { createExternalMcpHub, probeMcpServer };
 
 export const name = 'plugin-mcp-hub';
 
-export function createMcpHubDescriptor() {
-  return Object.freeze({
-    id: 'mcp-hub',
-    boundary: 'out-of-process',
-    transports: ['stdio', 'streamable-http'],
-    legacyEntries: ['local/mcp-registry.mjs', 'local/mcp-client.mjs'],
-  });
-}
-
 export function createMcpHubToolProvider({
   hub = null,
   stateDir = null,

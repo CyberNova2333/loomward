@@ -5,8 +5,6 @@ node_modules/
 !.env.example
 *.dpapi
 *-private.*
-!plugins/antileak/engine/refresh-private.py
-!plugins/antileak/engine/resolve-private.py
 coverage/
 artifacts/
 

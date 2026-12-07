@@ -6,6 +6,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import {
+  annotateTlsError,
   assertSafeEndpointUrl,
   assertSafeIntegrationOrigin,
   assertSafeTargetUrl,
@@ -16,19 +17,6 @@ import {
 } from '@loomward/shared';
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024;
-
-function annotateTlsError(err) {
-  const code = String(err?.code || err?.cause?.code || '');
-  if (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) {
-    try {
-      err.hint = 'Upstream HTTPS endpoint requires TLS 1.3 with X25519MLKEM768 key exchange and a valid certificate.';
-      if (typeof err.message === 'string' && !err.message.includes('X25519MLKEM768')) {
-        err.message = `${err.message} (TLS 1.3 / X25519MLKEM768 required)`;
-      }
-    } catch {}
-  }
-  return err;
-}
 export {
   assertSafeEndpointUrl,
   assertSafeIntegrationOrigin,

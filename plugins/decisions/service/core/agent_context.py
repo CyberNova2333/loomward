@@ -216,18 +216,3 @@ class AgentContextEngine:
                     md.append(f"\n**{entry['key']}**\n\n{entry['val']}")
                 md.append("")
         return "\n".join(md)
-
-    def record_verification(
-        self, topic_id: str, impl_commit: str, verifier: str,
-        test_summary: str = "", mark_verified: bool = True,
-        expected_version: Optional[int] = None, request_id: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """All evidence writes use the same validated, transactional service path."""
-        from core.decision_service import DecisionService
-        service = DecisionService(self.config)
-        service.db = self.db
-        service.recovery = self.recovery
-        return service.record_verification(
-            topic_id, impl_commit, verifier, test_summary, mark_verified,
-            expected_version=expected_version, request_id=request_id
-        )

@@ -46,14 +46,6 @@ class DatabaseManager:
         """初始化与自动迁移 SQLite 数据库表结构"""
         with self.get_connection() as conn:
             cursor = conn.cursor()
-            
-            # 系统元数据表
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS system_meta (
-                    key TEXT PRIMARY KEY,
-                    value TEXT
-                )
-            """)
 
             # 核心议题台账表（支持正交三态：工作流状态、决策结论、实现状态）
             cursor.execute("""
@@ -591,53 +583,6 @@ class DatabaseManager:
             ).fetchone()
             return dict(row) if row else None
 
-    def restore_topic_from_revision(
-        self,
-        topic_id: str,
-        target_rev_id: int,
-        author: str = "人类/Agent",
-        reason: str = ""
-    ) -> Dict[str, Any]:
-        """
-        P1-C: 单议题针对性回滚，不影响其他议题正常数据：
-        从指定 Revision 快照中提取该议题的特定状态并恢复，生成新的 RESTORE_TOPIC 审计快照，
-        保留完整历史记录与时间旅行可追踪性
-        """
-        rev = self.get_revision_by_id(target_rev_id)
-        if not rev:
-            raise ValueError(f"未找到指定的版本快照 #{target_rev_id}")
-
-        snapshot = json.loads(rev["snapshot_json"])
-        target_topic = None
-        for t in snapshot.get("topics", []):
-            if t["id"] == topic_id:
-                target_topic = t
-                break
-
-        if not target_topic:
-            raise ValueError(f"在快照 #{target_rev_id} ({rev['rev_hash']}) 中未找到议题 [{topic_id}] 的记录")
-
-        # 写入数据库，递增版本号
-        new_version = self.upsert_topic(target_topic)
-
-        # 记录恢复审计 Revision 快照，保留原历史
-        new_rev = self.commit_revision(
-            action_type="TOPIC_RESTORE",
-            summary=f"针对性恢复议题 [{target_topic['title']}] 至快照 {rev['rev_hash']}",
-            topic_id=topic_id,
-            author=author,
-            diff_summary=f"restore_of={rev['rev_hash']}, rev_id={target_rev_id}, reason={reason or '用户按议题精准撤销'}"
-        )
-
-        return {
-            "status": "success",
-            "topic": target_topic,
-            "new_version": new_version,
-            "restored_from": rev["rev_hash"],
-            "new_revision": new_rev["rev_hash"],
-            "message": f"议题 [{topic_id}] 已成功恢复至快照 {rev['rev_hash']}"
-        }
-
     def rollback_revision(self, target_rev_id: int, author: str = "人类/Agent") -> Dict[str, Any]:
         """将数据库完全回滚至指定的 Revision 快照，并返回快照数据以供文件同步"""
         with self.get_connection() as conn:
@@ -698,26 +643,6 @@ class DatabaseManager:
             "new_revision": new_rev["rev_hash"],
             "snapshot": snapshot,
             "message": f"成功全库回滚至快照 {target_hash}"
-        }
-
-    def backup_database(self, backup_path: Path) -> Dict[str, Any]:
-        """
-        使用 SQLite 官方 Backup API 进行无阻塞在线一致性热备份
-        """
-        backup_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.get_connection() as src_conn:
-            dest_conn = sqlite3.connect(str(backup_path))
-            try:
-                src_conn.backup(dest_conn)
-            finally:
-                dest_conn.close()
-
-        size_bytes = backup_path.stat().st_size
-        return {
-            "status": "success",
-            "backup_path": str(backup_path),
-            "size_bytes": size_bytes,
-            "created_at": datetime.datetime.now().isoformat()
         }
 
     def export_full_data(self, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:

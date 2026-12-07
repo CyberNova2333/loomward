@@ -14,7 +14,7 @@
     "@loomward/shared": "workspace:*"
   },
   "scripts": {
-    "check": "node --check src/index.mjs && node --check src/contract.mjs && node --check src/runner.mjs && python3 -B -m py_compile engine/check.py engine/doctor.py engine/private_source_tls.py engine/refresh-private.py engine/resolve-private.py",
+    "check": "node --check src/index.mjs && node --check src/contract.mjs && node --check src/runner.mjs && python3 -B -m py_compile engine/check.py engine/doctor.py",
     "test": "node --test test/*.test.mjs"
   }
 }

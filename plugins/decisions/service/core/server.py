@@ -12,7 +12,6 @@ import os
 import json
 import datetime
 import argparse
-import webbrowser
 import urllib.parse
 import ipaddress
 import re
@@ -24,7 +23,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Dict, Any, Optional
 
 if sys.platform == "win32":
@@ -69,7 +68,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
 
 class DashboardServer:
-    def __init__(self, config: Config, web_dir: Optional[Path] = None, host: Optional[str] = None, port: Optional[int] = None, read_only: bool = False):
+    def __init__(self, config: Config, host: Optional[str] = None, port: Optional[int] = None, read_only: bool = False):
         self.read_only = read_only
         self.cached_summary = None
         self.last_consistency = None
@@ -79,9 +78,6 @@ class DashboardServer:
             raise ValueError("看板没有远程认证，仅允许 localhost 或回环 IP 地址监听")
         self.config = config
         self.repo_root = config.base_dir
-        builtin_web = Path(__file__).resolve().parent / "web"
-        source_web = Path(__file__).resolve().parent.parent / "web"
-        self.web_dir = web_dir or (builtin_web if builtin_web.exists() else source_web)
         self.service = DecisionService(config)
         self.recovery = RecoveryManager(config, self.service.db)
         self.agent = AgentContextEngine(config, self.service.db)
@@ -215,10 +211,7 @@ class DashboardServer:
 
 
 def make_handler(server: DashboardServer):
-    class RequestHandler(SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(server.web_dir), **kwargs)
-
+    class RequestHandler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
             self.connection.settimeout(REQUEST_TIMEOUT)
@@ -315,19 +308,6 @@ def make_handler(server: DashboardServer):
                 pass
             super().end_headers()
 
-        def send_head(self):
-            # SimpleHTTPRequestHandler otherwise follows links outside the web root.
-            target = Path(self.translate_path(self.path)).resolve()
-            try:
-                target.relative_to(server.web_dir.resolve())
-            except ValueError:
-                self.send_error(404)
-                return None
-            if not target.is_file():
-                self.send_error(404)
-                return None
-            return super().send_head()
-
         def do_OPTIONS(self):
             origin = self.headers.get("Origin")
             if origin and not self._get_allowed_origin():
@@ -391,13 +371,7 @@ def make_handler(server: DashboardServer):
             path = parsed.path
             query_params = urllib.parse.parse_qs(parsed.query)
 
-            if path == "/":
-                self.send_response(302)
-                self.send_header("Location", "/dashboard.html")
-                self.end_headers()
-                return
-
-            elif path == "/api/config":
+            if path == "/api/config":
                 self._send_json(200, server.config.to_dict())
                 return
 
@@ -429,7 +403,6 @@ def make_handler(server: DashboardServer):
                         "edit_latest_round": True,
                         "partially_accepted": True,
                         "independent_progress": True,
-                        "delete_topic": True,
                         "verify_topic": True,
                         "edit_proposal": True,
                         "recovery_tools": True,
@@ -515,7 +488,7 @@ def make_handler(server: DashboardServer):
                 self._send_json(200, report)
                 return
 
-            return super().do_GET()
+            self._send_json(404, {"error": "not_found", "message": f"未找到接口: {path}"})
 
         def do_POST(self):
             parsed = urllib.parse.urlparse(self.path)
@@ -612,7 +585,7 @@ def make_handler(server: DashboardServer):
                     self._send_json(400, {"error": "invalid_expected_version", "message": "X-Expected-Version 格式非法，必须是有效整数"})
                     return
 
-            match = re.fullmatch(r"/api/topic/([^/]+)/(save|restore|verify|delete)", path)
+            match = re.fullmatch(r"/api/topic/([^/]+)/(save|verify)", path)
             if path.startswith("/api/topic/") and path != "/api/topic/create":
                 if not match:
                     self._send_json(404, {"error": "not_found"})
@@ -627,12 +600,7 @@ def make_handler(server: DashboardServer):
                     req_hash = hashlib.sha256(f"{match[1]}:None:{json.dumps(data, sort_keys=True, ensure_ascii=False)}".encode("utf-8")).hexdigest()
                     valid, cached = server.db.check_idempotency(request_id, match[1], req_hash)
                     creation_replay = valid and cached is not None
-                elif expected_ver is None and match[2] == "restore" and request_id:
-                    req_hash = server.service.restore_request_hash(
-                        match[1], data.get("rev_id"), data.get("author", "用户/前端"), data.get("reason", ""), None)
-                    valid, cached = server.db.check_idempotency(request_id, match[1], req_hash)
-                    creation_replay = valid and cached is not None
-                if expected_ver is None and not creation_replay and (match[2] in ("verify", "delete") or server.db.get_topic(match[1])):
+                if expected_ver is None and not creation_replay and (match[2] == "verify" or server.db.get_topic(match[1])):
                     self._send_json(428, {"error": "version_required", "message": "请先读取议题，再携带 expected_version 写入"})
                     return
 
@@ -675,40 +643,6 @@ def make_handler(server: DashboardServer):
                     self._send_json(409, {"error": "idempotency_conflict", "message": str(e)})
                 except Exception as e:
                     self._send_json(500, {"error": "server_error", "message": str(e)})
-                return
-
-            # 3. 单议题针对性回滚 (P1-C, F02, F06, F08)
-            elif path.startswith("/api/topic/") and path.endswith("/restore"):
-                raw_id = path.replace("/api/topic/", "").replace("/restore", "").strip()
-                rev_id = data.get("rev_id")
-                if not rev_id:
-                    self._send_json(400, {"error": "missing_rev_id", "message": "缺少 rev_id 参数"})
-                    return
-                try:
-                    res = server.service.restore_single_topic(
-                        topic_id=raw_id,
-                        rev_id=int(rev_id),
-                        author=data.get("author", "用户/前端"),
-                        reason=data.get("reason", ""),
-                        expected_version=expected_ver,
-                        request_id=request_id
-                    )
-                    self._send_json(200, res)
-                except VersionConflictError as e:
-                    current_data = server.db.get_topic(e.topic_id)
-                    self._send_json(409, {
-                        "error": "version_conflict",
-                        "message": str(e),
-                        "current_version": e.current_version,
-                        "expected_version": e.expected_version,
-                        "current_topic": current_data
-                    })
-                except IdempotencyConflictError as e:
-                    self._send_json(409, {"error": "idempotency_conflict", "message": str(e)})
-                except TopicValidationError as e:
-                    self._send_json(400, {"error": "validation_error", "message": str(e)})
-                except Exception as e:
-                    self._send_json(500, {"error": "restore_failed", "message": str(e)})
                 return
 
             # 4. 关联实现证据与核验 (P2-E, F11)
@@ -763,35 +697,6 @@ def make_handler(server: DashboardServer):
                     self._send_json(500, {"error": "verify_failed", "message": str(e)})
                 return
 
-            # 4.5. 归档删除单个议题
-            elif path.startswith("/api/topic/") and path.endswith("/delete"):
-                raw_id = path.replace("/api/topic/", "").replace("/delete", "").strip()
-                try:
-                    res = server.service.delete_topic(
-                        topic_id=raw_id,
-                        author=data.get("author", "用户/前端"),
-                        reason=data.get("reason", ""),
-                        expected_version=expected_ver,
-                        request_id=request_id
-                    )
-                    self._send_json(200, res)
-                except VersionConflictError as e:
-                    current_data = server.db.get_topic(e.topic_id)
-                    self._send_json(409, {
-                        "error": "version_conflict",
-                        "message": str(e),
-                        "current_version": e.current_version,
-                        "expected_version": e.expected_version,
-                        "current_topic": current_data
-                    })
-                except IdempotencyConflictError as e:
-                    self._send_json(409, {"error": "idempotency_conflict", "message": str(e)})
-                except TopicValidationError as e:
-                    self._send_json(400, {"error": "validation_error", "message": str(e)})
-                except Exception as e:
-                    self._send_json(500, {"error": "delete_failed", "message": str(e)})
-                return
-
             # 5. 全库快照回滚
             elif path == "/api/rollback":
                 expected_revision = data.get("expected_revision")
@@ -828,17 +733,6 @@ def make_handler(server: DashboardServer):
                     self._send_json(500, {"error": "rebuild_failed", "message": str(e)})
                 return
 
-            # 7. SQLite 在线热备份 (Section 5)
-            elif path == "/api/backup":
-                backup_filename = f"decisions_backup_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
-                target_p = server.config.base_dir / "backups" / backup_filename
-                try:
-                    res = server.db.backup_database(target_p)
-                    self._send_json(200, res)
-                except Exception as e:
-                    self._send_json(500, {"error": "backup_failed", "message": str(e)})
-                return
-
             self._send_json(404, {"error": "not_found", "message": f"未找到接口: {path}"})
 
     return RequestHandler
@@ -848,8 +742,7 @@ def main():
     parser.add_argument("--config", type=str, help="配置文件路径")
     parser.add_argument("--host", type=str, help="绑定主机地址 (默认 127.0.0.1)")
     parser.add_argument("--port", type=int, help="绑定服务端口 (默认 8765)")
-    parser.add_argument("--read-only", action="store_true", help="允许本机回环只读浏览，禁止看板写入")
-    parser.add_argument("--no-browser", action="store_true", help="启动时不自动打开浏览器")
+    parser.add_argument("--read-only", action="store_true", help="允许本机回环只读浏览，禁止台账写入")
     parser.add_argument("--check-consistency", action="store_true", help="检查 Markdown、SQLite 与 metadata.json 一致性后退出")
     parser.add_argument("--rebuild-index", action="store_true", help="以 Markdown 文件为事实源全量重建索引后退出")
     parser.add_argument("--export-agent-context", type=str, help="按模块导出 Agent 治理 Prompt Markdown 后退出")
@@ -892,7 +785,7 @@ def main():
         except (ValueError, OSError):
             pass
     url_host = f"[{host}]" if ":" in host else host
-    url = f"http://{url_host}:{httpd.server_port}/dashboard.html"
+    url = f"http://{url_host}:{httpd.server_port}"
     print("LOOMWARD_READY " + json.dumps({"port": httpd.server_port, "host": host}, ensure_ascii=False), flush=True)
     print("=" * 64)
     print(f"  {config.project_name} - 服务已启动")
@@ -901,9 +794,6 @@ def main():
     print(f"  数据库:   {config.database_path}")
     print(f"  安全策略: 绑定主机={host} | 最大请求体=10MB | 暂存区保护=已启用")
     print("=" * 64)
-
-    if not args.no_browser:
-        webbrowser.open(url)
 
     try:
         httpd.serve_forever()

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // This file is part of LoomWard (织盾) and is licensed under GNU AGPLv3 with Additional Terms (see LICENSE and LICENSE-ADDITIONAL_TERMS-zh-CN.md; ref: LICENSE-ADDITIONAL_TERMS-en.md).
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { officialToolScopes, validateConsolePanelDecl } from '@loomward/shared';
 import {
   VALID_TOPIC_ID_RE,
@@ -16,26 +14,6 @@ export {
   createDecisionsServiceClient,
   isValidTopicId,
 } from './service-manager.mjs';
-
-const SERVICE_DIR = path.resolve(import.meta.dirname, '..', 'service');
-
-function isRegularFileSync(filePath) {
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export function hasStandaloneDashboardHtml(webDir = null) {
-  if (typeof webDir === 'string' && webDir.trim()) {
-    return isRegularFileSync(path.join(path.resolve(webDir.trim()), 'dashboard.html'));
-  }
-  return (
-    isRegularFileSync(path.join(SERVICE_DIR, 'core', 'web', 'dashboard.html'))
-    || isRegularFileSync(path.join(SERVICE_DIR, 'web', 'dashboard.html'))
-  );
-}
 
 export const name = 'plugin-decisions';
 
@@ -243,7 +221,6 @@ export async function apply(ctx, config = {}) {
           const current = checked?.revision === summary.revision;
           const consistent = current && checked.consistent === true;
           const checkLabel = !checked ? '尚未核查' : !current ? '台账已更新，待复核' : consistent ? '一致' : '发现差异';
-          const standalone = Boolean(config.baseUrl && !config.spawnService && !config.serviceToken && hasStandaloneDashboardHtml(config.webDir));
           return {
             status: consistent ? 'ok' : 'warn',
             summary: [
@@ -262,13 +239,9 @@ export async function apply(ctx, config = {}) {
             },
             notices: [{
               tone: 'info',
-              text: standalone
-                ? '独立看板使用本机服务配置的访问权限。'
-                : '台账详情通过本机审批工具读取，可使用一致性检查工具核验当前版本。',
+              text: '台账详情通过本机审批工具读取，可使用一致性检查工具核验当前版本。',
             }],
-            links: standalone
-              ? [{ label: '打开独立决策台账', href: url }]
-              : [],
+            links: [],
           };
         } catch {
           return {
