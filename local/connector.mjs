@@ -201,7 +201,6 @@ async function main() {
     if (!executionMode) {
       throw new Error('Protected startup requires an installed execution mode and local approval.');
     }
-    const secrets = loadSecrets(stateDir, { fields: ['bridgeToken'] });
     delete process.env.AGENTDOCK_BRIDGE_TOKEN;
     const bundledRoot = path.resolve(import.meta.dirname, '..');
     const release = path.resolve(config.sourceRoot || bundledRoot);
@@ -215,25 +214,52 @@ async function main() {
     if (path.dirname(release) === stateDir && /^runtime-\d{8}-\d{6}-[a-f0-9]{8}$/.test(path.basename(release))) {
       verifyInstalledReleaseSync(release, { stateDir });
     }
+    let rpmDoc = null;
+    try {
+      rpmDoc = JSON.parse(await fs.readFile(path.join(release, 'rpm.json'), 'utf8'));
+    } catch {
+      rpmDoc = null;
+    }
+    const effectiveProfile = config.profile ?? rpmDoc?.profile ?? null;
+    const activeRootIds = Array.isArray(rpmDoc?.rootPlugins)
+      ? new Set(rpmDoc.rootPlugins.map(entry => entry?.id).filter(Boolean))
+      : new Set(
+          effectiveProfile === 'local-core'
+            ? ['host']
+            : effectiveProfile === 'desktop'
+              ? ['host', 'sandbox', 'console']
+              : ['host', 'sandbox', 'cloud-relay', 'console'],
+        );
+    const hasCloudRelay = activeRootIds.has('cloud-relay');
+    const hasSandbox = activeRootIds.has('sandbox');
+    let secrets = null;
+    let relay = null;
+    if (hasCloudRelay) {
+      secrets = loadSecrets(stateDir, { fields: ['bridgeToken'] });
+      relay = { origin: config.origin, bridgeToken: secrets.bridgeToken };
+    }
     const { startLoomWardDaemon } = await import(pathToFileURL(path.join(release, 'packages/host/src/daemon.mjs')).href);
     const port = Number.isSafeInteger(config.webuiPort) ? config.webuiPort : 18797;
     const daemon = await startLoomWardDaemon({
       rootDir: release,
       requireFrozenRpm: true,
+      ...(effectiveProfile ? { profile: effectiveProfile } : {}),
       origin: config.origin,
       stateDir,
       workspaceRoots: config.roots,
-      sandboxConfig: { ...config, stateDir, auditFile: path.join(stateDir, 'audit.jsonl') },
-      allowExec: config.allowExec === true,
-      allowOutbound: config.sandbox.allowOutbound === true,
-      relay: { origin: config.origin, bridgeToken: secrets.bridgeToken },
+      ...(hasSandbox ? {
+        sandboxConfig: { ...config, stateDir, auditFile: path.join(stateDir, 'audit.jsonl') },
+        allowExec: config.allowExec === true,
+        allowOutbound: config.sandbox?.allowOutbound === true,
+      } : {}),
+      ...(relay ? { relay } : {}),
       mcpHubBlockedOrigins: ['localhost', '127.0.0.1', '[::1]'].map(host => `http://${host}:${port}`),
       record: (event, fields) => reporter.record(event, fields),
       status: (online, options) => reporter.status(online, options),
     });
     reporter.getKernelSummary = daemon.getKernelSummary;
     await reporter.status(reporter.lastOnline === true, { force: true });
-    secrets.bridgeToken = undefined;
+    if (secrets) secrets.bridgeToken = undefined;
     const reportTimer = setInterval(() => { void reporter.status(reporter.lastOnline === true); }, 60000);
     reportTimer.unref();
     let stopping = false;

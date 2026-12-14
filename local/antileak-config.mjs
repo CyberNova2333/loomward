@@ -130,6 +130,31 @@ function assertAntileakDir(dir, requirePrivateState) {
   }
 }
 
+function ensureSafeAntileakDirSync(validState, dir, requirePrivateState) {
+  if (requirePrivateState) {
+    assertPrivateState(validState);
+  } else {
+    const parentStat = fs.lstatSync(validState, { throwIfNoEntry: false });
+    if (parentStat) {
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+        throw new Error('Anti-leak state directory must be an ordinary non-linked directory.');
+      }
+    } else if (hasSymlinkComponent(validState)) {
+      throw new Error('Anti-leak state directory must be an ordinary non-linked directory.');
+    }
+  }
+  const existingStat = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (existingStat) {
+    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+      throw new Error('Anti-leak state directory must be an ordinary non-linked directory.');
+    }
+  } else {
+    fs.mkdirSync(dir, { recursive: !requirePrivateState, mode: 0o700 });
+  }
+  assertAntileakDir(dir, requirePrivateState);
+  if (requirePrivateState && process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+}
+
 function isRegularNonSymlinkFileSync(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) return false;
   const trimmed = filePath.trim();
@@ -874,9 +899,7 @@ export function writeAntileakConfigSync(
   const filePath = antileakPolicyFilePath(validState);
   assertConfigOutsideWorkspace(filePath, roots);
   const dir = antileakStateDir(validState);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  assertAntileakDir(dir, requirePrivateState);
-  if (requirePrivateState && process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+  ensureSafeAntileakDirSync(validState, dir, requirePrivateState);
 
   const existing = readAntileakExistingDiskPolicySync(validState, {
     workspaceRoots: roots,
@@ -1592,9 +1615,7 @@ export async function runAntileakRefresh(
   const roots = workspaceRoots ?? loadWorkspaceRootsFromStateConfig(validState);
   const dir = antileakStateDir(validState);
   assertConfigOutsideWorkspace(dir, roots);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  assertAntileakDir(dir, requirePrivateState);
-  if (requirePrivateState && process.platform !== 'win32') fs.chmodSync(dir, 0o700);
+  ensureSafeAntileakDirSync(validState, dir, requirePrivateState);
 
   readAntileakConfigSync(validState, { workspaceRoots: roots, requirePrivateState });
   const env = buildSanitizedPythonEnv(validState, { includeRefreshAuth: true });

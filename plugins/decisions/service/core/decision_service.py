@@ -1075,13 +1075,13 @@ class DecisionService:
 
             # 2. 还原 live 目录下的所有文件
             for p in self.config.decisions_dir.glob("*.md"):
-                if p.name not in live_backups:
+                if p.name not in live_backups and not p.is_symlink():
                     try:
                         p.unlink()
                     except OSError:
                         pass
             for fname, content in live_backups.items():
-                (self.config.decisions_dir / fname).write_bytes(content)
+                self._atomic_write_bytes(self.config.decisions_dir / fname, content)
 
             # 3. 清理本轮归档生成的多余文件
             for archive_target, _ in archived_moves:

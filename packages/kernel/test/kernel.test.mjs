@@ -1413,3 +1413,99 @@ export async function apply(ctx, cfg) {
   assert.throws(() => process.kill(mounted.pid, 0), { code: 'ESRCH' });
   assert.equal(await fs.readFile(disposeMarker, 'utf8'), `disposed:${mounted.pid}`);
 });
+
+test('Phase 4 RPC framing checks MAX_RPC_LINE_BYTES per line and aborts immediately on AbortSignal', async t => {
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lw-kernel-rpc-'));
+  t.after(() => fs.rm(workDir, { recursive: true, force: true }));
+  const extEntry = path.join(workDir, 'ext.mjs');
+  await fs.writeFile(extEntry, [
+    'export function apply(ctx) {',
+    '  const payloadSize = 2_600_000;',
+    "  ctx.get('tool:provider@1').register('rpc-edge', {",
+    '    async callTool(name, args) {',
+    "      if (args?.mode === 'oversize-response') return { content: [{ type: 'text', text: 'x'.repeat(4_300_000) }] };",
+    "      if (args?.mode === 'raw-oversize-fd1') {",
+    '        delete process.stdout.write;',
+    '        process.stdout.write(JSON.stringify({ t: "evt", m: "noop", p: "z".repeat(4_300_000) }) + "\\n");',
+    '        await new Promise(r => setTimeout(r, 5000));',
+    '      }',
+    "      if (args?.mode === 'hang') { await new Promise(r => setTimeout(r, 15000)); return { ok: true }; }",
+    "      return { content: [{ type: 'text', text: 'ok' }] };",
+    '    },',
+    '    async callToolStream(name, args, { emit }) {',
+    '      if (args?.mode === "combined-chunks") {',
+    '        await emit({ type: "text", text: "a".repeat(payloadSize) });',
+    '        return { content: [{ type: "text", text: "b".repeat(payloadSize) }] };',
+    '      }',
+    "      return { content: [{ type: 'text', text: 'ok' }] };",
+    '    },',
+    '  });',
+    '}',
+    '',
+  ].join('\n'));
+
+  const sourceBytes = new TextEncoder().encode('rpc-root-v1');
+  const entryHash = await sha256Tagged(sourceBytes);
+  const rootContract = validateContractDecl({
+    schemaVersion: 1,
+    id: 'rpc-root',
+    kind: 'root-plugin',
+    version: '3.0.0-alpha.0',
+    executionBoundary: 'in-process-root',
+  });
+  const rpm = await createFrozenRpm({
+    target: 'runtime',
+    rootPlugins: [{ id: rootContract.id, version: rootContract.version, entryHash, provides: [] }],
+  });
+  const { control } = await createLoomWardKernel({
+    rpm,
+    roots: [{ id: rootContract.id, contract: rootContract, bytes: async () => sourceBytes, load: async () => ({ name: 'rpc-root', apply() {} }) }],
+  });
+  t.after(() => control.stop());
+
+  await control.mountExtensionUnit({
+    contract: {
+      schemaVersion: 1,
+      id: 'rpc-edge-ext',
+      kind: 'extension-plugin',
+      version: '3.0.0-alpha.0',
+      executionBoundary: 'out-of-process',
+      provides: ['tool:rpc-edge'],
+      consumes: ['tool:provider@1'],
+      registers: [{ slot: 'tool:provider@1', name: 'rpc-edge' }],
+    },
+    entryPath: extEntry,
+    config: {},
+    trust: { autoApproveTrusted: true },
+  });
+
+  const provider = control.slots.toolProvider.entries().find(e => e.name === 'rpc-edge')?.impl;
+  assert.ok(provider);
+
+  const chunks = [];
+  const res = await provider.callToolStream('mcp__rpc__test', { mode: 'combined-chunks' }, {
+    emit: ch => { chunks.push(ch); },
+  });
+  assert.equal(chunks.length, 1);
+  assert.equal(chunks[0].text.length, 2_600_000);
+  assert.equal(res.content[0].text.length, 2_600_000);
+
+  const ac = new AbortController();
+  const t0 = Date.now();
+  setTimeout(() => ac.abort(new Error('fast abort')), 30);
+  await assert.rejects(
+    () => provider.callTool('mcp__rpc__test', { mode: 'hang' }, { signal: ac.signal }),
+    /fast abort/,
+  );
+  assert.ok(Date.now() - t0 < 2000, 'External AbortSignal must reject promptly without waiting for RPC timeout');
+
+  await assert.rejects(
+    () => provider.callTool('mcp__rpc__test', { mode: 'oversize-response' }),
+    /RPC frame budget/i,
+  );
+
+  await assert.rejects(
+    () => provider.callTool('mcp__rpc__test', { mode: 'raw-oversize-fd1' }),
+    /RPC line limit/i,
+  );
+});

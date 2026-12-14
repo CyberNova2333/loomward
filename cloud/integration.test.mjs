@@ -268,6 +268,33 @@ test('Worker enforces OAuth, browser-bound consent, PKCE, scopes and an authenti
   assert.equal(preflight.status, 204);
   const allowHeaders = preflight.headers.get('access-control-allow-headers') || '';
   assert.ok(allowHeaders.includes('X-LoomWard-Stream'), `Expected X-LoomWard-Stream in ${allowHeaders}`);
+
+  // Lowercase + tab Bearer header (RFC 6750) for stop_command must still enter isolated stop lane when MCP lane is full.
+  held.length = 0;
+  const execHeadersForStop = await grantHeaders('computer:read computer:execute');
+  const stopHoldCalls = Array.from({ length: 16 }, (_, id) => request('/mcp', {
+    method: 'POST',
+    headers: execHeadersForStop,
+    body: JSON.stringify({ jsonrpc: '2.0', id: `stop-hold-${id}`, method: 'test/hold' }),
+  }));
+  const holdDeadline = Date.now() + 5000;
+  while (held.length < 16 && Date.now() < holdDeadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(held.length, 16);
+  const stopTok = execHeadersForStop.authorization.replace(/^Bearer /i, '');
+  const stopRes = await request('/mcp', {
+    method: 'POST',
+    headers: { ...execHeadersForStop, authorization: `bearer\t${stopTok}` },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'stop-rfc6750-tab',
+      method: 'tools/call',
+      params: { name: 'stop_command', arguments: { command_id: '11111111-1111-4111-8111-111111111111' } },
+    }),
+  });
+  assert.equal(stopRes.status, 200, 'Lowercase+tab Bearer stop_command should route via isolated stop lane');
+  for (const item of held) socket.send(JSON.stringify({ type: 'response', id: item.id, body: { jsonrpc: '2.0', id: item.body.id, result: {} } }));
+  await Promise.all(stopHoldCalls);
+  held.length = 0;
 });
 
 test('Worker fails closed with HTTP 503 when RATE_LIMITER DO binding is absent (no silent downgrade)', { timeout: 30000 }, async t => {

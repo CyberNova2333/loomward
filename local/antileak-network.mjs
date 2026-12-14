@@ -136,7 +136,7 @@ export function writePrivateJsonAtomicSync(targetPath, payload) {
 }
 
 function resolveProxyUrlFromEnv(env = process.env) {
-  const raw = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || env.ALL_PROXY || env.all_proxy || '';
+  const raw = env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy || '';
   const trimmed = String(raw).trim();
   if (!trimmed) return null;
   let parsed;
@@ -149,6 +149,27 @@ function resolveProxyUrlFromEnv(env = process.env) {
     throw new AntileakFatalError(`Unsupported proxy URL scheme: ${parsed.protocol}`);
   }
   return parsed.href;
+}
+
+function shouldBypassNoProxy(hostname, port = '443', env = process.env) {
+  const raw = String(env.NO_PROXY || env.no_proxy || '').trim();
+  if (!raw) return false;
+  const host = String(hostname || '').toLowerCase();
+  for (const part of raw.split(',')) {
+    let rule = part.trim().toLowerCase();
+    if (!rule) continue;
+    if (rule === '*') return true;
+    if (rule.includes(':') && !rule.startsWith('[')) {
+      const idx = rule.lastIndexOf(':');
+      const rulePort = rule.slice(idx + 1);
+      if (rulePort && rulePort !== String(port)) continue;
+      rule = rule.slice(0, idx);
+    }
+    rule = rule.replace(/^\./, '');
+    if (!rule) continue;
+    if (host === rule || host.endsWith(`.${rule}`)) return true;
+  }
+  return false;
 }
 
 function isTlsHandshakeFailure(error) {
@@ -227,13 +248,13 @@ export async function fetchTrustedJson(
     throw new AntileakFatalError(`Host "${host}" is not in the trusted private source allowlist.`);
   }
 
-  const proxyUrl = resolveProxyUrlFromEnv(env);
+  const rawProxyUrl = resolveProxyUrlFromEnv(env);
+  const proxyUrl = rawProxyUrl && !shouldBypassNoProxy(host, '443', env) ? rawProxyUrl : null;
   let dispatcher;
   if (proxyUrl) {
     dispatcher = new EnvHttpProxyAgent({
-      httpProxy: proxyUrl,
       httpsProxy: proxyUrl,
-      noProxy: env.NO_PROXY || env.no_proxy || '',
+      noProxy: '',
       connect: { ...OUTBOUND_TLS_OPTIONS },
       requestTls: { ...OUTBOUND_TLS_OPTIONS },
       proxyTls: { ...OUTBOUND_TLS_OPTIONS },
@@ -918,14 +939,47 @@ export async function resolvePrivateReposNode(
     return 'error';
   }
 
+  const runGhRepoFn = runGh
+    ? async (args, o) => {
+        try {
+          const out = await runGh(args, o);
+          return typeof out === 'string' ? { ok: true, stdout: out } : { ok: false, status: 'error' };
+        } catch (error) {
+          const text = `${error?.stdout || ''}\n${error?.stderr || ''}\n${error?.message || ''}`;
+          const is404 = error?.statusCode === 404 || /\bHTTP\s+404\b|"status":\s*"?404\b|404\s+Not\s+Found/i.test(text);
+          const is403NonRateLimit = (error?.statusCode === 403 || /\bHTTP\s+403\b/i.test(text)) && !/rate[\s_-]?limit/i.test(text);
+          return { ok: false, status: (is404 || is403NonRateLimit) ? 'absent' : 'error' };
+        }
+      }
+    : async (args, o) => {
+        try {
+          const { stdout } = await execFileAsync('gh', ['api', ...args], {
+            shell: false,
+            windowsHide: true,
+            timeout: o?.timeoutMs ?? timeoutMs,
+            maxBuffer: MAX_HTTP_BODY_BYTES,
+            encoding: 'utf8',
+            signal: o?.signal ?? signal,
+            env,
+          });
+          return { ok: true, stdout };
+        } catch (error) {
+          const text = `${error?.stdout || ''}\n${error?.stderr || ''}\n${error?.message || ''}`;
+          const is404 = /\bHTTP\s+404\b|"status":\s*"?404\b|404\s+Not\s+Found/i.test(text);
+          const is403NonRateLimit = /\bHTTP\s+403\b/i.test(text) && !/rate[\s_-]?limit/i.test(text);
+          return { ok: false, status: (is404 || is403NonRateLimit) ? 'absent' : 'error' };
+        }
+      };
+
   async function ghRepoApi(owner, repo) {
     if (!owner || owner === '.' || owner === '..' || !repo || repo === '.' || repo === '..') return 'skip';
-    const raw = await runGhFn(['repos/' + safeSeg(owner) + '/' + safeSeg(repo), '--jq', '.private'], { timeoutMs });
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
+    const res = await runGhRepoFn(['repos/' + safeSeg(owner) + '/' + safeSeg(repo), '--jq', '.private'], { timeoutMs });
+    if (res.ok && typeof res.stdout === 'string') {
+      const trimmed = res.stdout.trim();
       if (trimmed === 'true') return 'private';
       if (trimmed === 'false') return 'public';
     }
+    if (!res.ok && res.status === 'absent') return 'skip';
     return 'error';
   }
 
@@ -949,7 +1003,7 @@ export async function resolvePrivateReposNode(
 
     const results = [];
     if (useGithub) {
-      if (!owners.length || (useTokens && toks.size === 0) || (!useGh && toks.size === 0)) {
+      if (!owners.length || (!useGh && toks.size === 0)) {
         results.push({ status: 'error', owner: '' });
       } else {
         const slash = name.indexOf('/');
@@ -962,8 +1016,7 @@ export async function resolvePrivateReposNode(
         let anyPublic = null;
         for (const o of targetOwners) {
           let r = 'skip';
-          if (useGh) r = await ghRepoApi(o, repoName);
-          if (r === 'skip' && useTokens && toks.size > 0) {
+          if (useTokens && toks.size > 0) {
             const preferredToks = [];
             for (const [k, v] of toks.entries()) {
               if ((tokenOwners[k] || []).some(to => String(to).toLowerCase() === o.toLowerCase())) {
@@ -978,6 +1031,14 @@ export async function resolvePrivateReposNode(
                 break;
               }
               if (apiR === 'error') r = 'error';
+            }
+          }
+          if (r !== 'private' && r !== 'public' && useGh) {
+            const ghR = await ghRepoApi(o, repoName);
+            if (ghR === 'private' || ghR === 'public') {
+              r = ghR;
+            } else if (ghR === 'error') {
+              r = 'error';
             }
           }
           if (r === 'private') {

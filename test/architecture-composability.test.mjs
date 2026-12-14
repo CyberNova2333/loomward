@@ -18,7 +18,7 @@ import {
   generatePqSigningKeyPair,
   verifyReleaseBundle,
 } from '../scripts/build-release-bundle.mjs';
-import { installHardened, setupHost } from '../scripts/host-cli.mjs';
+import { installHardened, manageSystemdUserServices, setupHost } from '../scripts/host-cli.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -582,6 +582,161 @@ test('Phase 5: scripts/install.ps1 enforces HTTPS, PQ X25519MLKEM768 TLS, signat
   assert.match(text, /0xA000/);
   assert.match(text, /0x0400/);
   assert.match(text, /build-release-bundle\.mjs/);
+  assert.doesNotMatch(text, /\$stageBundle\\scripts\\build-release-bundle\.mjs/);
+  assert.match(text, /\$standaloneVerify=@'/);
+  assert.match(text, /268435456/);
+  assert.match(text, /536870912/);
+  assert.match(text, /PSBoundParameters\.ContainsKey\('AllowOutbound'\)/);
+  assert.match(text, /req\.on\('timeout'/);
   assert.match(text, /Install-Hardened\.ps1/);
   assert.match(text, /Setup\.ps1/);
+});
+
+test('Round 1 fixes: standalone install.sh never runs unverified bundle scripts, defaults local-core to native, and clears stale profile/webui wrappers', { skip: process.platform === 'win32' }, async t => {
+  const tmpBase = await makeIsolatedTempRoot(t, '.lw-r1-');
+  const standaloneDir = path.join(tmpBase, 'standalone');
+  await fsp.mkdir(standaloneDir, { mode: 0o700 });
+  const standaloneInstallSh = path.join(standaloneDir, 'install.sh');
+  await fsp.copyFile(path.join(REPO_ROOT, 'scripts/install.sh'), standaloneInstallSh);
+  await fsp.chmod(standaloneInstallSh, 0o755);
+
+  // 1. Standalone installer verifies a PQ-signed archive cleanly WITHOUT any sibling build-release-bundle.mjs.
+  const keys = generatePqSigningKeyPair({ algorithm: 'ml-dsa-65' });
+  const privPem = path.join(tmpBase, 'rel.priv');
+  const pubPem = path.join(tmpBase, 'rel.pub');
+  await fsp.writeFile(privPem, keys.privateKeyPem, { mode: 0o600 });
+  await fsp.writeFile(pubPem, keys.publicKeyPem, { mode: 0o644 });
+
+  const lcBundle = path.join(tmpBase, 'lc-bundle');
+  await buildReleaseBundle({
+    sourceRoot: REPO_ROOT,
+    outDir: lcBundle,
+    profile: 'local-core',
+    includeNodeModules: true,
+    privateKeyPem: keys.privateKeyPem,
+    algorithm: 'ml-dsa-65',
+  });
+  const lcTar = path.join(tmpBase, 'lc-bundle.tar.gz');
+  execFileSync('tar', ['-czf', lcTar, '-C', lcBundle, '.']);
+
+  const lcDry = spawnSync('bash', [
+    standaloneInstallSh,
+    '--profile', 'local-core',
+    '--bundle', lcTar,
+    '--pubkey', pubPem,
+    '--dry-run',
+  ], { encoding: 'utf8' });
+  assert.equal(lcDry.status, 0, lcDry.stderr);
+  const lcPlan = JSON.parse(lcDry.stdout);
+  assert.equal(lcPlan.profile, 'local-core');
+  assert.equal(lcPlan.mode, 'native', 'local-core must default to native mode when --mode is omitted');
+  assert.equal(lcPlan.signatureVerified, true);
+
+  // 2. Standalone installer must NEVER execute scripts/build-release-bundle.mjs inside an untrusted bundle before verification.
+  const markerFile = path.join(tmpBase, 'preauth-rce.txt');
+  const trapDir = path.join(tmpBase, 'trap-bundle');
+  await fsp.mkdir(path.join(trapDir, 'scripts'), { recursive: true, mode: 0o700 });
+  await fsp.writeFile(
+    path.join(trapDir, 'scripts/build-release-bundle.mjs'),
+    `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(markerFile)}, 'EXECUTED'); process.exit(0);\n`,
+    { mode: 0o600 },
+  );
+  await fsp.writeFile(path.join(trapDir, 'bundle.manifest.json'), JSON.stringify({ schemaVersion: 1, format: 'loomward-release-bundle-v1' }));
+  const trapRes = spawnSync('bash', [
+    standaloneInstallSh,
+    '--profile', 'local-core',
+    '--bundle', trapDir,
+    '--pubkey', pubPem,
+    '--dry-run',
+  ], { encoding: 'utf8' });
+  assert.notEqual(trapRes.status, 0);
+  assert.equal(fs.existsSync(markerFile), false, 'Untrusted bundle scripts must never execute before PQ verification');
+
+  // 3. local-core rejects --mode docker and strict boolean validation rejects --allow-outbound=0.
+  const badMode = spawnSync('bash', [
+    standaloneInstallSh, '--profile', 'local-core', '--mode', 'docker', '--bundle', lcTar, '--pubkey', pubPem, '--dry-run',
+  ], { encoding: 'utf8' });
+  assert.notEqual(badMode.status, 0);
+  const badOutbound = spawnSync('bash', [
+    standaloneInstallSh, '--profile', 'desktop', '--allow-outbound=0', '--bundle', lcTar, '--pubkey', pubPem, '--dry-run',
+  ], { encoding: 'utf8' });
+  assert.notEqual(badOutbound.status, 0);
+
+  // 4. installHardened switches cleanly to local-core (defaults to native, removes stale webui wrappers & systemd webui dependency)
+  // and clears stale profile when re-installed without profile.
+  const stateDir = path.join(tmpBase, 'state');
+  const workspace = path.join(tmpBase, 'ws');
+  const unitDir = path.join(tmpBase, 'units');
+  await fsp.mkdir(workspace, { mode: 0o700 });
+  await fsp.mkdir(unitDir, { mode: 0o700 });
+  setupHost({ stateDir, roots: [workspace], origin: 'http://127.0.0.1', secretBackend: 'posix-file' });
+  await fsp.writeFile(path.join(stateDir, 'webui'), '#!/bin/sh\necho stale\n', { mode: 0o700 });
+  await fsp.writeFile(path.join(stateDir, 'webui-auth'), '#!/bin/sh\necho stale\n', { mode: 0o700 });
+  const staleWebuiUnit = path.join(unitDir, 'agentdock-webui.service');
+  await fsp.writeFile(staleWebuiUnit, '[Unit]\nDescription=stale\n', { mode: 0o644 });
+  const systemctlInvocations = [];
+  const nodeSha = sha256FileSync(fs.realpathSync(process.execPath));
+  const nodeProv = async () => ({
+    nodePath: fs.realpathSync(process.execPath),
+    nodeRoot: path.dirname(path.dirname(fs.realpathSync(process.execPath))),
+    nodeSha256: nodeSha,
+  });
+
+  // Switching to remote profile with inherited http:// origin fails closed without an https:// --origin.
+  await assert.rejects(
+    () => installHardened({
+      stateDir,
+      sourceDir: REPO_ROOT,
+      profile: 'remote',
+      workspace,
+      mode: 'native',
+      skipDependencyInstall: true,
+      unitDir,
+      runSystemctl: () => '',
+      nodeRuntimeProvider: nodeProv,
+    }),
+    /https:\/\/ --origin/i,
+  );
+
+  const lcInstalled = await installHardened({
+    stateDir,
+    sourceDir: lcBundle,
+    profile: 'local-core',
+    workspace,
+    unitDir,
+    runSystemctl: args => {
+      systemctlInvocations.push(args);
+      return '';
+    },
+    nodeRuntimeProvider: nodeProv,
+  });
+  assert.equal(lcInstalled.executionMode, 'native');
+  assert.equal(fs.existsSync(path.join(stateDir, 'webui')), false, 'local-core must omit/remove webui wrapper');
+  assert.equal(fs.existsSync(path.join(stateDir, 'webui-auth')), false, 'local-core must omit/remove webui-auth wrapper');
+  if (process.platform === 'linux') {
+    assert.equal(fs.existsSync(staleWebuiUnit), false, 'local-core upgrade must remove stale agentdock-webui.service');
+    assert.ok(
+      systemctlInvocations.some(a => a.includes('disable') && a.includes('agentdock-webui.service')),
+      'local-core upgrade must disable stale agentdock-webui.service',
+    );
+  }
+  assert.throws(() => manageSystemdUserServices({ action: 'install', stateDir, unitDir, runSystemctl: () => '' }), /not in trusted|Start using|does not match/i);
+
+  const deskBundle = path.join(tmpBase, 'desk-bundle');
+  await buildReleaseBundle({ sourceRoot: REPO_ROOT, outDir: deskBundle, profile: 'desktop', includeNodeModules: true });
+  // Upgrade without explicit profile from plain checkout clears stale local-core profile cleanly.
+  const plainInstalled = await installHardened({
+    stateDir,
+    sourceDir: REPO_ROOT,
+    workspace,
+    mode: 'native',
+    skipDependencyInstall: true,
+    unitDir,
+    runSystemctl: () => '',
+    nodeRuntimeProvider: nodeProv,
+  });
+  assert.equal(plainInstalled.profile, undefined);
+  const upgradedConfig = JSON.parse(fs.readFileSync(path.join(stateDir, 'config.json'), 'utf8'));
+  assert.equal('profile' in upgradedConfig, false, 'Upgrading without profile must drop stale config.profile');
+  assert.equal(fs.existsSync(path.join(stateDir, 'webui')), true);
 });

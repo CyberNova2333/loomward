@@ -607,14 +607,21 @@ if os.name == 'posix':
     assert 'metadata_json_error' in big_report, big_report
     meta_path.write_bytes(saved_meta)
 
-    # 3d. rollback_full except cleanup restores metadata.json atomically via temp file + os.replace (never through symlink)
+    # 3d. rollback_full except cleanup restores metadata.json AND live_backups markdown files atomically via temp file + os.replace (never through symlink)
     canary = base_dir / 'canary.json'
     canary.write_bytes(b'CANARY_UNTOUCHED')
+    md_path = cfg.decisions_dir / 'adr-r9-rounds.md'
+    saved_md = md_path.read_bytes()
+    md_canary = base_dir / 'canary.md'
+    md_canary.write_bytes(b'MD_CANARY_UNTOUCHED')
     rev_id = svc.db.get_revisions(limit=1)[0]['rev_id']
     def swap_to_symlink_and_fail(*args, **kwargs):
         if meta_path.exists() or meta_path.is_symlink():
             meta_path.unlink()
         os.symlink(canary, meta_path)
+        if md_path.exists() or md_path.is_symlink():
+            md_path.unlink()
+        os.symlink(md_canary, md_path)
         raise RuntimeError('simulated sync failure')
     with mock.patch.object(svc.recovery, 'sync_metadata_json', side_effect=swap_to_symlink_and_fail):
         try:
@@ -623,8 +630,11 @@ if os.name == 'posix':
         except RuntimeError:
             pass
     assert canary.read_bytes() == b'CANARY_UNTOUCHED'
+    assert md_canary.read_bytes() == b'MD_CANARY_UNTOUCHED'
     assert not meta_path.is_symlink()
+    assert not md_path.is_symlink()
     assert meta_path.read_bytes() == saved_meta
+    assert md_path.read_bytes() == saved_md
 
 print('DECISIONS_PY_R9_OK')
 `;

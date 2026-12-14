@@ -14,6 +14,7 @@ param(
   [string[]]$ServiceName,
   [switch]$ClearServices,
   [string]$Profile,
+  [string]$Origin,
   [switch]$UseBundledDependencies
 )
 $ErrorActionPreference='Stop'
@@ -34,17 +35,34 @@ if(Test-Path -LiteralPath $bundleManifestPath){
   }
 }
 $effectiveProfile=if($Profile){$Profile}elseif($bundleMeta -and $bundleMeta.profile){([string]$bundleMeta.profile).Trim().ToLowerInvariant()}else{$null}
+$hasSandbox=(-not $effectiveProfile) -or ($effectiveProfile -ne 'local-core')
+$hasConsole=(-not $effectiveProfile) -or ($effectiveProfile -in @('desktop','full'))
+if($PSBoundParameters.ContainsKey('Origin')){
+  if([string]::IsNullOrWhiteSpace($Origin) -or $Origin -match '\s'){throw 'Configured -Origin must be a valid URL without whitespace.'}
+  if($effectiveProfile -eq 'remote' -and $Origin -cnotmatch '^https://[^\s]+$'){throw 'Remote profile requires an https:// -Origin URL.'}
+  if($Origin -cnotmatch '^https?://[^\s]+$'){throw 'Configured -Origin must use http:// or https://.'}
+}
 $statePath=Assert-PrivateState $StateDir
 $configFile=Join-Path $statePath 'config.json'
 Assert-WriteProtectedPath $configFile
 $previous=Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+if($effectiveProfile -eq 'remote'){
+  $effOrigin=if($PSBoundParameters.ContainsKey('Origin')){$Origin}else{$previous.origin}
+  if([string]::IsNullOrWhiteSpace($effOrigin) -or $effOrigin -cnotmatch '^https://[^\s]+$'){
+    throw 'Remote profile requires an https:// -Origin URL.'
+  }
+}
 $previousMode=Get-ProtectedExecutionMode $previous
 if(-not $PSBoundParameters.ContainsKey('Mode')){
-  if($previousMode){$Mode=$previousMode}
+  if(-not $hasSandbox){$Mode='native'}
+  elseif($previousMode){$Mode=$previousMode}
   elseif($null -ne $previous.executionMode){throw 'Invalid active execution mode.'}
   else{$Mode='docker'}
 }
 $Mode=$Mode.ToLowerInvariant()
+if(-not $hasSandbox -and $Mode -eq 'docker'){
+  throw "Profile '$effectiveProfile' excludes the 'sandbox' component and requires -Mode native."
+}
 if($Mode -eq 'native' -and ($PSBoundParameters.ContainsKey('Image') -or $PSBoundParameters.ContainsKey('Context') -or $PSBoundParameters.ContainsKey('AllowOutbound'))){
   throw 'Docker image, context and network options apply only to Docker mode.'
 }
@@ -147,6 +165,8 @@ if($effectiveProfile -and (Test-Path -LiteralPath (Join-Path $source 'components
   $dirsJson=(& $node --input-type=module -e $resolverScript $source $effectiveProfile | Out-String).Trim()
   if($LASTEXITCODE -ne 0 -or -not $dirsJson){throw 'Failed to resolve component profile closure.'}
   $selectedPackageDirs=@($dirsJson | ConvertFrom-Json)
+}elseif($effectiveProfile){
+  throw "Profile '$effectiveProfile' requested, but components.manifest.json is missing under $source."
 }
 foreach($folder in @('local','scripts')){Copy-FilteredTree (Join-Path $source $folder) (Join-Path $destination $folder)}
 foreach($folder in @('packages','plugins')){
@@ -200,14 +220,15 @@ if($Mode -eq 'docker'){
   $execEnabled=($previousMode -ne 'docker' -or [object]::Equals($old.allowExec,$true))
   $sandbox=@{enabled=$true;image=$imageId;dockerPath=$docker;context=$Context;allowOutbound=[bool]$AllowOutbound}
 }
+$configOrigin=if($PSBoundParameters.ContainsKey('Origin')){$Origin}else{$old.origin}
 $config=@{
-  origin=$old.origin;executionMode=$Mode;roots=$workspaceRoots;defaultCwd=$workspacePath;allowExec=$execEnabled
+  origin=$configOrigin;executionMode=$Mode;roots=$workspaceRoots;defaultCwd=$workspacePath;allowExec=$execEnabled
   sourceRoot=$destination;nodePath=$node;nodeRoot=$nodeRuntime.nodeRoot;nodeSha256=$nodeRuntime.nodeSha256;requireLocalApproval=$true
   nativeServices=$nativeServices;sandbox=$sandbox
 }
 if($effectiveProfile){$config['profile']=$effectiveProfile}
 foreach($field in $old.PSObject.Properties){
-  if(-not $config.ContainsKey($field.Name)){$config[$field.Name]=$field.Value}
+  if(-not $config.ContainsKey($field.Name) -and $field.Name -ne 'profile'){$config[$field.Name]=$field.Value}
 }
 # Replace files on the same volume. File.Replace keeps readers on either complete version.
 function Publish-Text([string]$target,[string]$text) {
@@ -220,7 +241,9 @@ function Publish-Text([string]$target,[string]$text) {
 }
 $powershell=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $launcher=(Join-Path $destination 'scripts\Invoke-ActiveRelease.ps1').Replace('%','%%')
-foreach($action in @('Start','Stop','Status','Password','Approve','WebUI','WebUIAuth')) {
+$actions=@('Start','Stop','Status','Password','Approve')
+if($hasConsole){$actions+=@('WebUI','WebUIAuth')}
+foreach($action in $actions) {
   $suffix=if($action -in @('WebUI','WebUIAuth')){' %*'}else{''}
   $content='@echo off'+"`r`n"+'setlocal DisableDelayedExpansion'+"`r`n"+'chcp 65001 >nul'+"`r`n"+'"'+$powershell+'" -NoProfile -ExecutionPolicy RemoteSigned -File "'+$launcher+'" -Action '+$action+' -StateDir "'+$statePath.Replace('%','%%')+'"'+$suffix+"`r`n"
   Publish-Text (Join-Path $statePath ($action+'.cmd')) $content
@@ -254,6 +277,12 @@ Assert-ConnectorStopped $statePath
 Publish-Text ($destination+'.installation.json') $manifestText
 Publish-Text $manifestPath $manifestText
 Publish-Text $configFile ($config|ConvertTo-Json -Depth 100)
+if(-not $hasConsole){
+  foreach($staleCmd in @('WebUI.cmd','WebUIAuth.cmd')){
+    $stalePath=Join-Path $statePath $staleCmd
+    if(Test-Path -LiteralPath $stalePath){Remove-Item -LiteralPath $stalePath -Force -ErrorAction SilentlyContinue}
+  }
+}
 $summary=[ordered]@{runtime=$destination;executionMode=$Mode;workspace=$workspacePath;roots=$workspaceRoots;image=$imageId;context=$sandbox.context;allowOutbound=[bool]$sandbox.allowOutbound;rpmManifestHash=$rpmManifestHash;started=$false}
 if($effectiveProfile){$summary['profile']=$effectiveProfile}
 [pscustomobject]$summary|ConvertTo-Json

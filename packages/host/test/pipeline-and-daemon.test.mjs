@@ -1757,3 +1757,40 @@ test('Phase 4: daemon.stop() cleanly terminates all out-of-process extension wor
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   }
 });
+
+test('Phase 6 external-adapters propagates effectiveBlockedOrigins from daemon to client calls', async t => {
+  const http = await import('node:http');
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const blockedOrigin = `http://127.0.0.1:${port}`;
+
+  const { stateDir, workspace } = await makeTempState(t);
+  await assert.rejects(
+    () => startLoomWardDaemon({
+      rootDir: REPO_ROOT,
+      stateDir,
+      workspaceRoots: [workspace],
+      sandboxRuntime: createFakeSandboxRuntime(),
+      enableMcpHub: false,
+      enableAntileak: false,
+      enableAdapters: true,
+      mcpHubBlockedOrigins: [blockedOrigin],
+      adaptersConfig: {
+        cloudforge: {
+          origin: blockedOrigin,
+          allowLoopbackHttp: true,
+          accessToken: 'cf-test-token',
+        },
+      },
+    }),
+    /blockedOrigins/i,
+  );
+  assert.equal(hits, 0, 'Loopback server must never receive a request for a blocked origin');
+});

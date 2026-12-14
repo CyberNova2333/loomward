@@ -2709,7 +2709,7 @@
         { name: "config.expectedOwners", type: "string[]", required: false, description: "R1 \u79C1\u6709\u4ED3\u5F52\u5C5E\u8005\u767D/\u7EA2\u540D\u5355\u6838\u5BF9\u6E05\u5355" },
         { name: "config.exemptTools", type: "string[]", required: false, description: "\u58F0\u660E\u4E3A\u751F\u547D\u5468\u671F\u63A7\u5236\u800C\u4E0D\u89E6\u72AF\u89C4\u5219\u7684\u8C41\u514D\u5DE5\u5177\u540D" }
       ],
-      bounds: ["\u9501\u5B9A private_cache / refresh_script \u8DEF\u5F84\u9632 WebUI \u7BE1\u6539", "\u5F02\u5E38\u6B63\u5219\u7ACB\u65F6\u8FD4\u56DE 400 \u5E76\u62D2\u7EDD\u843D\u76D8"]
+      bounds: ["\u9501\u5B9A private_cache \u8DEF\u5F84\u9632 WebUI \u7BE1\u6539", "\u5F02\u5E38\u6B63\u5219\u7ACB\u65F6\u8FD4\u56DE 400 \u5E76\u62D2\u7EDD\u843D\u76D8"]
     },
     {
       id: "fencing-test",

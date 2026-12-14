@@ -546,9 +546,16 @@ export async function startLoomWardDaemon({
       mandatory: adaptersMandatory,
       buildConfig: () => {
         if (adaptersFile.error) throw adaptersFile.error;
+        const fileCfg = adaptersFile.config ?? {};
+        const userCfg = adaptersConfig && typeof adaptersConfig === 'object' ? adaptersConfig : {};
         return {
-          ...(adaptersFile.config ?? {}),
-          ...(adaptersConfig && typeof adaptersConfig === 'object' ? adaptersConfig : {}),
+          ...fileCfg,
+          ...userCfg,
+          blockedOrigins: [
+            ...effectiveBlockedOrigins,
+            ...(Array.isArray(fileCfg.blockedOrigins) ? fileCfg.blockedOrigins : []),
+            ...(Array.isArray(userCfg.blockedOrigins) ? userCfg.blockedOrigins : []),
+          ],
         };
       },
     });

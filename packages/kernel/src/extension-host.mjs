@@ -334,18 +334,25 @@ export async function spawnExtensionWorker({
   let stdoutBuf = '';
   if (child.stdout) {
     child.stdout.on('data', chunk => {
+      if (crashed) return;
       stdoutBuf += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
-      if (Buffer.byteLength(stdoutBuf, 'utf8') > MAX_RPC_LINE_BYTES) {
-        crashed = true;
-        rejectAllPending(`Extension worker "${contract.id}" exceeded RPC line limit.`);
-        try { child.kill('SIGKILL'); } catch {}
-        return;
-      }
       let nlIdx;
       while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
         const line = stdoutBuf.slice(0, nlIdx).replace(/\r$/, '');
         stdoutBuf = stdoutBuf.slice(nlIdx + 1);
+        if (Buffer.byteLength(line, 'utf8') > MAX_RPC_LINE_BYTES) {
+          crashed = true;
+          rejectAllPending(`Extension worker "${contract.id}" exceeded RPC line limit.`);
+          try { child.kill('SIGKILL'); } catch {}
+          return;
+        }
         if (line) handleInboundFrame(line);
+        if (crashed) return;
+      }
+      if (Buffer.byteLength(stdoutBuf, 'utf8') > MAX_RPC_LINE_BYTES) {
+        crashed = true;
+        rejectAllPending(`Extension worker "${contract.id}" exceeded RPC line limit.`);
+        try { child.kill('SIGKILL'); } catch {}
       }
     });
   }
@@ -392,18 +399,39 @@ export async function spawnExtensionWorker({
       return Promise.reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
     }
     const id = nextId++;
+    if (signal?.aborted) {
+      const err = signal.reason instanceof Error
+        ? signal.reason
+        : new Error(`Extension worker RPC "${method}" aborted.`);
+      if (!err.code) err.code = 'ABORT_ERR';
+      return Promise.reject(err);
+    }
+
     return new Promise((resolve, reject) => {
       let chunkQueue = Promise.resolve();
       let chunkError = null;
       let aborted = false;
 
-      const onAbort = () => {
+      const sendAbort = () => {
         if (aborted) return;
         aborted = true;
         writeFrame({ t: 'evt', m: 'req.abort', p: { id } });
       };
+      const onSignalAbort = () => {
+        sendAbort();
+        const entry = pending.get(id);
+        if (!entry) return;
+        pending.delete(id);
+        clearTimeout(entry.timer);
+        entry.cleanupAbort?.();
+        const err = signal?.reason instanceof Error
+          ? signal.reason
+          : new Error(`Extension worker RPC "${method}" aborted.`);
+        if (!err.code) err.code = 'ABORT_ERR';
+        entry.reject(err);
+      };
       if (signal) {
-        signal.addEventListener('abort', onAbort, { once: true });
+        signal.addEventListener('abort', onSignalAbort, { once: true });
       }
 
       const timer = setTimeout(() => {
@@ -411,7 +439,7 @@ export async function spawnExtensionWorker({
         if (!entry) return;
         pending.delete(id);
         entry.cleanupAbort?.();
-        writeFrame({ t: 'evt', m: 'req.abort', p: { id } });
+        sendAbort();
         const err = new Error(`Extension worker RPC "${method}" timed out after ${timeoutMs}ms.`);
         err.code = 'EXTENSION_RPC_TIMEOUT';
         reject(err);
@@ -424,7 +452,7 @@ export async function spawnExtensionWorker({
         reject,
         timer,
         cleanupAbort: () => {
-          if (signal) signal.removeEventListener('abort', onAbort);
+          if (signal) signal.removeEventListener('abort', onSignalAbort);
         },
         get chunkError() {
           return chunkError;
@@ -439,7 +467,7 @@ export async function spawnExtensionWorker({
                   await onChunk(chunk);
                 } catch (err) {
                   chunkError = err;
-                  onAbort();
+                  sendAbort();
                 }
               });
             }

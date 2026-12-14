@@ -684,4 +684,72 @@ test('Node antileak refreshPrivateCacheNode and resolvePrivateReposNode enforce 
     if (prevCnbTok === undefined) delete process.env.CNB_TOKEN; else process.env.CNB_TOKEN = prevCnbTok;
     if (prevGhTok === undefined) delete process.env.GH_TOKEN_1; else process.env.GH_TOKEN_1 = prevGhTok;
   }
+
+  // 7. Regression tests: ignore HTTP_PROXY for HTTPS, NO_PROXY enforces pinned DNS check, token-first resolution + gh 404 => absent,
+  // and symlinked stateDir is rejected BEFORE mkdirSync creates subdirectories inside link target.
+  await assert.rejects(
+    () => fetchTrustedJson('https://api.github.com/user', {
+      env: { HTTP_PROXY: 'http://127.0.0.1:9999' },
+      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+    }),
+    /non-public/i,
+  );
+  await assert.rejects(
+    () => fetchTrustedJson('https://api.github.com/user', {
+      env: { HTTPS_PROXY: 'http://127.0.0.1:9999', NO_PROXY: 'api.github.com' },
+      lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+    }),
+    /non-public/i,
+  );
+
+  const ghDualCachePath = path.join(antileakDir, 'dual-sources.json');
+  await fs.writeFile(ghDualCachePath, JSON.stringify({
+    private: [],
+    owners: ['CaseOrg'],
+    covered_owners: ['CaseOrg'],
+    patterns: [],
+    sources: ['gh', 'token1'],
+    ttl: 28800,
+    status: 'fresh',
+  }));
+  let ghCalledForTokenHit = false;
+  const dualRes = await resolvePrivateReposNode(['token-owned', 'gh-missing'], {
+    policyPath,
+    cachePath: ghDualCachePath,
+    negCachePath: '',
+    env: { GH_TOKEN_1: ghSecret },
+    retryDelayMs: 0,
+    requestJson: async url => {
+      if (url.endsWith('/CaseOrg/token-owned')) return { statusCode: 200, headers: {}, data: { private: true } };
+      return { statusCode: 404, headers: {}, data: null };
+    },
+    runGh: async args => {
+      if (args[0].includes('token-owned')) {
+        ghCalledForTokenHit = true;
+        return null;
+      }
+      const err = new Error('gh: Not Found (HTTP 404)');
+      err.stderr = 'gh: Not Found (HTTP 404)';
+      throw err;
+    },
+  });
+  assert.equal(ghCalledForTokenHit, false, 'GH_TOKEN_1 should resolve private repo without falling back to gh CLI');
+  assert.equal(dualRes['token-owned'].status, 'private');
+  assert.equal(dualRes['gh-missing'].status, 'absent', 'gh HTTP 404 should map to absent rather than error');
+
+  if (process.platform !== 'win32') {
+    const parentRoot = path.dirname(stateDir);
+    const victimDir = await fs.mkdtemp(path.join(parentRoot, 'victim-'));
+    const linkState = path.join(parentRoot, 'symlink-state');
+    await fs.symlink(victimDir, linkState);
+    await assert.rejects(
+      () => runAntileakRefresh(linkState, { workspaceRoots: [workspace], requirePrivateState: false, pythonPath: null }),
+      /non-linked directory|symbolic links?/i,
+    );
+    assert.equal(
+      await fs.stat(path.join(victimDir, 'antileak')).then(() => true, () => false),
+      false,
+      'Symlink target must never receive antileak subdir',
+    );
+  }
 });

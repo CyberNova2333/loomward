@@ -587,7 +587,7 @@ export class AuthCoordinator {
   async fetch(request) {
     const pathname = new URL(request.url).pathname;
     let lane = pathname === '/mcp' ? 'mcp' : pathname === '/authorize' ? request.method === 'GET' ? 'authorization' : 'consent' : pathname.startsWith('/oauth/token') ? 'token' : 'other';
-    if (lane === 'mcp' && request.method === 'POST' && request.headers.get('authorization')?.startsWith('Bearer ')) {
+    if (lane === 'mcp' && request.method === 'POST' && /^Bearer[\t ]+\S/i.test(request.headers.get('authorization') || '')) {
       try {
         const body = await request.clone().json();
         if (body.method === 'tools/call' && body.params?.name === 'stop_command') lane = 'stop';

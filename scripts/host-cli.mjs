@@ -237,7 +237,33 @@ function copyBundledNodeModulesSync(sourceDir, targetDir) {
   }
 }
 
-async function resolveProfileCopyDirs(sourceRoot, profile) {
+function parseStrictBooleanFlag(name, raw) {
+  if (raw === undefined) return undefined;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new Error(`Expected --${name} true or false.`);
+}
+
+function validateConfiguredOrigin(rawOrigin, { requireHttps = false } = {}) {
+  if (typeof rawOrigin !== 'string' || !rawOrigin.trim() || /\s/.test(rawOrigin)) {
+    throw new Error('Configured --origin must be a valid URL without whitespace.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    throw new Error(`Invalid --origin URL: ${rawOrigin}`);
+  }
+  if (requireHttps && parsed.protocol !== 'https:') {
+    throw new Error('Remote profile requires an https:// --origin URL.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`Unsupported --origin URL protocol: ${parsed.protocol}`);
+  }
+  return rawOrigin;
+}
+
+async function resolveProfileSelection(sourceRoot, profile) {
   const { pathToFileURL } = await import('node:url');
   const sharedPath = path.join(sourceRoot, 'packages', 'shared', 'src', 'index.mjs');
   const manifestPath = path.join(sourceRoot, 'components.manifest.json');
@@ -251,7 +277,31 @@ async function resolveProfileCopyDirs(sourceRoot, profile) {
   }
   const manifest = validateComponentsManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
   const closure = resolveProfileClosure(manifest, { profile });
-  return new Set(closure.components.map(c => c.packageDir));
+  const componentIds = new Set(closure.componentIds);
+  return {
+    packageDirs: new Set(closure.components.map(c => c.packageDir)),
+    componentIds,
+    hasSandbox: componentIds.has('sandbox'),
+    hasConsole: componentIds.has('console'),
+  };
+}
+
+function profileHasComponent(config, runtimeRoot, componentId) {
+  try {
+    const rpmPath = path.join(runtimeRoot, 'rpm.json');
+    const st = fs.lstatSync(rpmPath, { throwIfNoEntry: false });
+    if (st?.isFile() && !st.isSymbolicLink()) {
+      const rpm = JSON.parse(fs.readFileSync(rpmPath, 'utf8'));
+      if (Array.isArray(rpm?.rootPlugins)) {
+        return rpm.rootPlugins.some(entry => entry?.id === componentId);
+      }
+    }
+  } catch {}
+  if (config?.profile) {
+    if (componentId === 'console') return config.profile === 'desktop' || config.profile === 'full';
+    if (componentId === 'sandbox') return config.profile !== 'local-core';
+  }
+  return true;
 }
 
 async function generateWorkspaceRpmForRelease(sourceRoot, destination, { profile = null } = {}) {
@@ -332,6 +382,7 @@ export async function installHardened({
   stateDir = defaultStateDirectory(),
   sourceDir = null,
   profile = undefined,
+  origin = undefined,
   workspace,
   mode,
   extraWorkspaces = [],
@@ -373,19 +424,34 @@ export async function installHardened({
     throw new Error(`Refusing symbolic link at bundled node_modules: ${bundledNmDir}`);
   }
   const bundledDeps = Boolean(bundleMeta?.includesNodeModules === true && bundledNmStat?.isDirectory());
-  let selectedPackageDirs = null;
+  let profileSelection = null;
   if (effectiveProfile && fs.existsSync(path.join(sourceRoot, 'components.manifest.json'))) {
-    selectedPackageDirs = await resolveProfileCopyDirs(sourceRoot, effectiveProfile);
+    profileSelection = await resolveProfileSelection(sourceRoot, effectiveProfile);
   } else if (effectiveProfile) {
     throw new Error(`Profile "${effectiveProfile}" requested, but components.manifest.json is missing under ${sourceRoot}.`);
+  }
+  const selectedPackageDirs = profileSelection?.packageDirs ?? null;
+  const hasSandbox = profileSelection ? profileSelection.hasSandbox : true;
+  const hasConsole = profileSelection ? profileSelection.hasConsole : true;
+  if (origin !== undefined) {
+    validateConfiguredOrigin(origin, { requireHttps: effectiveProfile === 'remote' });
   }
   const statePath = assertPrivateState(stateDir);
   const configFile = assertPrivateFile(path.join(statePath, 'config.json'));
   const previous = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  const effectiveOrigin = origin ?? previous.origin;
+  if (effectiveProfile === 'remote') {
+    validateConfiguredOrigin(effectiveOrigin, { requireHttps: true });
+  }
   const previousMode = protectedExecutionMode(previous);
-  const executionMode = mode ?? previousMode ?? 'docker';
+  if (mode === undefined && previous.executionMode !== undefined && !previousMode) {
+    throw new Error('Invalid active execution mode.');
+  }
+  if (!hasSandbox && mode === 'docker') {
+    throw new Error(`Profile "${effectiveProfile}" excludes the 'sandbox' component and requires --mode native.`);
+  }
+  const executionMode = mode ?? (!hasSandbox ? 'native' : (previousMode ?? 'docker'));
   if (!['native', 'docker'].includes(executionMode)) throw new Error('Expected --mode docker or native.');
-  if (mode === undefined && previous.executionMode !== undefined && !previousMode) throw new Error('Invalid active execution mode.');
   if (executionMode === 'native' && (image !== undefined || context !== undefined || docker !== undefined || allowOutbound !== undefined)) {
     throw new Error('Docker image, context, CLI and network options apply only to Docker mode.');
   }
@@ -505,10 +571,12 @@ export async function installHardened({
   fs.copyFileSync(configFile, path.join(statePath, `config-before-${release}.json`));
   fs.chmodSync(path.join(statePath, `config-before-${release}.json`), 0o600);
 
-  const outgoing = executionMode === 'docker' && (allowOutbound ?? (previousMode !== 'docker' || oldConfig.sandbox.allowOutbound === true));
+  const outgoing = executionMode === 'docker' && (allowOutbound ?? (previousMode !== 'docker' || oldConfig.sandbox?.allowOutbound === true));
   const nativeExec = nativeServices.length > 0 && (previousMode !== 'native' || !oldConfig.nativeServices?.length || oldConfig.allowExec === true);
+  const { profile: _staleProfile, ...restOldConfig } = oldConfig;
   const nextConfig = {
-    ...oldConfig,
+    ...restOldConfig,
+    ...(origin !== undefined ? { origin } : {}),
     executionMode,
     roots: workspaceRoots,
     defaultCwd: workspacePath,
@@ -540,17 +608,17 @@ export async function installHardened({
   }
 
   const launcher = path.join(destination, 'scripts', 'launch-active.mjs');
-  for (const [wrapperName, action] of [
+  const wrapperPairs = [
     ['start', 'start'],
     ['stop', 'stop'],
     ['status', 'status'],
     ['approve', 'approve'],
     ['password', 'password'],
     ['run-service', 'run'],
-    ['webui', 'webui'],
-    ['webui-auth', 'webui-auth'],
+    ...(hasConsole ? [['webui', 'webui'], ['webui-auth', 'webui-auth']] : []),
     ['service', 'service'],
-  ]) {
+  ];
+  for (const [wrapperName, action] of wrapperPairs) {
     const script = [
       '#!/bin/sh',
       'set -eu',
@@ -586,7 +654,7 @@ export async function installHardened({
   writePrivateJsonSync(destination + '.installation.json', manifest);
   assertConnectorStopped(statePath);
   const unitChanges = process.platform === 'linux'
-    ? installedServiceModeChanges(statePath, unitDir, executionMode)
+    ? installedServiceModeChanges(statePath, unitDir, executionMode, { hasConsole })
     : [];
   const reload = () => runSystemctl(['--user', 'daemon-reload'], { stdio: 'inherit', timeout: 15000, env: sanitizedToolEnv() });
   const previousManifestText = fs.lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()
@@ -617,6 +685,26 @@ export async function installHardened({
       try { reload(); } catch {}
     }
     throw error;
+  }
+  if (!hasConsole) {
+    for (const staleWrapper of ['webui', 'webui-auth']) {
+      fs.rmSync(path.join(statePath, staleWrapper), { force: true });
+    }
+    if (process.platform === 'linux') {
+      const webuiUnitPath = path.join(unitDir, 'agentdock-webui.service');
+      const webuiUnitStat = fs.lstatSync(webuiUnitPath, { throwIfNoEntry: false });
+      if (webuiUnitStat?.isFile() && !webuiUnitStat.isSymbolicLink()) {
+        try {
+          runSystemctl(['--user', 'disable', '--now', 'agentdock-webui.service'], {
+            stdio: 'ignore',
+            timeout: 15000,
+            env: sanitizedToolEnv(),
+          });
+        } catch {}
+        fs.rmSync(webuiUnitPath, { force: true });
+        try { reload(); } catch {}
+      }
+    }
   }
   return {
     runtime: destination,
@@ -1019,9 +1107,10 @@ function escapeSystemdExecArg(value) {
 
 // Change only the installer-generated ExecStart for this installation. Unit overrides,
 // enablement, the configured bind address and the port survive a backend switch.
-function installedServiceModeChanges(stateDir, unitDir, targetMode) {
+function installedServiceModeChanges(stateDir, unitDir, targetMode, { hasConsole = true } = {}) {
   const changes = [];
-  for (const [unitName, field] of [['agentdock-bridge.service', 'bridgeUnit'], ['agentdock-webui.service', 'webuiUnit']]) {
+  const targets = [['agentdock-bridge.service', 'bridgeUnit'], ...(hasConsole ? [['agentdock-webui.service', 'webuiUnit']] : [])];
+  for (const [unitName, field] of targets) {
     const file = path.join(unitDir, unitName);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat || !stat.isFile() || stat.size > 128 * 1024) continue;
@@ -1172,6 +1261,9 @@ export async function manageWebUiAuth({
 } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
+  if (!profileHasComponent(config, runtimeRoot, 'console')) {
+    throw new Error("WebUI requires the 'console' component in the active profile.");
+  }
   const effectivePort = resolveConfiguredWebUiPort(port, config);
   const roots = Array.isArray(config.roots) && config.roots.length
     ? config.roots
@@ -1269,6 +1361,9 @@ export async function runWebUi({
 } = {}) {
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
+  if (!profileHasComponent(config, runtimeRoot, 'console')) {
+    throw new Error("WebUI requires the 'console' component in the active profile.");
+  }
   clearNodeOverrides();
   const parsedPort = resolveConfiguredWebUiPort(port, config, { allowZero: true });
   const { startUnifiedConsole } = await import('../packages/console/src/server.mjs');
@@ -1306,10 +1401,13 @@ export function manageSystemdUserServices({
   }
   const runtimeRoot = path.resolve(import.meta.dirname, '..');
   const { realState, config } = readTrustedConfig(stateDir, runtimeRoot);
+  const hasConsole = profileHasComponent(config, runtimeRoot, 'console');
   const runWrapper = path.join(realState, 'run-service');
   const webuiWrapper = path.join(realState, 'webui');
   assertTrustedBinary(runWrapper);
-  assertTrustedBinary(webuiWrapper);
+  if (hasConsole) {
+    assertTrustedBinary(webuiWrapper);
+  }
 
   const bridgeUnitPath = path.join(unitDir, 'agentdock-bridge.service');
   const webuiUnitPath = path.join(unitDir, 'agentdock-webui.service');
@@ -1320,29 +1418,41 @@ export function manageSystemdUserServices({
     const { bridgeUnit, webuiUnit } = renderSystemdUnits({ stateDir: realState, executionMode: protectedExecutionMode(config), host, port: portNum });
     fs.mkdirSync(unitDir, { recursive: true, mode: 0o755 });
     writePrivateTextFileSync(bridgeUnitPath, bridgeUnit, 0o644);
-    writePrivateTextFileSync(webuiUnitPath, webuiUnit, 0o644);
-    writePrivateJsonSync(path.join(realState, 'config.json'), {
-      ...config,
-      webuiPort: portNum,
-    });
+    if (hasConsole) {
+      writePrivateTextFileSync(webuiUnitPath, webuiUnit, 0o644);
+      writePrivateJsonSync(path.join(realState, 'config.json'), {
+        ...config,
+        webuiPort: portNum,
+      });
+    } else if (fs.existsSync(webuiUnitPath)) {
+      try { runSystemctl(['--user', 'disable', '--now', 'agentdock-webui.service'], { stdio: 'ignore', timeout: 15000, env: sysEnv }); } catch {}
+      fs.rmSync(webuiUnitPath, { force: true });
+    }
+    const targetUnits = hasConsole
+      ? ['agentdock-webui.service', 'agentdock-bridge.service']
+      : ['agentdock-bridge.service'];
     runSystemctl(['--user', 'daemon-reload'], { stdio: 'inherit', timeout: 15000, env: sysEnv });
-    runSystemctl(['--user', 'enable', '--now', 'agentdock-webui.service', 'agentdock-bridge.service'], {
+    runSystemctl(['--user', 'enable', '--now', ...targetUnits], {
       stdio: 'inherit',
       timeout: 30000,
       env: sysEnv,
     });
     return {
       installed: true,
-      webuiPort: portNum,
-      units: [bridgeUnitPath, webuiUnitPath],
-      webuiUrl: `http://${host === '127.0.0.1' ? 'localhost' : host}:${portNum}`,
+      ...(hasConsole ? { webuiPort: portNum } : {}),
+      units: hasConsole ? [bridgeUnitPath, webuiUnitPath] : [bridgeUnitPath],
+      ...(hasConsole ? { webuiUrl: `http://${host === '127.0.0.1' ? 'localhost' : host}:${portNum}` } : { webuiExcludedByProfile: true }),
     };
   }
 
   if (['start', 'stop', 'restart', 'disable'].includes(action)) {
+    const includeWebuiUnit = hasConsole || ((action === 'stop' || action === 'disable') && fs.existsSync(webuiUnitPath));
+    const units = includeWebuiUnit
+      ? ['agentdock-webui.service', 'agentdock-bridge.service']
+      : ['agentdock-bridge.service'];
     const args = action === 'disable'
-      ? ['--user', 'disable', '--now', 'agentdock-webui.service', 'agentdock-bridge.service']
-      : ['--user', action, 'agentdock-webui.service', 'agentdock-bridge.service'];
+      ? ['--user', 'disable', '--now', ...units]
+      : ['--user', action, ...units];
     runSystemctl(args, { stdio: 'inherit', timeout: 30000, env: sysEnv });
     return { action, ok: true };
   }
@@ -1365,7 +1475,7 @@ export function manageSystemdUserServices({
     };
     return {
       bridge: query('agentdock-bridge.service'),
-      webui: query('agentdock-webui.service'),
+      ...(hasConsole || fs.existsSync(webuiUnitPath) ? { webui: query('agentdock-webui.service') } : {}),
     };
   }
 
@@ -1396,6 +1506,7 @@ async function main() {
         stateDir,
         sourceDir: flags['source-dir'],
         profile: flags.profile,
+        origin: flags.origin,
         workspace: flags.workspace,
         mode: flags.mode,
         extraWorkspaces: flags['extra-workspace'],
@@ -1404,7 +1515,7 @@ async function main() {
         context: flags.context,
         docker: flags.docker,
         proxy: flags.proxy,
-        allowOutbound: flags['allow-outbound'] === undefined ? undefined : flags['allow-outbound'] !== 'false',
+        allowOutbound: parseStrictBooleanFlag('allow-outbound', flags['allow-outbound']),
       });
       console.log(JSON.stringify(result, null, 2));
       break;

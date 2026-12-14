@@ -548,18 +548,26 @@ function handleInboundFrame(rawLine) {
 
 const decoder = new StringDecoder('utf8');
 let buffer = '';
+let terminating = false;
 
 process.stdin.on('data', chunk => {
+  if (terminating) return;
   buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-  if (Buffer.byteLength(buffer, 'utf8') > MAX_RPC_LINE_BYTES) {
-    void runShutdown().finally(() => process.exit(1));
-    return;
-  }
   let nlIdx;
   while ((nlIdx = buffer.indexOf('\n')) !== -1) {
     const line = buffer.slice(0, nlIdx).replace(/\r$/, '');
     buffer = buffer.slice(nlIdx + 1);
+    if (Buffer.byteLength(line, 'utf8') > MAX_RPC_LINE_BYTES) {
+      terminating = true;
+      void runShutdown().finally(() => process.exit(1));
+      return;
+    }
     if (line) handleInboundFrame(line);
+    if (terminating) return;
+  }
+  if (Buffer.byteLength(buffer, 'utf8') > MAX_RPC_LINE_BYTES) {
+    terminating = true;
+    void runShutdown().finally(() => process.exit(1));
   }
 });
 

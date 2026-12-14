@@ -2501,7 +2501,7 @@ const CONSOLE_HTTP_CONTRACTS = [
       { name: 'config.expectedOwners', type: 'string[]', required: false, description: 'R1 私有仓归属者白/红名单核对清单' },
       { name: 'config.exemptTools', type: 'string[]', required: false, description: '声明为生命周期控制而不触犯规则的豁免工具名' },
     ],
-    bounds: ['锁定 private_cache / refresh_script 路径防 WebUI 篡改', '异常正则立时返回 400 并拒绝落盘'],
+    bounds: ['锁定 private_cache 路径防 WebUI 篡改', '异常正则立时返回 400 并拒绝落盘'],
   },
   {
     id: 'fencing-test',

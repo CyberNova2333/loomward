@@ -50,11 +50,16 @@ export const name = 'plugin-adapters';
 export function apply(ctx, options = {}) {
   const disposers = [];
 
+  const sharedBlocked = Array.isArray(options.blockedOrigins) ? options.blockedOrigins : [];
+  const mergeBlocked = cfg => ({
+    ...cfg,
+    blockedOrigins: [...sharedBlocked, ...(Array.isArray(cfg?.blockedOrigins) ? cfg.blockedOrigins : [])],
+  });
   const cloudforgeClient = options.cloudforge?.origin
-    ? createCloudForgeClient(options.cloudforge)
+    ? createCloudForgeClient(mergeBlocked(options.cloudforge))
     : null;
   const modelbridgeClient = options.modelbridge?.origin
-    ? createModelBridgeClient(options.modelbridge)
+    ? createModelBridgeClient(mergeBlocked(options.modelbridge))
     : null;
 
   let provider = null;
