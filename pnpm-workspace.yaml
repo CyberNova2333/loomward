@@ -2,6 +2,9 @@ packages:
   - 'packages/*'
   - 'plugins/*'
 
+overrides:
+  'ws@>=8.0.0 <8.23.0': '8.23.2'
+
 allowBuilds:
   esbuild: true
   pnpm: false
