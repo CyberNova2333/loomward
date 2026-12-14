@@ -723,3 +723,18 @@ Synced through 86931a2ea673afb68f34562011b5c0d0b6fea0d3（Phase 0–6A 代码与
 - 验证与边界：`pnpm run check`、`pnpm run layering`（12/12）、`pnpm run test:ci`（317 项中 298 通过 / 0 失败 / 19 平台条件跳过）、Docker `test/sandbox.test.mjs`（1/1）、`tools.acceptance.run.bundle()`（558021 字节）、`validate_repo_docs.py`（0 错误）、`docs-site` 构建与 `sync_assets_licenses.py --check --dry-run` 通过；本轮未重跑 Windows 11 / macOS 虚拟机实机测试，仅本地 SSH 签名提交，未推送远端。
 
 Synced through e8291bb6cb97cc031b83d6f972b4d21b948743d0（全仓冗余清理与脚本收敛，本提交同步文档；仅本地 SSH 签名提交，未推送远端）。
+
+## 2026-12-14：第 1–2 轮循环代码审查与综合修复
+
+- 第 1 轮循环审查修复（11 项问题，覆盖安装包验签、运行编排、通信并发、网络代理与防注入边界）：
+  - 安装器与发布包验签（[install.sh](../scripts/install.sh)、[install.ps1](../scripts/install.ps1)）：移除未验签前执行 `$STAGE_BUNDLE/scripts/build-release-bundle.mjs` 的隐患，改为内嵌独立 Node PQ/SHA-256/`components` 闭包/`rpm` 校验（`loomward-release-bundle/v1`）；为归档下载、流式解压总字节与条目数设置上限并校验解包后符号链接与特殊文件类型；`local-core` 默认 `native` 且拒绝 `docker` 模式；严格校验 `--allow-outbound` 的 `true|false` 取值并透传升级参数（`--origin`/`-Origin` 等）。
+  - 组合裁剪与宿主运维编排（[connector.mjs](../local/connector.mjs)、[host-cli.mjs](../scripts/host-cli.mjs)、[Install-Hardened.ps1](../scripts/Install-Hardened.ps1)）：启动时优先读取生效 `rpm.json`（回退 `config.profile`），按 `cloud-relay` / `sandbox` 裁剪状态跳过无关凭据加载与参数传递，并改用 `config.sandbox?.allowOutbound`；升级到非 profile 安装时清理残留 `config.profile`，并按 `console` 组件启用状态门控 `webui`/`webui-auth` 包装器及 `agentdock-webui.service`。
+  - 微内核 RPC 与流式中止语义（[extension-host.mjs](../packages/kernel/src/extension-host.mjs)、[extension-worker.mjs](../packages/kernel/src/extension-worker.mjs)）：按 `\n` 拆分 NDJSON 帧后再对单帧与未终止缓冲实施 `MAX_RPC_LINE_BYTES` 上限；`callWorker` 对已中止信号及流式回调异常路径隔离 `sendAbort()`，避免覆盖原始 `chunkError`。
+  - 私有源网络与目录边界（[antileak-network.mjs](../local/antileak-network.mjs)、[antileak-config.mjs](../local/antileak-config.mjs)）：HTTPS 代理选择不再读取 `HTTP_PROXY`/`http_proxy`，修正 `NO_PROXY` 判定并在走直连时结合 `validatePublicHostIps` 固定解析 IP；私有源探测优先采用 `GH_TOKEN_*` 且将非限流 404/403 归为 `absent`（`skip`）；`ensureSafeAntileakDirSync` 在创建目录前校验父目录及目标目录非软链边界。
+  - 策略透传、中继鉴权与控制台文档（[daemon.mjs](../packages/host/src/daemon.mjs)、[adapters](../plugins/adapters/src/index.mjs)、[cloud/index.mjs](../cloud/index.mjs)、[main.mjs](../packages/console/web/console/main.mjs)、[console.js](../packages/console/dist/console.js)、[code-map.md](code-map.md)）：向 `external-adapters` 合并传递 `effectiveBlockedOrigins`；Cloudflare Stop-lane Bearer 解析改为大小写不敏感的 `/^Bearer[\t ]+\S/i`；清除控制台残留的 `refresh_script` 文案并重构建离线产物；更新代码地图中的安装与运维脚本文档说明。
+- 第 2 轮深度审查与零新问题复审（3 项新增修复 + 复审通过）：
+  - 决策台账回滚保护（[decision_service.py](../plugins/decisions/service/core/decision_service.py)、[decisions.test.mjs](../plugins/decisions/test/decisions.test.mjs)）：`rollback_full` 异常恢复阶段改用 `_atomic_write_bytes` 原子写回备份，并在 `unlink()` 前校验 `not p.is_symlink()`，防软链覆盖攻击。
+  - 升级边界收敛（[host-cli.mjs](../scripts/host-cli.mjs)、[Install-Hardened.ps1](../scripts/Install-Hardened.ps1)、[architecture-composability.test.mjs](../test/architecture-composability.test.mjs)）：校验 `remote` profile 升级后的有效 `origin` 必须为 `https://`；Linux 在 `!hasConsole` 升级时停用并清理残留 `agentdock-webui.service` 并重载 systemd。
+- 验证与边界：全部修复与测试完成后通过 `build:console` 幂等校验、`bash -n scripts/install.sh`、`pnpm run check`、`pnpm run layering`（12/12）、`pnpm run test:ci`（320 项中 301 通过 / 0 失败 / 19 平台或开关条件跳过）、Docker `test/sandbox.test.mjs`（1/1）、`tools.acceptance.run.bundle()`（568659 字节），以及 `validate_repo_docs.py`（0 错误，3 条既有警告）、`docs-site` VitePress 构建与 `sync_assets_licenses.py --check --dry-run`；本轮未重跑 Windows 11 / macOS 虚拟机实机测试，仅本地 SSH 签名提交，未推送远端。
+
+Synced through 23661f9b1e3ebc0206d12117d0fb5ccc516799af（第 1–2 轮循环审查代码与测试修复，本提交同步代码地图与变更日志；仅本地 SSH 签名提交，未推送远端）。
