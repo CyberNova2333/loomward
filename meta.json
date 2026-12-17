@@ -70,7 +70,7 @@
   "additionalTermsConsent": {
     "CyberNova": true
   },
-  "updatedAt": "2026-12-06",
+  "updatedAt": "2026-12-17",
   "architectureUrl": "https://docs.cbnv.me/loomward/diagrams/worker-architecture.html",
   "demoUrl": "https://loomward.cbnv.me/",
   "demoMode": "playground",

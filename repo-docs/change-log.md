@@ -738,3 +738,15 @@ Synced through e8291bb6cb97cc031b83d6f972b4d21b948743d0（全仓冗余清理与�
 - 验证与边界：全部修复与测试完成后通过 `build:console` 幂等校验、`bash -n scripts/install.sh`、`pnpm run check`、`pnpm run layering`（12/12）、`pnpm run test:ci`（320 项中 301 通过 / 0 失败 / 19 平台或开关条件跳过）、Docker `test/sandbox.test.mjs`（1/1）、`tools.acceptance.run.bundle()`（568659 字节），以及 `validate_repo_docs.py`（0 错误，3 条既有警告）、`docs-site` VitePress 构建与 `sync_assets_licenses.py --check --dry-run`；本轮未重跑 Windows 11 / macOS 虚拟机实机测试，仅本地 SSH 签名提交，未推送远端。
 
 Synced through 23661f9b1e3ebc0206d12117d0fb5ccc516799af（第 1–2 轮循环审查代码与测试修复，本提交同步代码地图与变更日志；仅本地 SSH 签名提交，未推送远端）。
+
+## 2026-12-17：依赖修复、许可分类修正与工作流 Node 24 升级
+
+- 安全依赖修复（`8edf46d`，[package.json](../package.json)、[packages/host/package.json](../packages/host/package.json)、[pnpm-workspace.yaml](../pnpm-workspace.yaml)、[pnpm-lock.yaml](../pnpm-lock.yaml)）：
+  - 将直接依赖 `ws` 从 `8.22.0` 升级至 `8.23.2`，并在 `pnpm-workspace.yaml` 新增 `'ws@>=8.0.0 <8.23.0': '8.23.2'` 覆写规则收口 `miniflare` / `wrangler` 传递依赖，消除 Dependabot 报告的 3 项高危告警（`CVE-2026-140009` / `GHSA-37g9-w4hg-h9qr`）。
+- 许可清单同步与 CI 修复（`f693cca`、`d31c7fa`，[.github/scripts/sync_assets_licenses.py](../.github/scripts/sync_assets_licenses.py)、[ASSETS_LICENSES.md](../ASSETS_LICENSES.md)）：
+  - 更新 [docs-pages.yml](../.github/workflows/docs-pages.yml) 固定的中央文档快照工作流 SHA 至 `c61d02a`；在 `sync_assets_licenses.py` 补充 `"zhipu"` 品牌与精确域名集合 `AI_VENDOR_DOMAINS = {"z.ai", "bigmodel.cn"}` 及 `GLM` 规范规则，将此前自动同步误归入第一分区的 `P-02`/`AUTH-02` 迁回第二分区（AI 编程辅助工具 `T-04`），并补充回归断言使远端「检查」与「自动同步 ASSETS_LICENSES」工作流恢复通过。
+- 工作流维护与元数据对齐（[.github/workflows/checks.yml](../.github/workflows/checks.yml)、[.github/workflows/public-preview.yml](../.github/workflows/public-preview.yml)、[meta.json](../meta.json)）：
+  - 将工作流中触发 Node.js 20 弃用告警的固定 Action 升级并重新钉死至 Node 24 兼容版本 SHA（`actions/checkout` `v7.0.1`、`actions/setup-node` `v7.2.0`、`pnpm/action-setup` `v6.1.1`、`actions/configure-pages` `v6.0.0`、`actions/upload-pages-artifact` `v5.0.0`、`actions/deploy-pages` `v5.0.1`），并同步更新 `meta.json` 的 `updatedAt` 至 `2026-12-17`。
+- 本地验证与边界：上述修改与本变更日志经 JSON/Ruby YAML 校验、`validate_repo_docs.py --lite`、`docs-site` VitePress 构建、`repo_maintenance_guard.py status`、`sync_assets_licenses.py --check --dry-run` 与 `pnpm run check` 验证通过，推送后将通过 GitHub Actions 工作流进一步核对运行环境与构建部署。
+
+Synced through d31c7fa832173e9f939962bbf888ef6e56fee678（依赖升级与许可分类修正及工作流升级记录，本提交仅更新工作流固定 SHA、元数据时戳与变更日志）。
