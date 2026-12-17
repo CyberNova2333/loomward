@@ -51,7 +51,9 @@ AI_VENDOR_BRANDS = {
     "deepseek",
     "codebuddy",
     "cursor",
+    "zhipu",
 }
+AI_VENDOR_DOMAINS = {"z.ai", "bigmodel.cn"}
 AI_CANONICAL_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bgemini-code-assist\b", re.I), "gemini-code-assist"),
     (re.compile(r"\bclaude\b", re.I), "Claude"),
@@ -59,6 +61,7 @@ AI_CANONICAL_RULES: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bcodebuddy\b", re.I), "CodeBuddy"),
     (re.compile(r"\bdeepseek\b", re.I), "DeepSeek"),
     (re.compile(r"\bkimi\b", re.I), "Kimi"),
+    (re.compile(r"\bglm\b", re.I), "GLM"),
     (re.compile(r"\bantigravity\b", re.I), "Antigravity"),
     (re.compile(r"\bgithub\s+copilot\b", re.I), "GitHub Copilot"),
     (re.compile(r"\bcopilot\b", re.I), "Copilot"),
@@ -189,13 +192,14 @@ def is_agent_record(name: str, email: str, role: str) -> bool:
     if extract_mirror_user(el):
         return False
     domain_brand = domain.split(".", 1)[0] if domain else ""
+    is_known_vendor = domain_brand in AI_VENDOR_BRANDS or domain in AI_VENDOR_DOMAINS
     has_known_brand = any(pat.search(nl) for pat, _ in AI_CANONICAL_RULES)
-    if domain_brand in AI_VENDOR_BRANDS and local in {"noreply", "no-reply", "ai", "agent", "assistant", domain_brand}:
+    if is_known_vendor and local in {"noreply", "no-reply", "ai", "agent", "assistant", domain_brand}:
         return True
-    if local in {"ai", "agent", "assistant"} and (has_known_brand or domain_brand in AI_VENDOR_BRANDS):
+    if local in {"ai", "agent", "assistant"} and (has_known_brand or is_known_vendor):
         return True
     if has_known_brand and (
-        local in {"noreply", "no-reply", "codebuddy", "copilot"} or domain_brand in AI_VENDOR_BRANDS
+        local in {"noreply", "no-reply", "codebuddy", "copilot"} or is_known_vendor
     ):
         return True
     return False

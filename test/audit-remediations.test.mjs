@@ -332,6 +332,11 @@ assert not sync_mod.MIRROR_SLUG_RE.fullmatch('../escape')
 assert not sync_mod.MIRROR_SLUG_RE.fullmatch('./escape')
 assert not sync_mod.MIRROR_SLUG_RE.fullmatch('org/..')
 assert hasattr(sync_mod, 'redact_url_userinfo')
+# AI vendor domain & canonical rules classify GLM/z.ai as AI tool without matching unrelated z.com
+assert sync_mod.is_agent_record('GLM', 'noreply@z.ai', 'Co-authored-by') is True
+assert sync_mod.canonical_agent_name('GLM') == 'GLM'
+assert sync_mod.is_agent_record('Z.ai', 'noreply@z.ai', 'Co-authored-by') is True
+assert sync_mod.is_agent_record('Alice', 'noreply@z.com', 'Author') is False
 print('EXTENDED_GUARDS_OK')
 `;
   const { stdout } = await exec('python3', ['-B', '-c', script], {
