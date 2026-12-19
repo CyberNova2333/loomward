@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1.0.0",
+  "repository": "CyberNova2333/loomward",
+  "visibility": "public",
+  "category": "framework",
+  "description": "基于 Cordis 4 微内核与 pnpm monorepo 构建的个人综合 Agent 管控平台，融合 Cloudflare OAuth 2.1 远程中继、原生流式工具拦截、本机逐参人工审批、Docker 沙箱或多目录宿主原生模式、第三方 MCP 聚合、防泄漏护栏及人机决策台账。",
+  "topics": [
+    "cloudflare-workers",
+    "docker-sandbox",
+    "mcp-gateway",
+    "agent-control-plane",
+    "content-inspection",
+    "cordis",
+    "native-tools",
+    "local-approval"
+  ],
+  "homepage": "https://loomward.cbnv.me",
+  "license": "AGPL-3.0-only",
+  "readme": {
+    "primary": "zh-CN",
+    "languages": [
+      "zh-CN",
+      "en"
+    ]
+  },
+  "docsSite": {
+    "path": "docs-site",
+    "url": "https://docs.cbnv.me/loomward/"
+  },
+  "workflows": {
+    "ci": ".github/workflows/checks.yml",
+    "docsPages": ".github/workflows/docs-pages.yml"
+  }
+}

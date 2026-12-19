@@ -32,6 +32,7 @@ concurrency:
 
 jobs:
   snapshot:
+    name: 发布文档站快照
     if: github.ref == 'refs/heads/main'
     # The reusable workflow builds read-only and publishes in a separate job.
     # This token can write only to the current source repository.
