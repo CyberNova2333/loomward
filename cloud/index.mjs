@@ -6,6 +6,7 @@ import { RateLimiter } from './rate-limiter.mjs';
 import { BUILTIN_TOOL_SCOPES } from '../packages/cloud-relay/src/protocol.mjs';
 import { AuthStore } from './auth-store.mjs';
 import { AuthTransactions } from './auth-transactions.mjs';
+import { ANTHROPIC_PRIVATE_ROBOTS_TXT, anthropicBlockedResponse, isBlockedAnthropicRequest } from './anthropic-block.mjs';
 import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpError, allowedOrigin, equalSecret, escapeHtml, fromBase64url, json, pageHeaders, publicOrigin, readLimited, sha256, validateRpc, verifyOwnerPassword } from './security.mjs';
 
 import { officialToolScopes } from '../packages/shared/src/official-tool-scopes.mjs';
@@ -495,6 +496,12 @@ async function route(request, env, context) {
   if (url.href.length > 12000) return json({ error: 'URL is too long.' }, 414);
   if (!allowedOrigin(request.headers.get('origin'), origin, parseAllowedOrigins(env))) return json({ error: 'Origin is not allowed.' }, 403);
   const path = url.pathname;
+  if (path === '/robots.txt' && ['GET', 'HEAD'].includes(request.method)) {
+    return new Response(request.method === 'HEAD' ? null : ANTHROPIC_PRIVATE_ROBOTS_TXT, {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
   if (path === '/bridge') {
     if (request.method !== 'GET' || request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'A WebSocket connection is required.' }, 426);
     await rate(request, env, 'bridge', 60, 60);
@@ -669,6 +676,9 @@ export class AuthCoordinator {
 
 export default {
   async fetch(request, env, context) {
+    if (isBlockedAnthropicRequest(request)) {
+      return anthropicBlockedResponse(request);
+    }
     let result;
     try { result = await route(request, env, context); }
     catch (error) {

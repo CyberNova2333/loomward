@@ -110,6 +110,7 @@ export async function buildPublicPreview({ outDir, testBuild = false }) {
     await emit('brand-icon.svg', BRAND_ICON_SVG);
     await emit('CNAME', 'loomward.cbnv.me\n');
     await emit('.nojekyll', '');
+    await emit('robots.txt', 'User-agent: ClaudeBot\nDisallow: /\n\nUser-agent: Claude-SearchBot\nDisallow: /\n\nUser-agent: Claude-User\nDisallow: /\n\nUser-agent: Claude-Web\nDisallow: /\n\nUser-agent: anthropic-ai\nDisallow: /\n\nUser-agent: *\nAllow: /\n');
     for (const license of licenses) {
       assert.ok((await fs.lstat(path.join(repoRoot, license))).isFile(), 'License must be a regular source file');
       await emit(license, await fs.readFile(path.join(repoRoot, license)));
