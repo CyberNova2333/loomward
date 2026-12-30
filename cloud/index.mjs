@@ -10,6 +10,7 @@ import { ANTHROPIC_PRIVATE_ROBOTS_TXT, anthropicBlockedResponse, isBlockedAnthro
 import { COMPUTER_SCOPES, OAUTH_SCOPES, PROTOCOL_VERSIONS, MAX_RPC_BYTES, HttpError, allowedOrigin, equalSecret, escapeHtml, fromBase64url, json, pageHeaders, publicOrigin, readLimited, sha256, validateRpc, verifyOwnerPassword } from './security.mjs';
 
 import { officialToolScopes } from '../packages/shared/src/official-tool-scopes.mjs';
+import { ANTI_CLAUDE_OFFLINE_SCRIPT } from '../packages/shared/src/anti-claude-offline.mjs';
 
 export { BridgeRelay, RateLimiter };
 const providers = new Map();
@@ -96,8 +97,24 @@ async function rate(request, env, category, maximum, seconds) {
   }
 }
 
-function documentPage(title, content) {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)} · LoomWard</title><style>
+function antiClaudeClientMetas(request) {
+  let metas = '';
+  const ip = request?.headers?.get?.('cf-connecting-ip')?.trim();
+  if (ip && ip.length <= 64) {
+    metas += `<meta name="anti-claude-client-ip" content="${escapeHtml(ip)}">`;
+  }
+  const rawAsn = request?.cf?.asn;
+  if (rawAsn !== undefined && rawAsn !== null && rawAsn !== '' && typeof rawAsn !== 'boolean') {
+    const asn = Number(rawAsn);
+    if (Number.isInteger(asn) && asn > 0 && asn <= 4294967295) {
+      metas += `<meta name="anti-claude-client-asn" content="${escapeHtml(String(asn))}">`;
+    }
+  }
+  return metas;
+}
+
+function documentPage(title, content, request = null) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${antiClaudeClientMetas(request)}<script data-anti-claude="1">${ANTI_CLAUDE_OFFLINE_SCRIPT}</script><title>${escapeHtml(title)} · LoomWard</title><style>
 :root {
   color-scheme: dark light;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
@@ -355,13 +372,13 @@ code { font: 12px/1.5 var(--font-mono); color: var(--fg-default); background: va
   </style></head><body><main><div class="brand"><span class="brand-title">LoomWard · 织盾</span><label class="dn-host" title="切换白天/夜间外观"><input type="checkbox" class="dn-input" aria-label="切换白天/夜间外观"><div class="components"><div class="main-button"><div class="moon"></div><div class="moon"></div><div class="moon"></div></div><div class="daytime-background dn-bg-1"></div><div class="daytime-background dn-bg-2"></div><div class="daytime-background dn-bg-3"></div><div class="cloud dn-cloud-1"></div><div class="cloud dn-cloud-2"></div><div class="cloud dn-cloud-3"></div><div class="cloud dn-cloud-4"></div><div class="stars dn-star-1"><div class="star-son"></div></div><div class="stars dn-star-2"><div class="star-son"></div></div><div class="stars dn-star-3"><div class="star-son"></div></div><div class="stars dn-star-4"><div class="star-son"></div></div></div></label></div>${content}</main></body></html>`;
 }
 
-function consentPage(details, handle, message = '') {
+function consentPage(details, handle, message = '', request = null) {
   const labels = { 'computer:read': '读取已登记目录及已启用扩展的数据；宿主原生模式还可查看进程清单和已登记服务状态', 'computer:write': '在已登记目录中创建、编辑、删除文件，或调用获准的扩展写入操作', 'computer:execute': '在 Docker 沙箱内执行命令，或在宿主原生模式下启动和停止已登记服务', offline_access: '允许客户端通过刷新令牌保持连接（最长 30 天）' };
   const client = details.clientDomain ? `客户端发布域名：<strong>${escapeHtml(details.clientDomain)}</strong>` : '客户端名称由申请者自行填写，请核对下面的回调地址。';
-  return documentPage('授权访问我的电脑', `<h1>授权访问我的电脑</h1><p><strong>${escapeHtml(details.clientName)}</strong> 请求通过 LoomWard 调用你的本机工具。</p><p>${client}</p><p>授权回调主机：<strong>${escapeHtml(details.redirectHost)}</strong><br><code>${escapeHtml(details.redirectUri)}</code></p>${details.redirectIsLoopback ? '<p class="notice">回调指向本机应用。仅当你刚刚从自己的 MCP 客户端发起连接时继续。</p>' : ''}<section class="permissions"><h2>本次授予的能力</h2><ul>${details.scope.map(scope => `<li><span class="scope-tag">${escapeHtml(scope)}</span>${escapeHtml(labels[scope] || scope)}</li>`).join('')}</ul></section><p class="notice">实际可用工具由本机配置决定。Docker 沙箱和宿主原生模式使用不同的执行边界；第三方 MCP 在所接服务的进程中执行。敏感读取与变更仍需本机逐次审批，容器联网需单独开启。调用内容与结果经过 Cloudflare 和所使用的模型平台，请仅授权可信客户端。</p>${message ? `<p role="alert" class="notice error">${escapeHtml(message)}</p>` : ''}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><label for="password">本机保存的连接密码</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><div class="actions"><button name="decision" value="approve" type="submit">登录并允许上述访问</button><button class="secondary" name="decision" value="deny" type="submit" formnovalidate>拒绝</button></div></form><p class="foot">请只在你自己的网关域名页面输入连接密码。密码不会发送到客户端回调地址。授权表单将在 10 分钟后失效。</p>`);
+  return documentPage('授权访问我的电脑', `<h1>授权访问我的电脑</h1><p><strong>${escapeHtml(details.clientName)}</strong> 请求通过 LoomWard 调用你的本机工具。</p><p>${client}</p><p>授权回调主机：<strong>${escapeHtml(details.redirectHost)}</strong><br><code>${escapeHtml(details.redirectUri)}</code></p>${details.redirectIsLoopback ? '<p class="notice">回调指向本机应用。仅当你刚刚从自己的 MCP 客户端发起连接时继续。</p>' : ''}<section class="permissions"><h2>本次授予的能力</h2><ul>${details.scope.map(scope => `<li><span class="scope-tag">${escapeHtml(scope)}</span>${escapeHtml(labels[scope] || scope)}</li>`).join('')}</ul></section><p class="notice">实际可用工具由本机配置决定。Docker 沙箱和宿主原生模式使用不同的执行边界；第三方 MCP 在所接服务的进程中执行。敏感读取与变更仍需本机逐次审批，容器联网需单独开启。调用内容与结果经过 Cloudflare 和所使用的模型平台，请仅授权可信客户端。</p>${message ? `<p role="alert" class="notice error">${escapeHtml(message)}</p>` : ''}<form method="post" action="/authorize"><input type="hidden" name="handle" value="${escapeHtml(handle)}"><label for="password">本机保存的连接密码</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required autofocus><div class="actions"><button name="decision" value="approve" type="submit">登录并允许上述访问</button><button class="secondary" name="decision" value="deny" type="submit" formnovalidate>拒绝</button></div></form><p class="foot">请只在你自己的网关域名页面输入连接密码。密码不会发送到客户端回调地址。授权表单将在 10 分钟后失效。</p>`, request);
 }
 
-async function showConsent(oauth, authRequest, status = 200, message = '', priorHeaders) {
+async function showConsent(oauth, authRequest, status = 200, message = '', priorHeaders, request = null) {
   const details = await oauth.describeConsent(authRequest);
   const transaction = await oauth.beginConsent(authRequest);
   const headers = pageHeaders();
@@ -374,7 +391,7 @@ async function showConsent(oauth, authRequest, status = 200, message = '', prior
     else headers.set(name, value);
   }
   for (const cookie of transaction.headers.getSetCookie()) headers.append('set-cookie', cookie);
-  return new Response(consentPage(details, transaction.handle, message), { status, headers });
+  return new Response(consentPage(details, transaction.handle, message, request), { status, headers });
 }
 
 async function authorize(request, env) {
@@ -386,7 +403,7 @@ async function authorize(request, env) {
       if (authRequest.codeChallengeMethod !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(authRequest.codeChallenge || '')) throw new HttpError(400, 'PKCE S256 is required for every client.');
       if (authRequest.scope.some(scope => !OAUTH_SCOPES.includes(scope))) throw new HttpError(400, 'An unsupported permission was requested.');
       authRequest.scope = [...new Set(['computer:read', ...authRequest.scope])];
-      return showConsent(oauth, authRequest);
+      return showConsent(oauth, authRequest, 200, '', undefined, request);
     }
     if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { allow: 'GET, POST' });
     const origin = request.headers.get('origin');
@@ -403,14 +420,14 @@ async function authorize(request, env) {
     // Consume the browser-bound consent transaction before checking the password.
     const approved = await oauth.approveConsent(request, handle);
     const valid = await verifyOwnerPassword(form.get('password') || '', env.OWNER_PASSWORD_HASH);
-    if (!valid) return showConsent(oauth, approved.request, 401, '密码不正确，请重新输入。', approved.headers);
+    if (!valid) return showConsent(oauth, approved.request, 401, '密码不正确，请重新输入。', approved.headers, request);
     const result = await oauth.completeAuthorization({ request: approved.request, userId: 'owner', metadata: { label: 'Personal computer owner' }, scope: approved.request.scope, props: { userId: 'owner' } });
     approved.headers.set('location', result.redirectTo);
     approved.headers.set('cache-control', 'no-store');
     return new Response(null, { status: 303, headers: approved.headers });
   } catch (error) {
     if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
-    if (error instanceof AuthorizationError || error instanceof CimdFetchError) return new Response(documentPage('授权未完成', `<h1>授权未完成</h1><p>${escapeHtml(error instanceof AuthorizationError ? error.description : '无法验证该客户端的元数据。')}</p><p>请返回 MCP 客户端重新连接。</p>`), { status: 400, headers: pageHeaders() });
+    if (error instanceof AuthorizationError || error instanceof CimdFetchError) return new Response(documentPage('授权未完成', `<h1>授权未完成</h1><p>${escapeHtml(error instanceof AuthorizationError ? error.description : '无法验证该客户端的元数据。')}</p><p>请返回 MCP 客户端重新连接。</p>`, request), { status: 400, headers: pageHeaders() });
     throw error;
   }
 }
@@ -532,7 +549,7 @@ async function route(request, env, context) {
       </ul>
     </section>
     <p class="foot">宿主机连接器需手动启动；电脑休眠或离线时无法执行请求。</p>
-  `), { headers: pageHeaders() });
+  `, request), { headers: pageHeaders() });
   if (path.startsWith('/mcp/')) return json({ error: 'Not found.' }, 404);
   if (path === '/mcp') {
     const version = request.headers.get('mcp-protocol-version');

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'packages/console/**'
+      - 'packages/shared/src/anti-claude-offline.mjs'
       - 'scripts/build-public-preview.mjs'
       - 'scripts/verify-public-preview.mjs'
       - 'test/**'

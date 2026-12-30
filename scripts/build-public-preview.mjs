@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { BRAND_ICON_SVG } from '../packages/console/src/html.mjs';
+import { ANTI_CLAUDE_OFFLINE_SCRIPT } from '../packages/shared/src/anti-claude-offline.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const webRoot = 'packages/console/web/';
@@ -23,7 +24,8 @@ function head(title) {
   return '<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     + '<meta http-equiv="Content-Security-Policy" content="' + htmlEscape(PREVIEW_CSP) + '">\n'
-    + '<meta name="referrer" content="no-referrer"><title>' + htmlEscape(title) + '</title>\n';
+    + '<meta name="referrer" content="no-referrer"><title>' + htmlEscape(title) + '</title>\n'
+    + '<script src="/anti-claude.js" data-anti-claude="1"></script>\n';
 }
 function renderIndex(sourceUrl, testBuild) {
   return head('LoomWard · 织盾 · 公开只读演示')
@@ -107,6 +109,7 @@ export async function buildPublicPreview({ outDir, testBuild = false }) {
     const bundled = await fs.readFile(path.join(staging, 'console.js'), 'utf8');
     assert.doesNotMatch(bundled, /\bfetch\s*\(|new\s+(?:WebSocket|EventSource)\s*\(/, 'Public bundle must not contain a network transport');
     await emit('index.html', renderIndex(sourceUrl, testBuild));
+    await emit('anti-claude.js', ANTI_CLAUDE_OFFLINE_SCRIPT);
     await emit('brand-icon.svg', BRAND_ICON_SVG);
     await emit('CNAME', 'loomward.cbnv.me\n');
     await emit('.nojekyll', '');

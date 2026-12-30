@@ -11,6 +11,7 @@ import {
   OAUTH_SCOPES as SHARED_OAUTH_SCOPES,
   PROTOCOL_VERSIONS as SHARED_PROTOCOL_VERSIONS,
 } from '../packages/shared/src/tool-protocol.mjs';
+import { ANTI_CLAUDE_OFFLINE_SHA256 } from '../packages/shared/src/anti-claude-offline.mjs';
 
 export {
   MAX_RPC_BYTES,
@@ -36,7 +37,7 @@ export function pageHeaders() {
   return new Headers({
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    'content-security-policy': `default-src 'none'; script-src 'sha256-${ANTI_CLAUDE_OFFLINE_SHA256}'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
     'x-frame-options': 'DENY',
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
